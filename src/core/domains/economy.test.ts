@@ -1,0 +1,758 @@
+// T4.3 named tests (task-T4.3-brief.md) — real EconomyState/module behavior:
+// revenue/opex accrual, the margin-floor structural check, the
+// economy.spendRequested handshake (online-always-authorizes vs.
+// offline-hard-rejects, the credit addendum, R11 fleet-wide cap), the
+// indexed repairs/maintenance floor, §5.3 negative-cash-interval tracking
+// and forced abandonment (incl. the named starter-room 21-day exemption),
+// daily lease/salary postings, monthly P&L rollup + envelope recompute,
+// budget.setEnvelope validation, advanceContinuous exact aggregates, and
+// nextScheduledEventTick.
+//
+// Cross-domain fixture data (a starter room, a rack fleet) is built as
+// plain object literals typed via GameState['topology']/GameState['assets']
+// rather than importing another domain's __fixtures__/types — construction.test.ts
+// and verdigris.test.ts (domains/**-scoped, same allow-list) establish that
+// precedent: no existing domain test file imports another domain's fixture.
+import { describe, expect, test } from 'vitest';
+import { BALANCE } from '../balance';
+import type { DomainEvent } from '../domain-events';
+import type { TickContext } from '../domain-module';
+import type { EnvelopeCategory } from '../domain-types';
+import { stubOnlyState } from '../fixtures/gameState.stubOnly';
+import { placementId, rackId, roomId, siteId } from '../ids';
+import { makeRng } from '../prng';
+import { selectorBag } from '../selectors';
+import { selectEffectiveEnvelopeCap } from '../selectors/economy';
+import { TICKS_PER_DAY } from '../sim-time';
+import type { GameState } from '../types';
+import { contractsRealisticState } from './__fixtures__/contracts.realistic';
+import { TICKS_PER_MONTH, economyRealModule, initialEconomyState, type EconomyState } from './economy';
+
+// Hand-assembled rather than reducer.ts's makeTickContext — a domain file
+// (and its test) only gets the allow-listed imports (global-constraints.md);
+// @core/reducer is not one of them (same pattern as verdigris.test.ts).
+function makeCtx(prevState: GameState, opts: { tick?: number; isCatchUp?: boolean; offlineRateMultiplier?: number } = {}): TickContext {
+  const tick = opts.tick ?? prevState.meta.tick;
+  return {
+    tick,
+    simTimeSeconds: tick,
+    rng: makeRng(prevState.meta.seed, tick),
+    balance: BALANCE,
+    prevState,
+    selectors: selectorBag,
+    offlineRateMultiplier: opts.offlineRateMultiplier ?? 1.0,
+    isCatchUp: opts.isCatchUp ?? false,
+  };
+}
+
+const ZEROED_SPEND: Record<EnvelopeCategory, number> = {
+  repairs: 0,
+  maintenance: 0,
+  freight: 0,
+  contractors: 0,
+  capex: 0,
+  salaries: 0,
+};
+
+const SITE_A = siteId('site-a');
+const ROOM_STARTER = roomId('room-starter');
+
+// A minimal GameState carrying one active leased starter room — self-
+// contained plain data (see file header), not topology.realistic.
+const gameStateWithStarterRoom: GameState = {
+  ...stubOnlyState,
+  topology: {
+    sites: { [SITE_A]: { id: SITE_A, name: 'Site A', feedCapacityMW: 30, feedUpgradesPurchased: 0 } },
+    rooms: {
+      [ROOM_STARTER]: {
+        id: ROOM_STARTER,
+        siteId: SITE_A,
+        acquisition: 'leased',
+        leasePerDayCents: 15_000,
+        floorPositions: 10,
+        status: 'active',
+        openedAtTick: 0,
+        isStarterRoom: true,
+        // Room's own facility power pool (topology.ts, review round 1 fix
+        // / T2.2-T2.3 review) — not exercised by economy's own tests,
+        // generous/non-constraining default.
+        facilityFeedCapacityMW: 1000,
+      },
+    },
+    rows: {},
+    slots: {},
+  },
+};
+
+// A GameState carrying the T4.1 contracts fixture (3 active, unsuspended
+// placements with known multipliers) — used to prove tick()/
+// advanceContinuous compute revenue via the exact same selector calls, not
+// to assert a specific hand-derived cent value.
+const gameStateWithContracts: GameState = { ...stubOnlyState, contracts: contractsRealisticState };
+
+// T4.3 FOLLOW-UP ROUND (contract-deltas.md): a second, NON-starter leased
+// room, alongside the starter room — proves dailyLeaseCents/
+// applyNegativeCashTracking reach every leased room fleet-wide
+// (selectLeasedRooms), not just the starter room the original T4.3 body
+// was limited to.
+const ROOM_SECOND = roomId('room-second');
+const gameStateWithTwoLeasedRooms: GameState = {
+  ...stubOnlyState,
+  topology: {
+    sites: { [SITE_A]: { id: SITE_A, name: 'Site A', feedCapacityMW: 30, feedUpgradesPurchased: 0 } },
+    rooms: {
+      [ROOM_STARTER]: {
+        id: ROOM_STARTER,
+        siteId: SITE_A,
+        acquisition: 'leased',
+        leasePerDayCents: 15_000,
+        floorPositions: 10,
+        status: 'active',
+        openedAtTick: 0,
+        isStarterRoom: true,
+        facilityFeedCapacityMW: 1000,
+      },
+      [ROOM_SECOND]: {
+        id: ROOM_SECOND,
+        siteId: SITE_A,
+        acquisition: 'leased',
+        leasePerDayCents: 22_000,
+        floorPositions: 10,
+        status: 'active',
+        openedAtTick: 0,
+        isStarterRoom: false,
+        facilityFeedCapacityMW: 1000,
+      },
+    },
+    rows: {},
+    slots: {},
+  },
+};
+
+describe('EconomyState', () => {
+  test('initialEconomyState starts at BALANCE.startingCashCents with one open month (index 0) and zeroed spend', () => {
+    const state = initialEconomyState();
+    expect(state.cashCents).toBe(BALANCE.startingCashCents);
+    expect(state.trailing30dRevenueCents).toBe(0);
+    expect(state.negativeCashSinceTick).toBeNull();
+    expect(state.plHistory).toEqual([
+      { monthIndex: 0, revenueCents: 0, powerCents: 0, leasesCents: 0, salariesCents: 0, maintenanceCents: 0, repairsCents: 0, freightCents: 0, contractorCents: 0, depreciationCents: 0 },
+    ]);
+    expect(state.spendThisMonthCents).toEqual(ZEROED_SPEND);
+  });
+
+  test('all 6 envelope categories are present, shares sum to 1.0', () => {
+    const state = initialEconomyState();
+    const categories: EnvelopeCategory[] = ['repairs', 'maintenance', 'freight', 'contractors', 'capex', 'salaries'];
+    expect(Object.keys(state.envelopes).sort()).toEqual([...categories].sort());
+    const sum = categories.reduce((total, category) => total + state.envelopes[category].shareOfFleetTrailing30dRevenue, 0);
+    expect(sum).toBeCloseTo(1.0);
+  });
+});
+
+describe('margin-floor structural check (§5.1/§8.4: multiplier > 1 ⇒ revenue > power cost)', () => {
+  const baseMultipliers = [
+    BALANCE.marginMultiplier.cpuClassAtAC1,
+    BALANCE.marginMultiplier.G1,
+    BALANCE.marginMultiplier.G2,
+    BALANCE.marginMultiplier.L1,
+  ];
+  const anchorStarTiers = [3, 4, 5] as const;
+  const drawMW = 2.5; // representative, arbitrary draw
+
+  function revenueCentsFor(multiplier: number): number {
+    return (drawMW * BALANCE.powerRateCentsPerMWh * multiplier) / 3600;
+  }
+  function powerCostCents(): number {
+    return (drawMW * BALANCE.powerRateCentsPerMWh) / 3600;
+  }
+
+  test('every base tier multiplier alone is > 1, so revenue > power cost for the same draw', () => {
+    for (const base of baseMultipliers) {
+      expect(base).toBeGreaterThan(1);
+      expect(revenueCentsFor(base)).toBeGreaterThan(powerCostCents());
+    }
+  });
+
+  test('every base tier + training premium is > 1', () => {
+    for (const base of baseMultipliers) {
+      const multiplier = base * (1 + BALANCE.trainingPremium);
+      expect(multiplier).toBeGreaterThan(1);
+      expect(revenueCentsFor(multiplier)).toBeGreaterThan(powerCostCents());
+    }
+  });
+
+  test('every base tier + every anchor bonus star tier (premium and standard variant) is > 1', () => {
+    for (const base of baseMultipliers) {
+      for (const stars of anchorStarTiers) {
+        const premium = base + BALANCE.anchorBonus[stars];
+        const standard = premium + BALANCE.anchorStandardVariantDelta;
+        expect(premium).toBeGreaterThan(1);
+        expect(standard).toBeGreaterThan(1);
+        expect(revenueCentsFor(premium)).toBeGreaterThan(powerCostCents());
+        expect(revenueCentsFor(standard)).toBeGreaterThan(powerCostCents());
+      }
+    }
+  });
+});
+
+describe('tick — revenue/power-opex accrual', () => {
+  test('a tick with no placements and no draw returns the exact same reference (nothing to accrue)', () => {
+    const state = initialEconomyState();
+    const { state: next, events } = economyRealModule.tick(state, makeCtx(stubOnlyState, { tick: 1 }));
+    expect(next).toBe(state);
+    expect(events).toEqual([]);
+  });
+
+  test('revenue accrues from every active, unsuspended contracts placement via the exact selector formula', () => {
+    const state = initialEconomyState();
+    const ctx = makeCtx(gameStateWithContracts, { tick: 500 });
+
+    let expectedRevenue = 0;
+    for (const placement of selectorBag.contracts.selectActivePlacements(gameStateWithContracts)) {
+      if (placement.suspended) continue;
+      const drawMW = selectorBag.contracts.selectPlacementDrawMW(gameStateWithContracts, placement.id, 500);
+      const multiplier = selectorBag.contracts.selectRevenueMultiplier(gameStateWithContracts, placement.contractId);
+      expectedRevenue += (drawMW * BALANCE.powerRateCentsPerMWh * multiplier) / 3600;
+    }
+    expectedRevenue = Math.round(expectedRevenue);
+
+    const { state: next } = economyRealModule.tick(state, ctx);
+    expect(next.cashCents).toBe(state.cashCents + expectedRevenue);
+    expect(next.plHistory[0]?.revenueCents).toBe(expectedRevenue);
+  });
+
+  test('a suspended placement contributes no revenue', () => {
+    const placement1 = contractsRealisticState.placements[placementId('placement-1')];
+    if (!placement1) throw new Error('fixture missing placement-1');
+    const suspended = {
+      ...contractsRealisticState,
+      placements: {
+        ...contractsRealisticState.placements,
+        [placement1.id]: { ...placement1, suspended: true },
+      },
+    };
+    const gs: GameState = { ...stubOnlyState, contracts: suspended };
+    const ctxSuspended = makeCtx(gs, { tick: 500 });
+    const ctxAllActive = makeCtx(gameStateWithContracts, { tick: 500 });
+
+    const state = initialEconomyState();
+    const { state: withSuspended } = economyRealModule.tick(state, ctxSuspended);
+    const { state: withAllActive } = economyRealModule.tick(state, ctxAllActive);
+
+    expect(withSuspended.cashCents).toBeLessThan(withAllActive.cashCents);
+  });
+
+  test('offlineRateMultiplier scales revenue (§3.2 offline accrual curve)', () => {
+    const state = initialEconomyState();
+    const fullRate = economyRealModule.tick(state, makeCtx(gameStateWithContracts, { tick: 500, offlineRateMultiplier: 1.0 }));
+    const halfRate = economyRealModule.tick(state, makeCtx(gameStateWithContracts, { tick: 500, offlineRateMultiplier: 0.5 }));
+    const zeroRate = economyRealModule.tick(state, makeCtx(gameStateWithContracts, { tick: 500, offlineRateMultiplier: 0 }));
+
+    const fullDelta = fullRate.state.cashCents - state.cashCents;
+    const halfDelta = halfRate.state.cashCents - state.cashCents;
+    expect(fullDelta).toBeGreaterThan(0);
+    expect(halfDelta).toBeCloseTo(fullDelta / 2, -1); // rounding tolerance
+    expect(zeroRate.state.cashCents).toBe(state.cashCents);
+  });
+});
+
+describe('daily lease + salary opex postings (day boundaries)', () => {
+  test('no charge on a tick that is not a day boundary', () => {
+    const state = initialEconomyState();
+    const { state: next } = economyRealModule.tick(state, makeCtx(gameStateWithStarterRoom, { tick: TICKS_PER_DAY - 1 }));
+    expect(next).toBe(state);
+  });
+
+  test('lease is charged exactly at a day-boundary tick', () => {
+    const state = initialEconomyState();
+    const { state: next } = economyRealModule.tick(state, makeCtx(gameStateWithStarterRoom, { tick: TICKS_PER_DAY }));
+    expect(next.cashCents).toBe(state.cashCents - 15_000);
+    expect(next.plHistory[0]?.leasesCents).toBe(15_000);
+  });
+
+  test('no lease charge on the same tick without a starter room present', () => {
+    const state = initialEconomyState();
+    const { state: next } = economyRealModule.tick(state, makeCtx(stubOnlyState, { tick: TICKS_PER_DAY }));
+    expect(next).toBe(state);
+  });
+
+  test('salary posting reads through selectFounder but is 0 in alpha (founder salary is 0 by design) without throwing on a founder-less state', () => {
+    const state = initialEconomyState();
+    expect(() => economyRealModule.tick(state, makeCtx(gameStateWithStarterRoom, { tick: TICKS_PER_DAY }))).not.toThrow();
+  });
+
+  // T4.3 FOLLOW-UP ROUND (contract-deltas.md): dailyLeaseCents now sums
+  // EVERY active leased room (selectLeasedRooms), not just the starter room.
+  test('two leased rooms are BOTH charged daily — the lease bill is the sum, not just the starter room\'s', () => {
+    const state = initialEconomyState();
+    const { state: next } = economyRealModule.tick(state, makeCtx(gameStateWithTwoLeasedRooms, { tick: TICKS_PER_DAY }));
+    expect(next.cashCents).toBe(state.cashCents - 15_000 - 22_000);
+    expect(next.plHistory[0]?.leasesCents).toBe(15_000 + 22_000);
+  });
+});
+
+describe('§5.3 negative-cash interval tracking', () => {
+  test('crossing negative sets negativeCashSinceTick to the crossing tick', () => {
+    const state: EconomyState = { ...initialEconomyState(), cashCents: -500 };
+    const { state: next } = economyRealModule.tick(state, makeCtx(stubOnlyState, { tick: 7000 }));
+    expect(next.negativeCashSinceTick).toBe(7000);
+  });
+
+  test('a broken streak (cash recovers) resets negativeCashSinceTick to null', () => {
+    const state: EconomyState = { ...initialEconomyState(), cashCents: 100, negativeCashSinceTick: 7000 };
+    const { state: next } = economyRealModule.tick(state, makeCtx(stubOnlyState, { tick: 7500 }));
+    expect(next.negativeCashSinceTick).toBeNull();
+  });
+
+  test('a continuing streak does not move negativeCashSinceTick', () => {
+    const state: EconomyState = { ...initialEconomyState(), cashCents: -500, negativeCashSinceTick: 7000 };
+    const { state: next } = economyRealModule.tick(state, makeCtx(stubOnlyState, { tick: 7050 }));
+    expect(next.negativeCashSinceTick).toBe(7000);
+  });
+});
+
+describe('§5.3 forced abandonment on 24h continuous negative cash', () => {
+  test('fires topology.roomAbandonForced + incident.recorded (budget.breach) on the exact crossing tick, past the 21-day exemption window', () => {
+    const since = 1_800_000; // ~day 20.8 — crossing tick lands well past day 21
+    const crossingTick = since + BALANCE.abandonment.negativeCashSeconds;
+    const state: EconomyState = { ...initialEconomyState(), cashCents: -1, negativeCashSinceTick: since };
+
+    const { events } = economyRealModule.tick(state, makeCtx(gameStateWithStarterRoom, { tick: crossingTick }));
+
+    expect(events).toContainEqual({ kind: 'topology.roomAbandonForced', roomId: ROOM_STARTER });
+    expect(events).toContainEqual({
+      kind: 'incident.recorded',
+      siteId: SITE_A,
+      incidentKind: 'budget.breach',
+      severity: 'breach',
+      refId: ROOM_STARTER,
+      atTick: crossingTick,
+    });
+  });
+
+  // T4.3 FOLLOW-UP ROUND (contract-deltas.md): applyNegativeCashTracking now
+  // iterates every active leased room (selectLeasedRooms), not just the
+  // starter room — both of a two-leased-room fleet get forced-abandoned.
+  test('two leased rooms: forced abandonment hits BOTH, past the 21-day exemption', () => {
+    const since = 1_800_000; // ~day 20.8 — crossing tick lands well past day 21
+    const crossingTick = since + BALANCE.abandonment.negativeCashSeconds;
+    const state: EconomyState = { ...initialEconomyState(), cashCents: -1, negativeCashSinceTick: since };
+
+    const { events } = economyRealModule.tick(state, makeCtx(gameStateWithTwoLeasedRooms, { tick: crossingTick }));
+
+    const abandonEvents = events.filter((e) => e.kind === 'topology.roomAbandonForced');
+    expect(abandonEvents).toContainEqual({ kind: 'topology.roomAbandonForced', roomId: ROOM_STARTER });
+    expect(abandonEvents).toContainEqual({ kind: 'topology.roomAbandonForced', roomId: ROOM_SECOND });
+    expect(abandonEvents).toHaveLength(2);
+    expect(events).toContainEqual({
+      kind: 'incident.recorded',
+      siteId: SITE_A,
+      incidentKind: 'budget.breach',
+      severity: 'breach',
+      refId: ROOM_SECOND,
+      atTick: crossingTick,
+    });
+  });
+
+  // Distinguishes "the exemption is named for the starter room specifically"
+  // (design §5.3) from "leased rooms in general get a 21-day grace period" —
+  // only the former is true.
+  test('inside the starter room\'s 21-day exemption window, a NON-starter leased room still gets forced-abandoned', () => {
+    const crossingTick = 20 * TICKS_PER_DAY + 1000; // inside the starter's exemption window
+    const since = crossingTick - BALANCE.abandonment.negativeCashSeconds;
+    const state: EconomyState = { ...initialEconomyState(), cashCents: -1, negativeCashSinceTick: since };
+
+    const { events } = economyRealModule.tick(state, makeCtx(gameStateWithTwoLeasedRooms, { tick: crossingTick }));
+
+    expect(events.some((e) => e.kind === 'topology.roomAbandonForced' && e.roomId === ROOM_STARTER)).toBe(false); // starter still exempt
+    expect(events.some((e) => e.kind === 'topology.roomAbandonForced' && e.roomId === ROOM_SECOND)).toBe(true); // no exemption for non-starter
+  });
+
+  test('does not re-fire on the tick after the crossing tick, while still negative', () => {
+    const since = 1_800_000;
+    const crossingTick = since + BALANCE.abandonment.negativeCashSeconds;
+    const atCrossing: EconomyState = { ...initialEconomyState(), cashCents: -1, negativeCashSinceTick: since };
+    const { events: crossingEvents } = economyRealModule.tick(atCrossing, makeCtx(gameStateWithStarterRoom, { tick: crossingTick }));
+    expect(crossingEvents.length).toBeGreaterThan(0);
+
+    const dayAfter: EconomyState = { ...initialEconomyState(), cashCents: -1, negativeCashSinceTick: since };
+    const { events: laterEvents } = economyRealModule.tick(dayAfter, makeCtx(gameStateWithStarterRoom, { tick: crossingTick + 1 }));
+    expect(laterEvents).toEqual([]);
+  });
+
+  test('no abandonment fires if cash recovers before the 24h threshold', () => {
+    const state: EconomyState = { ...initialEconomyState(), cashCents: 1, negativeCashSinceTick: null };
+    const { events } = economyRealModule.tick(state, makeCtx(gameStateWithStarterRoom, { tick: 2_000_000 }));
+    expect(events).toEqual([]);
+  });
+
+  describe('starter-room 21-day exemption (named test, task-T4.3-brief.md: "day 20 no-abandon / day 22 abandon")', () => {
+    test('day 20: streak crosses 24h while still inside the 21-day exemption window — no abandonment', () => {
+      const crossingTick = 20 * TICKS_PER_DAY + 1000;
+      const since = crossingTick - BALANCE.abandonment.negativeCashSeconds;
+      const state: EconomyState = { ...initialEconomyState(), cashCents: -1, negativeCashSinceTick: since };
+
+      const { events } = economyRealModule.tick(state, makeCtx(gameStateWithStarterRoom, { tick: crossingTick }));
+
+      expect(events).toEqual([]);
+    });
+
+    test('day 22: identical streak shape, but the exemption has expired — abandons', () => {
+      const crossingTick = 22 * TICKS_PER_DAY + 1000;
+      const since = crossingTick - BALANCE.abandonment.negativeCashSeconds;
+      const state: EconomyState = { ...initialEconomyState(), cashCents: -1, negativeCashSinceTick: since };
+
+      const { events } = economyRealModule.tick(state, makeCtx(gameStateWithStarterRoom, { tick: crossingTick }));
+
+      expect(events.some((e) => e.kind === 'topology.roomAbandonForced')).toBe(true);
+    });
+  });
+});
+
+describe('economy.spendRequested handshake (§5.4)', () => {
+  function stateWithFreightSpend(spent: number): EconomyState {
+    return { ...initialEconomyState(), spendThisMonthCents: { ...ZEROED_SPEND, freight: spent } };
+  }
+
+  test('online always authorizes, even over cap, and companion-emits incident.recorded (budget.breach)', () => {
+    // freight cap at 0 trailing revenue = general $1k floor = 100_000.
+    const state = stateWithFreightSpend(90_000);
+    const event: DomainEvent = { kind: 'economy.spendRequested', category: 'freight', amountCents: 20_000, refId: 'wo-online' };
+    const { state: next, events } = economyRealModule.applyEvent(state, event, makeCtx(stubOnlyState, { isCatchUp: false }));
+
+    expect(events[0]).toEqual({ kind: 'economy.spendAuthorized', category: 'freight', amountCents: 20_000, refId: 'wo-online' });
+    expect(events.some((e) => e.kind === 'incident.recorded' && e.incidentKind === 'budget.breach' && e.refId === 'wo-online')).toBe(true);
+    expect(next.cashCents).toBe(state.cashCents - 20_000);
+    expect(next.spendThisMonthCents.freight).toBe(110_000);
+  });
+
+  test('online under cap authorizes with no breach incident', () => {
+    const state = stateWithFreightSpend(10_000);
+    const event: DomainEvent = { kind: 'economy.spendRequested', category: 'freight', amountCents: 20_000, refId: 'wo-under' };
+    const { events } = economyRealModule.applyEvent(state, event, makeCtx(stubOnlyState, { isCatchUp: false }));
+
+    expect(events).toEqual([{ kind: 'economy.spendAuthorized', category: 'freight', amountCents: 20_000, refId: 'wo-under' }]);
+  });
+
+  test('offline/automated hard-rejects above cap — no ledger change, spendRejected + incident.recorded', () => {
+    const state = stateWithFreightSpend(90_000);
+    const event: DomainEvent = { kind: 'economy.spendRequested', category: 'freight', amountCents: 20_000, refId: 'wo-offline' };
+    const { state: next, events } = economyRealModule.applyEvent(state, event, makeCtx(stubOnlyState, { isCatchUp: true }));
+
+    // stubOnlyState has no sites, so the breach incident falls back to the
+    // documented sentinel site id (domains/economy.ts's FLEET_WIDE_SITE_ID).
+    expect(events).toEqual([
+      { kind: 'economy.spendRejected', category: 'freight', amountCents: 20_000, refId: 'wo-offline' },
+      { kind: 'incident.recorded', siteId: siteId('fleet-wide'), incidentKind: 'budget.breach', severity: 'breach', refId: 'wo-offline', atTick: 0 },
+    ]);
+    expect(next).toBe(state);
+  });
+
+  test('offline within cap still authorizes normally, no incident', () => {
+    const state = stateWithFreightSpend(10_000);
+    const event: DomainEvent = { kind: 'economy.spendRequested', category: 'freight', amountCents: 20_000, refId: 'wo-offline-ok' };
+    const { state: next, events } = economyRealModule.applyEvent(state, event, makeCtx(stubOnlyState, { isCatchUp: true }));
+
+    expect(events).toEqual([{ kind: 'economy.spendAuthorized', category: 'freight', amountCents: 20_000, refId: 'wo-offline-ok' }]);
+    expect(next.spendThisMonthCents.freight).toBe(30_000);
+  });
+
+  test('R11: the fleet-wide cap is shared regardless of which site nominally requested the spend', () => {
+    const ctx = makeCtx(stubOnlyState, { isCatchUp: true });
+    let state = initialEconomyState(); // freight cap = 100_000
+
+    const first = economyRealModule.applyEvent(state, { kind: 'economy.spendRequested', category: 'freight', amountCents: 60_000, refId: 'site-a-wo-1' }, ctx);
+    expect(first.events[0]?.kind).toBe('economy.spendAuthorized');
+    state = first.state;
+
+    // A second, unrelated "site"'s work order draws against the SAME pool —
+    // 60_000 + 60_000 = 120_000 > 100_000, so it's rejected even though
+    // neither request alone would have breached the cap.
+    const second = economyRealModule.applyEvent(state, { kind: 'economy.spendRequested', category: 'freight', amountCents: 60_000, refId: 'site-b-wo-1' }, ctx);
+    expect(second.events[0]?.kind).toBe('economy.spendRejected');
+  });
+
+  test('a negative-amount credit is always authorized offline, even with the category envelope already exhausted (coordinator addendum)', () => {
+    const state: EconomyState = { ...initialEconomyState(), cashCents: 1000, spendThisMonthCents: { ...ZEROED_SPEND, capex: 10_000_000 } };
+    const event: DomainEvent = { kind: 'economy.spendRequested', category: 'capex', amountCents: -50_000, refId: 'resell-1' };
+    const { state: next, events } = economyRealModule.applyEvent(state, event, makeCtx(stubOnlyState, { isCatchUp: true }));
+
+    expect(events).toEqual([{ kind: 'economy.spendAuthorized', category: 'capex', amountCents: -50_000, refId: 'resell-1' }]);
+    expect(next.cashCents).toBe(1000 + 50_000);
+    expect(next.spendThisMonthCents.capex).toBe(10_000_000); // untouched
+  });
+
+  test('a negative-amount credit online is also always authorized and never flags a breach', () => {
+    const state: EconomyState = { ...initialEconomyState(), spendThisMonthCents: { ...ZEROED_SPEND, capex: 10_000_000 } };
+    const event: DomainEvent = { kind: 'economy.spendRequested', category: 'capex', amountCents: -1, refId: 'resell-2' };
+    const { events } = economyRealModule.applyEvent(state, event, makeCtx(stubOnlyState, { isCatchUp: false }));
+    expect(events).toEqual([{ kind: 'economy.spendAuthorized', category: 'capex', amountCents: -1, refId: 'resell-2' }]);
+  });
+
+  test('any other event kind is a no-op', () => {
+    const state = initialEconomyState();
+    const { state: next, events } = economyRealModule.applyEvent(state, { kind: 'milestone.reached', milestone: 'firstRackPost' }, makeCtx(stubOnlyState));
+    expect(next).toBe(state);
+    expect(events).toEqual([]);
+  });
+});
+
+describe('indexed repairs/maintenance floor (§5.4, mixed-tier fleets)', () => {
+  test('a G1-only fleet: floor binds at $3k (300_000), the repairsFloorCents constant', () => {
+    const g1Assets: GameState['assets'] = {
+      racks: {
+        [rackId('rack-g1-1')]: {
+          id: rackId('rack-g1-1'),
+          tier: 'G1',
+          condition: 90,
+          ageTicks: 0,
+          purchaseCents: BALANCE.tiers.G1.costCents,
+          purchasedAtTick: 0,
+          location: { kind: 'storage', siteId: SITE_A },
+          online: true,
+          scheduledFailure: null,
+          history: [],
+        },
+      },
+      coolingUnits: {},
+      tools: {},
+      preventedFailureCount: 0,
+      unlockedTiers: ['AC1', 'G1'],
+      lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+      overTempRooms: {},
+      nextAssetSeq: 1,
+    };
+    const gs: GameState = { ...stubOnlyState, assets: g1Assets, economy: { ...initialEconomyState(), trailing30dRevenueCents: 0 } };
+    expect(selectEffectiveEnvelopeCap(gs, 'repairs')).toBe(300_000);
+  });
+
+  test('a synthetic G2 fleet: floor rises to $9k (900_000), G2s own repair cost', () => {
+    const g2Assets: GameState['assets'] = {
+      racks: {
+        [rackId('rack-g2-1')]: {
+          id: rackId('rack-g2-1'),
+          tier: 'G2',
+          condition: 90,
+          ageTicks: 0,
+          purchaseCents: BALANCE.tiers.G2.costCents,
+          purchasedAtTick: 0,
+          location: { kind: 'storage', siteId: SITE_A },
+          online: true,
+          scheduledFailure: null,
+          history: [],
+        },
+      },
+      coolingUnits: {},
+      tools: {},
+      preventedFailureCount: 0,
+      unlockedTiers: ['AC1', 'G1', 'G2'],
+      lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+      overTempRooms: {},
+      nextAssetSeq: 1,
+    };
+    const gs: GameState = { ...stubOnlyState, assets: g2Assets, economy: { ...initialEconomyState(), trailing30dRevenueCents: 0 } };
+    expect(selectEffectiveEnvelopeCap(gs, 'repairs')).toBe(900_000);
+    expect(selectEffectiveEnvelopeCap(gs, 'maintenance')).toBe(900_000);
+  });
+});
+
+describe('monthly P&L rollup + envelope recompute', () => {
+  test('closes the open month, appends a fresh one, snapshots trailing30dRevenueCents, resets spendThisMonthCents', () => {
+    const seeded: EconomyState = {
+      ...initialEconomyState(),
+      spendThisMonthCents: { repairs: 1000, maintenance: 2000, freight: 3000, contractors: 4000, capex: 5000, salaries: 6000 },
+      plHistory: [{ monthIndex: 0, revenueCents: 500_000, powerCents: 80_000, leasesCents: 450_000, salariesCents: 0, maintenanceCents: 0, repairsCents: 0, freightCents: 0, contractorCents: 0, depreciationCents: 0 }],
+    };
+
+    const { state: next } = economyRealModule.tick(seeded, makeCtx(stubOnlyState, { tick: TICKS_PER_MONTH }));
+
+    expect(next.plHistory).toHaveLength(2);
+    expect(next.plHistory[0]).toEqual({
+      monthIndex: 0,
+      revenueCents: 500_000,
+      powerCents: 80_000,
+      leasesCents: 450_000,
+      salariesCents: 6000,
+      maintenanceCents: 2000,
+      repairsCents: 1000,
+      freightCents: 3000,
+      contractorCents: 4000,
+      depreciationCents: 0,
+    });
+    expect(next.plHistory[1]).toEqual({ monthIndex: 1, revenueCents: 0, powerCents: 0, leasesCents: 0, salariesCents: 0, maintenanceCents: 0, repairsCents: 0, freightCents: 0, contractorCents: 0, depreciationCents: 0 });
+    expect(next.trailing30dRevenueCents).toBe(500_000);
+    expect(next.spendThisMonthCents).toEqual(ZEROED_SPEND);
+  });
+
+  test('does not close the month early — no rollup on a non-boundary tick', () => {
+    const state = initialEconomyState();
+    const { state: next } = economyRealModule.tick(state, makeCtx(stubOnlyState, { tick: TICKS_PER_MONTH - 1 }));
+    expect(next.plHistory).toHaveLength(1);
+  });
+});
+
+describe('applyAction budget.setEnvelope (§5.4)', () => {
+  const validShares: Record<EnvelopeCategory, number> = {
+    repairs: 0.2,
+    maintenance: 0.2,
+    freight: 0.1,
+    contractors: 0.1,
+    capex: 0.2,
+    salaries: 0.2,
+  };
+
+  test('accepts shares summing to exactly 1.0', () => {
+    const state = initialEconomyState();
+    const { state: next } = economyRealModule.applyAction(state, { kind: 'budget.setEnvelope', shares: validShares }, makeCtx(stubOnlyState));
+    for (const category of Object.keys(validShares) as EnvelopeCategory[]) {
+      expect(next.envelopes[category].shareOfFleetTrailing30dRevenue).toBe(validShares[category]);
+    }
+  });
+
+  test('accepts shares within 1e-9 of 1.0 (floating-point tolerance)', () => {
+    const state = initialEconomyState();
+    const almostOne: Record<EnvelopeCategory, number> = { ...validShares, salaries: 0.2 + 1e-10 };
+    const { state: next } = economyRealModule.applyAction(state, { kind: 'budget.setEnvelope', shares: almostOne }, makeCtx(stubOnlyState));
+    expect(next.envelopes.salaries.shareOfFleetTrailing30dRevenue).toBe(almostOne.salaries);
+  });
+
+  test('rejects shares that do not sum to 1.0 — no-op', () => {
+    const state = initialEconomyState();
+    const badShares: Record<EnvelopeCategory, number> = { ...validShares, salaries: 0.5 }; // sums to 1.3
+    const { state: next } = economyRealModule.applyAction(state, { kind: 'budget.setEnvelope', shares: badShares }, makeCtx(stubOnlyState));
+    expect(next).toBe(state);
+  });
+});
+
+// T4.3 FOLLOW-UP ROUND (contract-deltas.md): exactRevenueCentsOverRange
+// (advanceContinuous's revenue path) derives its shared per-cycle length
+// from BALANCE.patterns.inference.length and throws at module load if
+// patterns.batch doesn't match it — a mixed-archetype fleet would silently
+// miscompute revenue the moment these diverge, since the loop assumes ONE
+// shared cycle length across every archetype it iterates. This test gives
+// that invariant its own readable, targeted failure rather than relying on
+// some unrelated test incidentally importing economy.ts and blowing up on
+// the module-load assertion.
+describe('exactRevenueCentsOverRange cycle-length invariant (T4.3 follow-up round)', () => {
+  test('BALANCE.patterns.inference and BALANCE.patterns.batch share the same cycle length', () => {
+    expect(BALANCE.patterns.batch.length).toBe(BALANCE.patterns.inference.length);
+  });
+});
+
+describe('advanceContinuous (exact aggregates, not averaged)', () => {
+  test('a no-op range (toTick <= fromTick) returns the exact same reference', () => {
+    const state = initialEconomyState();
+    expect(economyRealModule.advanceContinuous(state, 100, 100, makeCtx(stubOnlyState))).toBe(state);
+    expect(economyRealModule.advanceContinuous(state, 100, 50, makeCtx(stubOnlyState))).toBe(state);
+  });
+
+  test('matches tick()-by-tick simulation within per-tick rounding tolerance over 120 ticks (2 full 60-tick pattern cycles) of revenue', () => {
+    // Not exact-to-the-cent by design: tick()-by-tick rounds 120 times (once
+    // per tick), while advanceContinuous sums the exact (unrounded) total
+    // and rounds ONCE — that's the whole point of "exact aggregates, not
+    // averaged" (design §3.2): fewer roundings, not a coarse approximation.
+    // The two are expected to be within a few cents of each other over 120
+    // ticks, never drifting further apart as the range grows (bounded by
+    // per-tick rounding, not by elapsed time).
+    const state = initialEconomyState();
+    const ctx = makeCtx(gameStateWithContracts, { tick: 0 });
+
+    let stepped = state;
+    for (let t = 0; t < 120; t++) {
+      stepped = economyRealModule.tick(stepped, makeCtx(gameStateWithContracts, { tick: t })).state;
+    }
+
+    const jumped = economyRealModule.advanceContinuous(state, 0, 120, ctx);
+    expect(jumped.cashCents).toBeGreaterThan(state.cashCents); // real revenue accrued
+    expect(Math.abs(jumped.cashCents - stepped.cashCents)).toBeLessThanOrEqual(10);
+  });
+
+  test('folds every day-boundary lease charge exactly across a multi-day jump', () => {
+    const state = initialEconomyState();
+    const jumped = economyRealModule.advanceContinuous(state, 0, 3 * TICKS_PER_DAY, makeCtx(gameStateWithStarterRoom));
+    expect(jumped.cashCents).toBe(state.cashCents - 3 * 15_000);
+  });
+
+  // task-I2-report.md finding: advanceContinuous moved cashCents for
+  // revenue/power/leases but never called creditLiveMonth, so a catch-up
+  // jump's accrual was invisible to plHistory's open month — selectMonthlyPL
+  // would under-report for any offline-jumped period. Fixed to mirror
+  // tick()'s own creditLiveMonth calls; these assert the open month's
+  // revenue/power/lease fields now move exactly in step with cashCents.
+  test('credits the open plHistory month (revenue/power) exactly in step with cashCents', () => {
+    const state = initialEconomyState();
+    const ctx = makeCtx(gameStateWithContracts, { tick: 0 });
+
+    const jumped = economyRealModule.advanceContinuous(state, 0, 120, ctx);
+
+    expect(jumped.plHistory[0]?.revenueCents).toBeGreaterThan(0);
+    const cashDelta = jumped.cashCents - state.cashCents;
+    const plDelta = (jumped.plHistory[0]?.revenueCents ?? 0) - (jumped.plHistory[0]?.powerCents ?? 0);
+    expect(plDelta).toBe(cashDelta);
+  });
+
+  test('credits the open plHistory month (leases) exactly across a multi-day jump', () => {
+    const state = initialEconomyState();
+    const jumped = economyRealModule.advanceContinuous(state, 0, 3 * TICKS_PER_DAY, makeCtx(gameStateWithStarterRoom));
+    expect(jumped.plHistory[0]?.leasesCents).toBe(3 * 15_000);
+  });
+
+  test('offlineRateMultiplier scales the aggregate the same way tick() does', () => {
+    const state = initialEconomyState();
+    const full = economyRealModule.advanceContinuous(state, 0, TICKS_PER_DAY, makeCtx(gameStateWithStarterRoom, { offlineRateMultiplier: 1.0 }));
+    const half = economyRealModule.advanceContinuous(state, 0, TICKS_PER_DAY, makeCtx(gameStateWithStarterRoom, { offlineRateMultiplier: 0.5 }));
+    expect(state.cashCents - full.cashCents).toBe(15_000);
+    expect(state.cashCents - half.cashCents).toBe(7500);
+  });
+
+  test('sets negativeCashSinceTick when the jump ends negative and it was not already tracked', () => {
+    const state: EconomyState = { ...initialEconomyState(), cashCents: -1_000_000 };
+    const jumped = economyRealModule.advanceContinuous(state, 500, 1000, makeCtx(stubOnlyState));
+    expect(jumped.negativeCashSinceTick).toBe(500);
+  });
+
+  test('clears negativeCashSinceTick when the jump ends non-negative', () => {
+    const state: EconomyState = { ...initialEconomyState(), cashCents: 10, negativeCashSinceTick: 100 };
+    const jumped = economyRealModule.advanceContinuous(state, 500, 1000, makeCtx(stubOnlyState));
+    expect(jumped.negativeCashSinceTick).toBeNull();
+  });
+});
+
+describe('nextScheduledEventTick', () => {
+  // T4.3 FOLLOW-UP ROUND (contract-deltas.md): every candidate is + 1 —
+  // catchup.ts's event-jump loop calls the discrete tick() with
+  // ctx.tick = toTick − 1, so the candidate returned here has to be one
+  // tick AHEAD of the tick the strict-equality check actually fires on, or
+  // the jump lands exactly one tick short and the transition is silently
+  // skipped (economy.ts's file-header note 5).
+  test('with no negative-cash streak, returns the next month boundary derived from plHistory.length, plus 1', () => {
+    const state = initialEconomyState(); // plHistory has 1 (open) entry
+    expect(economyRealModule.nextScheduledEventTick(state)).toBe(TICKS_PER_MONTH + 1);
+  });
+
+  test('after N closed months, returns (N+1) * TICKS_PER_MONTH, plus 1', () => {
+    const zeroedMonth = (monthIndex: number) => ({
+      monthIndex,
+      revenueCents: 0,
+      powerCents: 0,
+      leasesCents: 0,
+      salariesCents: 0,
+      maintenanceCents: 0,
+      repairsCents: 0,
+      freightCents: 0,
+      contractorCents: 0,
+      depreciationCents: 0,
+    });
+    const state: EconomyState = {
+      ...initialEconomyState(),
+      plHistory: [zeroedMonth(0), zeroedMonth(1), zeroedMonth(2)],
+    };
+    expect(economyRealModule.nextScheduledEventTick(state)).toBe(3 * TICKS_PER_MONTH + 1);
+  });
+
+  test('a near-term negative-cash deadline wins over a distant month boundary, plus 1', () => {
+    const state: EconomyState = { ...initialEconomyState(), negativeCashSinceTick: 1000 };
+    expect(economyRealModule.nextScheduledEventTick(state)).toBe(1000 + BALANCE.abandonment.negativeCashSeconds + 1);
+  });
+});

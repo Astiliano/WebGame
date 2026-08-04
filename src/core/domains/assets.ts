@@ -1,0 +1,822 @@
+// Rack/AssetEvent/CoolingUnit/Tool entity registry (arch §1.2,
+// task-T1.3-brief.md interfaces; task-T1.4-brief.md real reducer). Real
+// interfaces, the 4-variant AssetsAction, and the real DomainModule (tick/
+// applyAction/applyEvent/nextScheduledEventTick/advanceContinuous/
+// retentionPolicy) — this task swaps stub -> real in reducer.ts's modules
+// registry (own-domain registry-line allowance, task-F8-brief.md).
+import { BALANCE } from '../balance';
+import type { DomainEvent } from '../domain-events';
+import type { DomainModule, TickContext } from '../domain-module';
+import type { HardwareTier } from '../domain-types';
+import type { CoolingUnitId, RackId, RoomId, SiteId, SlotId, ToolId } from '../ids';
+import { coolingUnitId, rackId } from '../ids';
+import { logger } from '../log';
+
+export interface AssetEvent {
+  atTick: number;
+  kind: 'installed' | 'failed' | 'repaired' | 'maintained' | 'moved' | 'resold';
+}
+
+export interface Rack {
+  id: RackId;
+  tier: HardwareTier;
+  condition: number; // 0..100
+  ageTicks: number;
+  purchaseCents: number;
+  purchasedAtTick: number;
+  location: { kind: 'slot'; slotId: SlotId } | { kind: 'storage'; siteId: SiteId };
+  online: boolean; // false while failed / being moved / uninstalled
+  scheduledFailure: { dueTick: number; warnAtTick: number } | null; // §3.8 Signals warning window
+  history: AssetEvent[]; // rolling 50 (retentionPolicy)
+}
+
+// cooling fails like any asset (design §3.5/§3.8)
+export interface CoolingUnit {
+  id: CoolingUnitId;
+  roomId: RoomId;
+  floorPosition: number;
+  ratingMW: number;
+  condition: number;
+  online: boolean;
+  scheduledFailure: { dueTick: number; warnAtTick: number } | null;
+  history: AssetEvent[];
+}
+
+export interface Tool {
+  id: ToolId;
+  siteId: SiteId;
+  name: string;
+  speedMultiplier: number;
+}
+
+export interface AssetsState {
+  racks: Record<RackId, Rack>;
+  coolingUnits: Record<CoolingUnitId, CoolingUnit>;
+  tools: Record<ToolId, Tool>;
+  preventedFailureCount: number; // arch §1.2 — sole owner
+  unlockedTiers: HardwareTier[]; // ['AC1'] at start; G1 unlock is a purchase-gate flag
+  lifetimeAggregates: { failures: number; repairs: number; maintenances: number };
+  // Additive (task-T1.4-brief.md): local mirror of thermal's per-room
+  // over-temp flag, kept in sync via thermal.overTempEntered/Cleared
+  // (applyEvent) — condition-decay's overTempMult multiplier reads THIS,
+  // never thermal state directly (a domain file may only cross-read via
+  // events/selectors, global-constraints.md). Empty (nothing over-temp)
+  // until thermal's real reducer (T2.2) starts emitting those events.
+  overTempRooms: Record<RoomId, boolean>;
+  // Additive (task-T1.4-brief.md): monotonic id-minting counter for
+  // rack.purchase/cooling.purchase. New entity ids can't be derived from
+  // Date.now()/Math.random() (forbidden under src/core/, global-
+  // constraints.md) — a persisted counter is the simplest replay-safe
+  // alternative.
+  nextAssetSeq: number;
+}
+
+export function initialAssetsState(): AssetsState {
+  return {
+    racks: {},
+    coolingUnits: {},
+    tools: {},
+    preventedFailureCount: 0,
+    unlockedTiers: ['AC1'],
+    lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+    overTempRooms: {},
+    nextAssetSeq: 1,
+  };
+}
+
+export type AssetsAction =
+  | { kind: 'rack.purchase'; tier: HardwareTier; siteId: SiteId }
+  | { kind: 'rack.resell'; rackId: RackId }
+  | { kind: 'rack.move'; rackId: RackId; toSlotId: SlotId } // enqueue is workforce's; this validates + marks pending
+  | { kind: 'cooling.purchase'; roomId: RoomId };
+
+// === Tuning constants not (yet) covered by BALANCE (flagged in
+// task-T1.4-report.md for I6/bot-sim balance-table completion) ===
+
+// F5's `hazard` table (balance.ts) only covers FAILURE-PROBABILITY inputs —
+// base/loadExponent/conditionKnee/conditionMaxMult/overTempMult — the plan
+// text never assigns a numeric coefficient to "condition decay per
+// load-hours" (task-T1.4-brief.md's own wording, a materially separate
+// mechanic from failure hazard). DECISION: a rack run at 100% load
+// continuously loses 1 condition point per 240 hours (864,000 ticks — 1
+// tick = 1 sim second, sim-time.ts) of full-load operation, scaled by tier
+// heatRatio and multiplied by BALANCE.hazard.overTempMult while its room
+// runs hot. Chosen to keep condition a slow secondary hazard driver (the
+// load%^1.5 term already dominates failure risk) rather than a fast timer.
+const CONDITION_DECAY_PER_FULL_LOAD_TICK = 1 / 864_000;
+
+// Cooling units carry no tier/heatRatio — same order-of-magnitude baseline
+// decay while online, same overTempMult multiplier while their room runs
+// hot (flagged alongside the constant above).
+const COOLING_CONDITION_DECAY_PER_ONLINE_TICK = 1 / 864_000;
+
+// No BALANCE field prices a cooling-unit repair (only `site1.coolingUnitCents`,
+// the PURCHASE price). Racks repair at exactly 10% of their tier's purchase
+// price (verified against balance.ts: AC1 800_000→80_000, G1
+// 2_100_000→210_000) — applying that same ratio to cooling's purchase price
+// gives a documented, consistent placeholder.
+// Exported (T6.7-review-fix-2) so UI bulk-action call sites (AssetLedger)
+// can dispatch a cooling repair with the identical cost this domain module
+// itself uses for cooling.failed's repairJobRequested — the same relationship
+// BALANCE.tiers[tier].repairCostCents already has with rack repairs.
+export const COOLING_REPAIR_COST_CENTS = Math.round(BALANCE.site1.coolingUnitCents * 0.1);
+
+// No BALANCE field rates a newly-purchased cooling unit's capacity either.
+// 8MW matches the smaller of the two hand-authored task-T1.3-brief.md
+// fixture units — a conservative "standard" size.
+const STANDARD_COOLING_UNIT_RATING_MW = 8;
+
+// === small pure helpers ===
+
+function pushHistory(history: AssetEvent[], entry: AssetEvent): AssetEvent[] {
+  return [...history, entry].slice(-BALANCE.retention.eventsPerAsset);
+}
+
+function minOrNull(a: number | null, b: number): number {
+  return a === null ? b : Math.min(a, b);
+}
+
+// design §3.8: h = base · (load%)^loadExponent · g(condition) · overTempMult.
+// g(condition): 1 at/above the knee, ramping linearly up to conditionMaxMult
+// at condition 0 (the knee/max-mult pair balance.ts documents, F5-brief.md).
+function hazardProbability(loadFraction: number, condition: number, overTemp: boolean): number {
+  const h = BALANCE.hazard;
+  const clampedLoad = Math.max(0, Math.min(1, loadFraction));
+  const loadTerm = Math.pow(clampedLoad, h.loadExponent);
+  const conditionTerm =
+    condition >= h.conditionKnee ? 1 : 1 + (h.conditionMaxMult - 1) * ((h.conditionKnee - condition) / h.conditionKnee);
+  const overTempTerm = overTemp ? h.overTempMult : 1;
+  return h.base * loadTerm * conditionTerm * overTempTerm;
+}
+
+// §3.8 Signals warning window: the SAME warnLeadTicks value (seeded
+// 300–900, BALANCE.warnLeadTicks) both sets how far ahead of "now" the
+// failure is scheduled (dueTick) and how far ahead of dueTick the warning
+// fires (warnAtTick) — so warnAtTick always lands on the tick the hazard
+// rolled positive, i.e. Signals warns the instant the schedule is created,
+// `warnLeadTicks` ticks of advance notice before it actually fires.
+function warnLeadTicksFor(ctx: TickContext, id: string): number {
+  const { min, max } = BALANCE.warnLeadTicks;
+  const roll = ctx.rng('warnLead', id);
+  return Math.round(min + roll * (max - min));
+}
+
+function roomIdForSlot(ctx: TickContext, slotId: SlotId): RoomId | null {
+  const row = ctx.selectors.topology.selectRowForSlot(ctx.prevState, slotId);
+  if (!row) return null;
+  const room = ctx.selectors.topology.selectRoomForRow(ctx.prevState, row.id);
+  return room ? room.id : null;
+}
+
+function rackOverTemp(state: AssetsState, ctx: TickContext, rack: Rack): boolean {
+  if (rack.location.kind !== 'slot') return false;
+  const roomId = roomIdForSlot(ctx, rack.location.slotId);
+  return roomId !== null && (state.overTempRooms[roomId] ?? false);
+}
+
+function resolveRackSiteId(ctx: TickContext, rack: Rack): SiteId | null {
+  if (rack.location.kind === 'storage') return rack.location.siteId;
+  const row = ctx.selectors.topology.selectRowForSlot(ctx.prevState, rack.location.slotId);
+  if (!row) return null;
+  return ctx.selectors.topology.selectSiteForRoom(ctx.prevState, row.roomId);
+}
+
+function resolveRoomSiteId(ctx: TickContext, roomId: RoomId): SiteId | null {
+  return ctx.selectors.topology.selectSiteForRoom(ctx.prevState, roomId);
+}
+
+// Design §5.1 draw attribution, read the only legal cross-domain way (a
+// selector call against ctx.prevState, never ctx.prevState.contracts
+// destructured directly, global-constraints.md): sum this rack's active
+// placements' current draw and divide by its tier's max draw.
+function rackLoadFractionAtTick(ctx: TickContext, rack: Rack, tick: number): number {
+  const maxDrawMW = BALANCE.tiers[rack.tier].maxDrawMW;
+  if (maxDrawMW <= 0) return 0;
+  let drawMW = 0;
+  for (const placement of ctx.selectors.contracts.selectPlacementsForRack(ctx.prevState, rack.id)) {
+    drawMW += ctx.selectors.contracts.selectPlacementDrawMW(ctx.prevState, placement.id, tick);
+  }
+  return Math.max(0, Math.min(1, drawMW / maxDrawMW));
+}
+
+// Exact aggregate of rackLoadFractionAtTick summed over [fromTick, toTick) —
+// design §3.2's "same function for 1 tick or 10k ticks" rule. The
+// underlying draw pattern (BALANCE.patterns.*, read only via the contracts
+// selector) repeats every `cycleLen` ticks, so the sum over any range
+// decomposes into (full cycles × one cycle's sum) + (the exact partial-cycle
+// remainder) — O(cycleLen) regardless of how large the range is.
+function exactAggregateRackLoadTicks(ctx: TickContext, rack: Rack, fromTick: number, toTick: number): number {
+  const maxDrawMW = BALANCE.tiers[rack.tier].maxDrawMW;
+  const totalTicks = toTick - fromTick;
+  if (maxDrawMW <= 0 || totalTicks <= 0) return 0;
+
+  const placements = ctx.selectors.contracts.selectPlacementsForRack(ctx.prevState, rack.id);
+  if (placements.length === 0) return 0;
+
+  // Both BALANCE.patterns.inference and .batch share this length
+  // (balance.ts) — the length is what matters here, not the values
+  // (read only through the contracts selector below).
+  const cycleLen = BALANCE.patterns.inference.length;
+  const fullCycles = Math.floor(totalTicks / cycleLen);
+  const remainder = totalTicks - fullCycles * cycleLen;
+
+  const drawAt = (tick: number): number => {
+    let drawMW = 0;
+    for (const placement of placements) {
+      drawMW += ctx.selectors.contracts.selectPlacementDrawMW(ctx.prevState, placement.id, tick);
+    }
+    return drawMW;
+  };
+
+  let cycleDrawMW = 0;
+  for (let i = 0; i < cycleLen; i++) cycleDrawMW += drawAt(fromTick + i);
+
+  let remainderDrawMW = 0;
+  for (let i = 0; i < remainder; i++) remainderDrawMW += drawAt(fromTick + i);
+
+  const totalDrawMWTicks = fullCycles * cycleDrawMW + remainderDrawMW;
+  return Math.max(0, Math.min(totalTicks, totalDrawMWTicks / maxDrawMW));
+}
+
+function assetIdIsRack(state: AssetsState, assetId: RackId | CoolingUnitId): assetId is RackId {
+  return assetId in state.racks;
+}
+
+// === per-tick asset processors ===
+
+interface RackTickResult {
+  rack: Rack;
+  events: DomainEvent[];
+  firedFailure: boolean;
+}
+
+function processRackTick(state: AssetsState, rack: Rack, ctx: TickContext): RackTickResult {
+  const events: DomainEvent[] = [];
+  const overTemp = rackOverTemp(state, ctx, rack);
+  const loadFraction = rackLoadFractionAtTick(ctx, rack, ctx.tick);
+
+  const heatRatio = BALANCE.tiers[rack.tier].heatRatio;
+  const decay = CONDITION_DECAY_PER_FULL_LOAD_TICK * loadFraction * heatRatio * (overTemp ? BALANCE.hazard.overTempMult : 1);
+  const condition = Math.max(0, rack.condition - decay);
+
+  let scheduledFailure = rack.scheduledFailure;
+  let online = rack.online;
+  let history = rack.history;
+  let firedFailure = false;
+
+  if (scheduledFailure === null) {
+    const roll = ctx.rng('failure', rack.id);
+    const h = hazardProbability(loadFraction, condition, overTemp);
+    if (roll < h) {
+      const warnLeadTicks = warnLeadTicksFor(ctx, rack.id);
+      const dueTick = ctx.tick + warnLeadTicks;
+      const warnAtTick = dueTick - warnLeadTicks;
+      scheduledFailure = { dueTick, warnAtTick };
+    }
+  }
+
+  if (scheduledFailure !== null) {
+    if (ctx.tick === scheduledFailure.warnAtTick) {
+      const siteId = resolveRackSiteId(ctx, rack);
+      if (siteId !== null && ctx.selectors.verdigris.selectTierAtLeast(ctx.prevState, siteId, 2)) {
+        events.push({ kind: 'incident.recorded', siteId, incidentKind: 'rack.failed', severity: 'warn', refId: rack.id, atTick: ctx.tick });
+      }
+    }
+
+    if (ctx.tick === scheduledFailure.dueTick) {
+      online = false;
+      scheduledFailure = null;
+      history = pushHistory(history, { atTick: ctx.tick, kind: 'failed' });
+      firedFailure = true;
+      events.push({ kind: 'power.rackDrawZeroed', rackId: rack.id });
+      // Site resolution failing here means the rack references topology
+      // data that doesn't exist (an inconsistent cross-domain state, not
+      // something this task can repair) — the LOCAL failure state change
+      // above still applies; only the site-scoped sibling events are
+      // skipped rather than fabricating a SiteId. T1.4 review round 1,
+      // finding 2 (Important): silently skipping made a failed, now-
+      // unrepairable rack invisible — log it loud instead.
+      const siteId = resolveRackSiteId(ctx, rack);
+      if (siteId !== null) {
+        events.push({
+          kind: 'workforce.repairJobRequested',
+          targetAssetId: rack.id,
+          siteId,
+          costCents: BALANCE.tiers[rack.tier].repairCostCents,
+        });
+        events.push({ kind: 'incident.recorded', siteId, incidentKind: 'rack.failed', severity: 'breach', refId: rack.id, atTick: ctx.tick });
+      } else {
+        logger.error(
+          'assets',
+          { rackId: rack.id },
+          `rack ${rack.id} failed at tick ${String(ctx.tick)} but its site could not be resolved (missing/inconsistent topology data) — repairJobRequested and incident.recorded were NOT emitted; the rack is now offline and unrepairable via the normal workforce flow`,
+          ctx.tick,
+        );
+      }
+    }
+  }
+
+  const nextRack: Rack = { ...rack, condition, ageTicks: rack.ageTicks + 1, online, scheduledFailure, history };
+  return { rack: nextRack, events, firedFailure };
+}
+
+interface CoolingTickResult {
+  unit: CoolingUnit;
+  events: DomainEvent[];
+  firedFailure: boolean;
+}
+
+function processCoolingTick(state: AssetsState, unit: CoolingUnit, ctx: TickContext): CoolingTickResult {
+  const events: DomainEvent[] = [];
+  const overTemp = state.overTempRooms[unit.roomId] ?? false;
+  // A cooling unit has no "load%" of its own (design: it either runs at
+  // rated capacity or doesn't) — 1.0 while online mirrors a rack at full
+  // load for both the decay and hazard formulas below; 0 (idle, no wear/
+  // hazard) while offline, matching a rack with no active draw.
+  const loadFraction = unit.online ? 1 : 0;
+
+  const decay = COOLING_CONDITION_DECAY_PER_ONLINE_TICK * loadFraction * (overTemp ? BALANCE.hazard.overTempMult : 1);
+  const condition = Math.max(0, unit.condition - decay);
+
+  let scheduledFailure = unit.scheduledFailure;
+  let online = unit.online;
+  let history = unit.history;
+  let firedFailure = false;
+
+  if (scheduledFailure === null && unit.online) {
+    const roll = ctx.rng('failure', unit.id);
+    const h = hazardProbability(loadFraction, condition, overTemp);
+    if (roll < h) {
+      const warnLeadTicks = warnLeadTicksFor(ctx, unit.id);
+      const dueTick = ctx.tick + warnLeadTicks;
+      const warnAtTick = dueTick - warnLeadTicks;
+      scheduledFailure = { dueTick, warnAtTick };
+    }
+  }
+
+  if (scheduledFailure !== null) {
+    if (ctx.tick === scheduledFailure.warnAtTick) {
+      const siteId = resolveRoomSiteId(ctx, unit.roomId);
+      if (siteId !== null && ctx.selectors.verdigris.selectTierAtLeast(ctx.prevState, siteId, 2)) {
+        events.push({ kind: 'incident.recorded', siteId, incidentKind: 'cooling.failed', severity: 'warn', refId: unit.id, atTick: ctx.tick });
+      }
+    }
+
+    if (ctx.tick === scheduledFailure.dueTick) {
+      online = false;
+      scheduledFailure = null;
+      history = pushHistory(history, { atTick: ctx.tick, kind: 'failed' });
+      firedFailure = true;
+      // No power sibling for cooling — capacity loss propagates via
+      // selectCoolingCapacityMW reading `online` (task-T1.4-brief.md).
+      // T1.4 review round 1, finding 2 (Important): log loud if the room's
+      // site can't be resolved rather than silently dropping the sibling
+      // events (same reasoning as processRackTick above).
+      const siteId = resolveRoomSiteId(ctx, unit.roomId);
+      if (siteId !== null) {
+        events.push({
+          kind: 'workforce.repairJobRequested',
+          targetAssetId: unit.id,
+          siteId,
+          costCents: COOLING_REPAIR_COST_CENTS,
+        });
+        events.push({ kind: 'incident.recorded', siteId, incidentKind: 'cooling.failed', severity: 'breach', refId: unit.id, atTick: ctx.tick });
+      } else {
+        logger.error(
+          'assets',
+          { coolingUnitId: unit.id },
+          `cooling unit ${unit.id} failed at tick ${String(ctx.tick)} but its site could not be resolved (missing/inconsistent topology data) — repairJobRequested and incident.recorded were NOT emitted; the unit is now offline and unrepairable via the normal workforce flow`,
+          ctx.tick,
+        );
+      }
+    }
+  }
+
+  const nextUnit: CoolingUnit = { ...unit, condition, online, scheduledFailure, history };
+  return { unit: nextUnit, events, firedFailure };
+}
+
+// === applyAction handlers ===
+
+function applyRackPurchase(
+  state: AssetsState,
+  action: Extract<AssetsAction, { kind: 'rack.purchase' }>,
+  ctx: TickContext,
+): { state: AssetsState; events: DomainEvent[] } {
+  if (!state.unlockedTiers.includes(action.tier)) return { state, events: [] };
+
+  const id = rackId(`rack-${action.tier.toLowerCase()}-${String(state.nextAssetSeq)}`);
+  const newRack: Rack = {
+    id,
+    tier: action.tier,
+    condition: 100,
+    ageTicks: 0,
+    purchaseCents: BALANCE.tiers[action.tier].costCents,
+    purchasedAtTick: ctx.tick,
+    // Purchased into storage — a following assets.rackInstalled event
+    // (workforce's install job completing) is what moves it into a slot
+    // and flips it online.
+    location: { kind: 'storage', siteId: action.siteId },
+    online: false,
+    scheduledFailure: null,
+    history: [],
+  };
+
+  return {
+    state: { ...state, racks: { ...state.racks, [id]: newRack }, nextAssetSeq: state.nextAssetSeq + 1 },
+    events: [{ kind: 'economy.spendRequested', category: 'capex', amountCents: newRack.purchaseCents, refId: id }],
+  };
+}
+
+function applyRackResell(
+  state: AssetsState,
+  action: Extract<AssetsAction, { kind: 'rack.resell' }>,
+): { state: AssetsState; events: DomainEvent[] } {
+  const rack = state.racks[action.rackId];
+  if (!rack) return { state, events: [] };
+
+  const { [action.rackId]: _removed, ...remainingRacks } = state.racks;
+  const bookValueCents = Math.round(rack.purchaseCents * BALANCE.bookValue.currentGen);
+
+  const events: DomainEvent[] = [
+    // RESELL CREDIT (contract-deltas.md, recorded decision): NEGATIVE
+    // amountCents ⇒ economy treats it as a credit (cash += |amount|,
+    // always authorized, excluded from spendThisMonth/breach logic) rather
+    // than a debit. T4.3 implements the economy-side handling.
+    { kind: 'economy.spendRequested', category: 'capex', amountCents: -bookValueCents, refId: action.rackId },
+  ];
+
+  // T1.4 review round 1, finding 1 (Critical): an installed rack occupies a
+  // topology slot — deleting it from state.racks without freeing that slot
+  // leaves topology.slots[x].rackId pointing at a rack that no longer
+  // exists, permanently stranding the slot. Only topology owns
+  // slots/rows/rooms (global-constraints.md), so assets can only ask via
+  // the event, never write topology state itself.
+  if (rack.location.kind === 'slot') {
+    events.push({ kind: 'topology.slotOccupancyChanged', rackId: action.rackId, fromSlotId: rack.location.slotId, toSlotId: null });
+  }
+
+  return { state: { ...state, racks: remainingRacks }, events };
+}
+
+function applyRackMove(
+  state: AssetsState,
+  action: Extract<AssetsAction, { kind: 'rack.move' }>,
+): { state: AssetsState; events: DomainEvent[] } {
+  const rack = state.racks[action.rackId];
+  if (!rack?.online) return { state, events: [] }; // unknown, already offline, or already pending — no-op
+
+  // Marks the rack pending-move ("online: false while failed / being moved
+  // / uninstalled") — the actual relocation completes later via
+  // assets.rackInstalled once workforce finishes the move job (brief:
+  // "delegates to workforce ... emits nothing itself in alpha").
+  const nextRack: Rack = { ...rack, online: false };
+  return { state: { ...state, racks: { ...state.racks, [action.rackId]: nextRack } }, events: [] };
+}
+
+function applyCoolingPurchase(
+  state: AssetsState,
+  action: Extract<AssetsAction, { kind: 'cooling.purchase' }>,
+): { state: AssetsState; events: DomainEvent[] } {
+  const id = coolingUnitId(`cooling-${String(state.nextAssetSeq)}`);
+  const floorPosition = Object.values(state.coolingUnits).filter((unit) => unit.roomId === action.roomId).length + 1;
+
+  const newUnit: CoolingUnit = {
+    id,
+    roomId: action.roomId,
+    floorPosition,
+    ratingMW: STANDARD_COOLING_UNIT_RATING_MW,
+    condition: 100,
+    online: false,
+    scheduledFailure: null,
+    history: [],
+  };
+
+  return {
+    state: { ...state, coolingUnits: { ...state.coolingUnits, [id]: newUnit }, nextAssetSeq: state.nextAssetSeq + 1 },
+    events: [{ kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.site1.coolingUnitCents, refId: id }],
+  };
+}
+
+// === applyEvent handlers ===
+
+function applyRackRepaired(
+  state: AssetsState,
+  event: Extract<DomainEvent, { kind: 'assets.rackRepaired' }>,
+  ctx: TickContext,
+): { state: AssetsState; events: DomainEvent[] } {
+  const rack = state.racks[event.rackId];
+  if (!rack) return { state, events: [] };
+
+  const prevented = rack.scheduledFailure !== null && ctx.tick < rack.scheduledFailure.dueTick;
+  const nextRack: Rack = {
+    ...rack,
+    condition: 100,
+    online: true,
+    scheduledFailure: null,
+    history: pushHistory(rack.history, { atTick: ctx.tick, kind: 'repaired' }),
+  };
+
+  return {
+    state: {
+      ...state,
+      racks: { ...state.racks, [event.rackId]: nextRack },
+      preventedFailureCount: state.preventedFailureCount + (prevented ? 1 : 0),
+      lifetimeAggregates: { ...state.lifetimeAggregates, repairs: state.lifetimeAggregates.repairs + 1 },
+    },
+    events: [],
+  };
+}
+
+function applyCoolingUnitRepaired(
+  state: AssetsState,
+  event: Extract<DomainEvent, { kind: 'assets.coolingUnitRepaired' }>,
+  ctx: TickContext,
+): { state: AssetsState; events: DomainEvent[] } {
+  const unit = state.coolingUnits[event.coolingUnitId];
+  if (!unit) return { state, events: [] };
+
+  const prevented = unit.scheduledFailure !== null && ctx.tick < unit.scheduledFailure.dueTick;
+  const nextUnit: CoolingUnit = {
+    ...unit,
+    condition: 100,
+    online: true,
+    scheduledFailure: null,
+    history: pushHistory(unit.history, { atTick: ctx.tick, kind: 'repaired' }),
+  };
+
+  return {
+    state: {
+      ...state,
+      coolingUnits: { ...state.coolingUnits, [event.coolingUnitId]: nextUnit },
+      preventedFailureCount: state.preventedFailureCount + (prevented ? 1 : 0),
+      lifetimeAggregates: { ...state.lifetimeAggregates, repairs: state.lifetimeAggregates.repairs + 1 },
+    },
+    events: [],
+  };
+}
+
+function applyMaintenanceCompleted(
+  state: AssetsState,
+  event: Extract<DomainEvent, { kind: 'assets.maintenanceCompleted' }>,
+  ctx: TickContext,
+): { state: AssetsState; events: DomainEvent[] } {
+  const { assetId } = event;
+
+  if (assetIdIsRack(state, assetId)) {
+    const rack = state.racks[assetId];
+    if (!rack) return { state, events: [] };
+    const prevented = rack.scheduledFailure !== null && ctx.tick < rack.scheduledFailure.dueTick;
+    const nextRack: Rack = {
+      ...rack,
+      condition: 100,
+      scheduledFailure: null,
+      history: pushHistory(rack.history, { atTick: ctx.tick, kind: 'maintained' }),
+    };
+    return {
+      state: {
+        ...state,
+        racks: { ...state.racks, [assetId]: nextRack },
+        preventedFailureCount: state.preventedFailureCount + (prevented ? 1 : 0),
+        lifetimeAggregates: { ...state.lifetimeAggregates, maintenances: state.lifetimeAggregates.maintenances + 1 },
+      },
+      events: [],
+    };
+  }
+
+  const unit = state.coolingUnits[assetId];
+  if (!unit) return { state, events: [] };
+
+  const prevented = unit.scheduledFailure !== null && ctx.tick < unit.scheduledFailure.dueTick;
+  const nextUnit: CoolingUnit = {
+    ...unit,
+    condition: 100,
+    scheduledFailure: null,
+    history: pushHistory(unit.history, { atTick: ctx.tick, kind: 'maintained' }),
+  };
+  return {
+    state: {
+      ...state,
+      coolingUnits: { ...state.coolingUnits, [assetId]: nextUnit },
+      preventedFailureCount: state.preventedFailureCount + (prevented ? 1 : 0),
+      lifetimeAggregates: { ...state.lifetimeAggregates, maintenances: state.lifetimeAggregates.maintenances + 1 },
+    },
+    events: [],
+  };
+}
+
+function applyRackInstalled(
+  state: AssetsState,
+  event: Extract<DomainEvent, { kind: 'assets.rackInstalled' }>,
+  ctx: TickContext,
+): { state: AssetsState; events: DomainEvent[] } {
+  const rack = state.racks[event.rackId];
+  if (!rack) return { state, events: [] };
+
+  const alreadyPlacedBefore = rack.history.some((entry) => entry.kind === 'installed' || entry.kind === 'moved');
+  const nextRack: Rack = {
+    ...rack,
+    location: { kind: 'slot', slotId: event.slotId },
+    online: true,
+    history: pushHistory(rack.history, { atTick: ctx.tick, kind: alreadyPlacedBefore ? 'moved' : 'installed' }),
+  };
+
+  return { state: { ...state, racks: { ...state.racks, [event.rackId]: nextRack } }, events: [] };
+}
+
+function applyCoolingUnitRegistered(
+  state: AssetsState,
+  event: Extract<DomainEvent, { kind: 'assets.coolingUnitRegistered' }>,
+  ctx: TickContext,
+): { state: AssetsState; events: DomainEvent[] } {
+  const unit = state.coolingUnits[event.coolingUnitId];
+  if (!unit) return { state, events: [] };
+
+  const alreadyRegisteredBefore = unit.history.some((entry) => entry.kind === 'installed' || entry.kind === 'moved');
+  const nextUnit: CoolingUnit = {
+    ...unit,
+    roomId: event.roomId,
+    online: true,
+    history: pushHistory(unit.history, { atTick: ctx.tick, kind: alreadyRegisteredBefore ? 'moved' : 'installed' }),
+  };
+
+  return { state: { ...state, coolingUnits: { ...state.coolingUnits, [event.coolingUnitId]: nextUnit } }, events: [] };
+}
+
+function applyOverTempEntered(
+  state: AssetsState,
+  event: Extract<DomainEvent, { kind: 'thermal.overTempEntered' }>,
+): { state: AssetsState; events: DomainEvent[] } {
+  return { state: { ...state, overTempRooms: { ...state.overTempRooms, [event.roomId]: true } }, events: [] };
+}
+
+function applyOverTempCleared(
+  state: AssetsState,
+  event: Extract<DomainEvent, { kind: 'thermal.overTempCleared' }>,
+): { state: AssetsState; events: DomainEvent[] } {
+  return { state: { ...state, overTempRooms: { ...state.overTempRooms, [event.roomId]: false } }, events: [] };
+}
+
+// === retention pruning (§5.5 rolling window) ===
+
+function pruneAssetsHistory(state: AssetsState): AssetsState {
+  let changed = false;
+
+  const nextRacks: Record<RackId, Rack> = { ...state.racks };
+  for (const rack of Object.values(state.racks)) {
+    if (rack.history.length > BALANCE.retention.eventsPerAsset) {
+      nextRacks[rack.id] = { ...rack, history: rack.history.slice(-BALANCE.retention.eventsPerAsset) };
+      changed = true;
+    }
+  }
+
+  const nextCoolingUnits: Record<CoolingUnitId, CoolingUnit> = { ...state.coolingUnits };
+  for (const unit of Object.values(state.coolingUnits)) {
+    if (unit.history.length > BALANCE.retention.eventsPerAsset) {
+      nextCoolingUnits[unit.id] = { ...unit, history: unit.history.slice(-BALANCE.retention.eventsPerAsset) };
+      changed = true;
+    }
+  }
+
+  if (!changed) return state;
+  return { ...state, racks: nextRacks, coolingUnits: nextCoolingUnits };
+}
+
+// === the real DomainModule ===
+
+export const assetsRealModule: DomainModule<AssetsState> = {
+  initial: initialAssetsState,
+
+  tick(state, ctx) {
+    const events: DomainEvent[] = [];
+    let racksChanged = false;
+    let coolingChanged = false;
+    let failuresDelta = 0;
+
+    const nextRacks: Record<RackId, Rack> = { ...state.racks };
+    for (const rack of Object.values(state.racks)) {
+      const result = processRackTick(state, rack, ctx);
+      if (result.rack !== rack) {
+        nextRacks[rack.id] = result.rack;
+        racksChanged = true;
+      }
+      if (result.firedFailure) failuresDelta += 1;
+      events.push(...result.events);
+    }
+
+    const nextCoolingUnits: Record<CoolingUnitId, CoolingUnit> = { ...state.coolingUnits };
+    for (const unit of Object.values(state.coolingUnits)) {
+      const result = processCoolingTick(state, unit, ctx);
+      if (result.unit !== unit) {
+        nextCoolingUnits[unit.id] = result.unit;
+        coolingChanged = true;
+      }
+      if (result.firedFailure) failuresDelta += 1;
+      events.push(...result.events);
+    }
+
+    if (!racksChanged && !coolingChanged && failuresDelta === 0) return { state, events: [] };
+
+    const nextState: AssetsState = {
+      ...state,
+      racks: racksChanged ? nextRacks : state.racks,
+      coolingUnits: coolingChanged ? nextCoolingUnits : state.coolingUnits,
+      lifetimeAggregates:
+        failuresDelta === 0
+          ? state.lifetimeAggregates
+          : { ...state.lifetimeAggregates, failures: state.lifetimeAggregates.failures + failuresDelta },
+    };
+    return { state: nextState, events };
+  },
+
+  applyAction(state, action, ctx) {
+    switch (action.kind) {
+      case 'rack.purchase':
+        return applyRackPurchase(state, action, ctx);
+      case 'rack.resell':
+        return applyRackResell(state, action);
+      case 'rack.move':
+        return applyRackMove(state, action);
+      case 'cooling.purchase':
+        return applyCoolingPurchase(state, action);
+      default:
+        return { state, events: [] };
+    }
+  },
+
+  applyEvent(state, event, ctx) {
+    switch (event.kind) {
+      case 'assets.rackRepaired':
+        return applyRackRepaired(state, event, ctx);
+      case 'assets.coolingUnitRepaired':
+        return applyCoolingUnitRepaired(state, event, ctx);
+      case 'assets.maintenanceCompleted':
+        return applyMaintenanceCompleted(state, event, ctx);
+      case 'assets.rackInstalled':
+        return applyRackInstalled(state, event, ctx);
+      case 'assets.coolingUnitRegistered':
+        return applyCoolingUnitRegistered(state, event, ctx);
+      case 'thermal.overTempEntered':
+        return applyOverTempEntered(state, event);
+      case 'thermal.overTempCleared':
+        return applyOverTempCleared(state, event);
+      default:
+        return { state, events: [] };
+    }
+  },
+
+  nextScheduledEventTick(state) {
+    let min: number | null = null;
+    for (const rack of Object.values(state.racks)) {
+      if (!rack.scheduledFailure) continue;
+      min = minOrNull(min, rack.scheduledFailure.warnAtTick);
+      min = minOrNull(min, rack.scheduledFailure.dueTick);
+    }
+    for (const unit of Object.values(state.coolingUnits)) {
+      if (!unit.scheduledFailure) continue;
+      min = minOrNull(min, unit.scheduledFailure.warnAtTick);
+      min = minOrNull(min, unit.scheduledFailure.dueTick);
+    }
+    return min;
+  },
+
+  // Exact aggregate wear only (condition + ageTicks) — the catch-up
+  // scheduler (T5.2) guarantees no scheduled event (nextScheduledEventTick)
+  // falls strictly inside [fromTick, toTick), so hazard rolls/firing never
+  // need to run here (design §3.2's coarse/fine split).
+  advanceContinuous(state, fromTick, toTick, ctx) {
+    const totalTicks = toTick - fromTick;
+    if (totalTicks <= 0) return state;
+
+    let changed = false;
+
+    const nextRacks: Record<RackId, Rack> = { ...state.racks };
+    for (const rack of Object.values(state.racks)) {
+      const loadTicks = exactAggregateRackLoadTicks(ctx, rack, fromTick, toTick);
+      if (loadTicks === 0) {
+        nextRacks[rack.id] = { ...rack, ageTicks: rack.ageTicks + totalTicks };
+        changed = true;
+        continue;
+      }
+      const overTemp = rackOverTemp(state, ctx, rack);
+      const heatRatio = BALANCE.tiers[rack.tier].heatRatio;
+      const decay = CONDITION_DECAY_PER_FULL_LOAD_TICK * loadTicks * heatRatio * (overTemp ? BALANCE.hazard.overTempMult : 1);
+      nextRacks[rack.id] = { ...rack, condition: Math.max(0, rack.condition - decay), ageTicks: rack.ageTicks + totalTicks };
+      changed = true;
+    }
+
+    const nextCoolingUnits: Record<CoolingUnitId, CoolingUnit> = { ...state.coolingUnits };
+    for (const unit of Object.values(state.coolingUnits)) {
+      if (!unit.online) continue; // offline units don't wear
+      const overTemp = state.overTempRooms[unit.roomId] ?? false;
+      const decay = COOLING_CONDITION_DECAY_PER_ONLINE_TICK * totalTicks * (overTemp ? BALANCE.hazard.overTempMult : 1);
+      nextCoolingUnits[unit.id] = { ...unit, condition: Math.max(0, unit.condition - decay) };
+      changed = true;
+    }
+
+    if (!changed) return state;
+    return { ...state, racks: nextRacks, coolingUnits: nextCoolingUnits };
+  },
+
+  retentionPolicy: pruneAssetsHistory,
+};

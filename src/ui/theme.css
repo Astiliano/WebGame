@@ -1,0 +1,106 @@
+/*
+ * Verdigris / Hyperscale brand tokens (design §6.7, global-constraints.md).
+ * Dark theme only — this app ships no light variant.
+ *
+ * Fonts are self-hosted via @fontsource/* npm packages (woff2, latin subset
+ * only, single weight per family where the brief calls for one). No CDN:
+ * the font files are emitted as static assets by Vite/Rollup and do NOT
+ * count against the 200KB JS gzip bundle budget (.size-limit.json only
+ * measures dist/assets/*.js) — they are a separate, uncapped asset class.
+ */
+@import '@fontsource/lato/latin-700.css'; /* headings — weight 700 only */
+@import '@fontsource/inter/latin-400.css'; /* body */
+@import '@fontsource/inter/latin-600.css'; /* body emphasis */
+@import '@fontsource/jetbrains-mono/latin-400.css'; /* all numeric readouts */
+
+:root {
+  color-scheme: dark;
+
+  /* --- Brand accent: teal. Keep total on-screen coverage <=30% (design §6.7) — this
+     token defines the color, not a budget the CSS itself can enforce. --- */
+  --vg-teal: #0fc8c3;
+  --vg-teal-dim: #0a8f8b;
+
+  /* --- Neutral dark surfaces (zinc scale) --- */
+  --vg-surface-0: #09090b; /* zinc-950 — app background */
+  --vg-surface-1: #18181b; /* zinc-900 — panels/cards */
+  --vg-surface-2: #27272a; /* zinc-800 — raised elements, hovers */
+  --vg-border: #3f3f46; /* zinc-700 */
+  --vg-text: #fafafa; /* zinc-50 */
+  --vg-text-muted: #a1a1aa; /* zinc-400 */
+
+  /* --- Semantic accents --- */
+  --vg-alert: #d946ef; /* purple-magenta — incidents/alerts */
+  --vg-alert-dim: #86198f;
+  --vg-financial: #f5a623; /* orange-yellow — money/financial readouts */
+  --vg-financial-dim: #92620f;
+
+  /* --- Shape --- */
+  --vg-radius: 0.625rem;
+
+  /* --- 4px spacing scale --- */
+  --vg-space-1: 0.25rem; /* 4px */
+  --vg-space-2: 0.5rem; /* 8px */
+  --vg-space-3: 0.75rem; /* 12px */
+  --vg-space-4: 1rem; /* 16px */
+  --vg-space-5: 1.25rem; /* 20px */
+  --vg-space-6: 1.5rem; /* 24px */
+  --vg-space-8: 2rem; /* 32px */
+  --vg-space-10: 2.5rem; /* 40px */
+  --vg-space-12: 3rem; /* 48px */
+
+  /* --- Font stacks --- */
+  --vg-font-heading: 'Lato', system-ui, sans-serif; /* weight 700 */
+  --vg-font-body: 'Inter', system-ui, sans-serif;
+  --vg-font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', monospace; /* all numeric readouts */
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--vg-surface-0);
+  color: var(--vg-text);
+  font-family: var(--vg-font-body);
+  font-weight: 400;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-family: var(--vg-font-heading);
+  font-weight: 700;
+  margin: 0;
+}
+
+.vg-numeric,
+.vg-mono {
+  font-family: var(--vg-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Entity state color tokens (design §6.2/§6.7) — shared vocabulary between
+   Scene view (scene/palette.ts's SCENE_COLORS, kept in sync by
+   scene/palette.test.ts) and Table-view DOM (RackCard/RowCard/RoomTable):
+   the same rack must read the same color in both views. */
+.vg-state-ok {
+  color: var(--vg-teal);
+}
+.vg-state-warn {
+  color: var(--vg-financial);
+}
+.vg-state-alert {
+  color: var(--vg-alert);
+}
+.vg-state-offline {
+  color: var(--vg-text-muted);
+}

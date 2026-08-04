@@ -1,0 +1,15 @@
+// Stub DomainModule for assets (task-F7-brief.md). Identity behavior only —
+// no state change, no events emitted, no scheduled catch-up jumps. Track 1
+// replaces this with the real reducer; reducer.ts's modules registry swaps
+// the import in place (region-marked line, F8's own-domain swap allowance).
+import type { DomainModule } from '../domain-module';
+import { initialAssetsState, type AssetsState } from './assets';
+
+export const assetsStubModule: DomainModule<AssetsState> = {
+  initial: initialAssetsState,
+  tick: (state) => ({ state, events: [] }),
+  applyAction: (state) => ({ state, events: [] }),
+  applyEvent: (state) => ({ state, events: [] }),
+  nextScheduledEventTick: () => null,
+  advanceContinuous: (state) => state,
+};

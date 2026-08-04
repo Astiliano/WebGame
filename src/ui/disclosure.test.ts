@@ -1,0 +1,46 @@
+import { describe, expect, it } from 'vitest';
+import { workforceRealisticFixture, FIXTURE_SITE_ID } from '@core/domains/__fixtures__/workforce.realistic';
+import { staffId } from '@core/ids';
+import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
+import type { GameState } from '@core/types';
+import { showPUEChip, showRefreshQueue, showStaffPanel } from './disclosure';
+
+describe('showStaffPanel', () => {
+  it('is false when the roster has only the founder (alpha fixture — founder-only labor)', () => {
+    const state: GameState = { ...stubOnlyState, workforce: workforceRealisticFixture };
+    expect(showStaffPanel(state)).toBe(false);
+  });
+
+  it('is true once any non-founder staff member exists', () => {
+    const technicianId = staffId('staff-technician-1');
+    const state: GameState = {
+      ...stubOnlyState,
+      workforce: {
+        ...workforceRealisticFixture,
+        staff: {
+          ...workforceRealisticFixture.staff,
+          [technicianId]: { id: technicianId, name: 'Tech', role: 'technician', skill: 1, siteId: FIXTURE_SITE_ID, salaryPerDayCents: 40_000 },
+        },
+      },
+    };
+    expect(showStaffPanel(state)).toBe(true);
+  });
+
+  it('is false against an empty (stubOnly) roster', () => {
+    expect(showStaffPanel(stubOnlyState)).toBe(false);
+  });
+});
+
+describe('showPUEChip', () => {
+  it('is always true — top bar is exempt from progressive disclosure (design §6.6)', () => {
+    expect(showPUEChip(stubOnlyState)).toBe(true);
+    expect(showPUEChip({ ...stubOnlyState, workforce: workforceRealisticFixture })).toBe(true);
+  });
+});
+
+describe('showRefreshQueue', () => {
+  it('is always false — Beta feature, source vacuous in alpha (design §6.6)', () => {
+    expect(showRefreshQueue(stubOnlyState)).toBe(false);
+    expect(showRefreshQueue({ ...stubOnlyState, workforce: workforceRealisticFixture })).toBe(false);
+  });
+});

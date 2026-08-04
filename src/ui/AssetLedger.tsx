@@ -1,0 +1,317 @@
+// Asset ledger (design §6.1/§5.5, arch §6, task-T6.7-brief.md +
+// T6.7-review-fix-1 (alpha scope correction) + T6.7-review-fix-2 (cooling
+// repair)): the fleet-wide asset registry. Alpha scope is racks + cooling
+// units + tools (arch §6), not racks alone — the Type column/filter
+// distinguishes them, since the three kinds don't share a row shape
+// (cooling has no tier/age, tools have neither condition nor age nor a
+// book value; see LedgerRow below). Both Maintain and Repair are
+// dispatchable for racks AND cooling units (the domain fully supports
+// cooling repair — see bulkRepair below); only Resell has no cooling
+// equivalent.
+// Hand-rolled virtualization — fixed row height + a scroll-offset slice,
+// no dependency (windowing libraries weigh more than the 200KB total
+// bundle budget affords, same rationale as the hand-rolled canvas
+// renderer, design §6.2) — so a large fleet renders only the rows
+// actually in view (+ overscan), never all rows as DOM at once.
+import { useState } from 'preact/hooks';
+import { BALANCE } from '@core/balance';
+import { COOLING_REPAIR_COST_CENTS } from '@core/domains/assets';
+import type { Rack } from '@core/domains/assets';
+import type { CoolingUnitId, RackId, ToolId } from '@core/ids';
+import { selectBookValueCents } from '@core/selectors/assets';
+import { selectSiteForRoom, selectSiteOfRack } from '@core/selectors/topology';
+import type { GameState } from '@core/types';
+import { assetVisualState } from '@scene/renderer';
+import { onActivateKey } from './keyboardActivation';
+import { useGameSelector, useGameStore } from './store/GameStore';
+
+export const ROW_HEIGHT_PX = 32;
+const OVERSCAN_ROWS = 5;
+
+type LedgerRowType = 'rack' | 'cooling' | 'tool';
+type LedgerAssetId = RackId | CoolingUnitId | ToolId;
+// Only racks/cooling are selectable for bulk actions — tools are
+// display-only (no maintenance/repair/resell lifecycle exists for them
+// in core/, per @core/domains/assets.ts's Tool shape: no condition, no
+// age, no scheduledFailure).
+type SelectableAssetId = RackId | CoolingUnitId;
+
+interface LedgerRow {
+  id: LedgerAssetId;
+  type: LedgerRowType;
+  // Tier for racks, rating for cooling, speed multiplier for tools — the
+  // one "capability" fact each asset kind actually has, shown in the
+  // same column since no row has more than one of these.
+  label: string;
+  condition: number | null; // racks/cooling only
+  ageTicks: number | null; // racks only
+  location: string;
+  bookValueCents: number | null; // racks only — cooling/tools have no
+  // purchaseCents on the instance (only a flat BALANCE price), so a book
+  // value can't be derived the same way without fabricating one; shown
+  // as "—" rather than a made-up number.
+  visualState: ReturnType<typeof assetVisualState> | null; // tools have no online/condition/scheduledFailure shape
+  // racks/cooling only — the cost bulk Repair would dispatch for this
+  // asset (@core/balance.ts's per-tier cost for racks,
+  // @core/domains/assets.ts's COOLING_REPAIR_COST_CENTS for cooling).
+  // null for tools, which have no repair lifecycle at all.
+  repairCostCents: number | null;
+}
+
+function byId(a: LedgerRow, b: LedgerRow): number {
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+function rackLocationText(location: Rack['location']): string {
+  return location.kind === 'slot' ? location.slotId : `storage (${location.siteId})`;
+}
+
+function selectAllRows(s: GameState): LedgerRow[] {
+  const rackRows: LedgerRow[] = Object.values(s.assets.racks).map((rack) => ({
+    id: rack.id,
+    type: 'rack',
+    label: rack.tier,
+    condition: rack.condition,
+    ageTicks: rack.ageTicks,
+    location: rackLocationText(rack.location),
+    bookValueCents: selectBookValueCents(s, rack.id),
+    visualState: assetVisualState(rack),
+    repairCostCents: BALANCE.tiers[rack.tier].repairCostCents,
+  }));
+  const coolingRows: LedgerRow[] = Object.values(s.assets.coolingUnits).map((unit) => ({
+    id: unit.id,
+    type: 'cooling',
+    label: `${String(unit.ratingMW)}MW`,
+    condition: unit.condition,
+    ageTicks: null,
+    location: `room ${unit.roomId}`,
+    bookValueCents: null,
+    visualState: assetVisualState(unit),
+    repairCostCents: COOLING_REPAIR_COST_CENTS,
+  }));
+  const toolRows: LedgerRow[] = Object.values(s.assets.tools).map((tool) => ({
+    id: tool.id,
+    type: 'tool',
+    label: `${String(tool.speedMultiplier)}x`,
+    condition: null,
+    ageTicks: null,
+    location: tool.siteId,
+    bookValueCents: null,
+    visualState: null,
+    repairCostCents: null,
+  }));
+  return [...rackRows, ...coolingRows, ...toolRows].sort(byId);
+}
+
+const TYPE_LABEL: Record<LedgerRowType, string> = { rack: 'Rack', cooling: 'Cooling', tool: 'Tool' };
+
+const TYPE_FILTER_OPTIONS = [
+  { value: 'all', label: 'All' },
+  { value: 'rack', label: 'Racks' },
+  { value: 'cooling', label: 'Cooling' },
+  { value: 'tool', label: 'Tools' },
+] as const satisfies readonly { value: 'all' | LedgerRowType; label: string }[];
+type TypeFilter = (typeof TYPE_FILTER_OPTIONS)[number]['value'];
+
+export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: number }) {
+  const rows = useGameSelector(selectAllRows);
+  const store = useGameStore();
+
+  const [scrollTop, setScrollTop] = useState(0);
+  const [selected, setSelected] = useState<Set<SelectableAssetId>>(new Set());
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
+
+  const filteredRows = typeFilter === 'all' ? rows : rows.filter((row) => row.type === typeFilter);
+
+  const totalHeightPx = filteredRows.length * ROW_HEIGHT_PX;
+  const firstIndex = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT_PX) - OVERSCAN_ROWS);
+  const visibleRowCount = Math.ceil(viewportHeightPx / ROW_HEIGHT_PX) + OVERSCAN_ROWS * 2;
+  const lastIndex = Math.min(filteredRows.length, firstIndex + visibleRowCount);
+  const visibleRows = filteredRows.slice(firstIndex, lastIndex);
+
+  const toggleSelected = (assetId: SelectableAssetId) => () => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(assetId)) next.delete(assetId);
+      else next.add(assetId);
+      return next;
+    });
+  };
+
+  // Maintain applies to both racks and cooling units (design §5.5/arch
+  // §6) — site resolution differs per kind (a rack's site comes from its
+  // slot's row/room; a cooling unit's comes directly from its room), so
+  // each selected id is looked up against both maps at click time (not
+  // the reactively-selected `rows`, to avoid stale-closure risk across a
+  // bulk-dispatch loop — same rationale as T6.7's original bulk actions).
+  const bulkMaintain = (): void => {
+    const state = store.getState();
+    for (const assetId of selected) {
+      const rack = state.assets.racks[assetId as RackId];
+      if (rack) {
+        const siteId = selectSiteOfRack(state, rack.id);
+        if (siteId !== null) store.dispatch({ kind: 'job.enqueue', siteId, payload: { kind: 'maintenance', targetAssetId: rack.id } });
+        continue;
+      }
+      const unit = state.assets.coolingUnits[assetId as CoolingUnitId];
+      if (!unit) continue;
+      const siteId = selectSiteForRoom(state, unit.roomId);
+      if (siteId !== null) store.dispatch({ kind: 'job.enqueue', siteId, payload: { kind: 'maintenance', targetAssetId: unit.id } });
+    }
+  };
+
+  // Repair applies to both racks and cooling units (T6.7-review-fix-2):
+  // the domain already supports it fully —
+  // WorkOrderPayload's repair variant is `targetAssetId: RackId |
+  // CoolingUnitId` (@core/domains/workforce.ts), and cooling.failed
+  // itself emits a real `workforce.repairJobRequested` costed at
+  // COOLING_REPAIR_COST_CENTS (@core/domains/assets.ts) — there is no
+  // "cooling can't be repaired" constraint anywhere in the domain. This
+  // bulk action dispatches the same event shape for either kind, just
+  // sourcing the cost from the tier table (racks) or the flat cooling
+  // constant.
+  const bulkRepair = (): void => {
+    const state = store.getState();
+    for (const assetId of selected) {
+      const rack = state.assets.racks[assetId as RackId];
+      if (rack) {
+        const siteId = selectSiteOfRack(state, rack.id);
+        if (siteId !== null) {
+          store.dispatch({
+            kind: 'job.enqueue',
+            siteId,
+            payload: { kind: 'repair', targetAssetId: rack.id, costCents: BALANCE.tiers[rack.tier].repairCostCents },
+          });
+        }
+        continue;
+      }
+      const unit = state.assets.coolingUnits[assetId as CoolingUnitId];
+      if (!unit) continue;
+      const siteId = selectSiteForRoom(state, unit.roomId);
+      if (siteId !== null) {
+        store.dispatch({
+          kind: 'job.enqueue',
+          siteId,
+          payload: { kind: 'repair', targetAssetId: unit.id, costCents: COOLING_REPAIR_COST_CENTS },
+        });
+      }
+    }
+  };
+
+  // Resell has no cooling equivalent — `rack.resell` (@core/reducer) is
+  // a rack-specific action; there is no domain concept of reselling a
+  // cooling unit or tool. A cooling id in the selection is silently
+  // skipped here (selection is shared across both selectable row
+  // types), not erroring.
+  const bulkResell = (): void => {
+    const state = store.getState();
+    for (const assetId of selected) {
+      const rack = state.assets.racks[assetId as RackId];
+      if (!rack) continue;
+      store.dispatch({ kind: 'rack.resell', rackId: rack.id });
+    }
+  };
+
+  const rowsById = new Map(rows.map((row) => [row.id, row]));
+  let selectedRepairCostCents = 0;
+  for (const assetId of selected) {
+    const cost = rowsById.get(assetId)?.repairCostCents;
+    if (cost !== null && cost !== undefined) selectedRepairCostCents += cost;
+  }
+
+  return (
+    <section class="vg-asset-ledger" aria-label="Asset ledger">
+      <div class="vg-asset-ledger-views" role="tablist" aria-label="Saved views">
+        {/* Saved-view scaffolding (minimal, task-T6.7-brief.md): one
+            hardcoded "All assets" view. The hardware-generation refresh-
+            queue view is a Beta feature (progressive disclosure, design
+            §6.6) — its source is vacuous in alpha, so it's absent, not a
+            disabled/empty placeholder. */}
+        <button type="button" role="tab" aria-selected="true" data-testid="asset-ledger-view-all">
+          All assets
+        </button>
+      </div>
+
+      <label class="vg-asset-ledger-type-filter">
+        Type
+        <select
+          data-testid="asset-ledger-type-filter"
+          value={typeFilter}
+          onChange={(event) => {
+            setTypeFilter(event.currentTarget.value as TypeFilter);
+          }}
+        >
+          {TYPE_FILTER_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <div class="vg-asset-ledger-bulk-actions">
+        <button type="button" data-testid="bulk-maintain" disabled={selected.size === 0} onClick={bulkMaintain} onKeyDown={onActivateKey(bulkMaintain)}>
+          Maintain Selected
+        </button>
+        <button type="button" data-testid="bulk-repair" disabled={selected.size === 0} onClick={bulkRepair} onKeyDown={onActivateKey(bulkRepair)}>
+          Repair Selected
+        </button>
+        {/* Summed cost of the current selection's Repair dispatch — racks
+            (BALANCE per-tier cost) + cooling units (COOLING_REPAIR_COST_CENTS),
+            T6.7-review-fix-2. Tools contribute nothing (repairCostCents is
+            null for them). */}
+        <span class="vg-mono" data-testid="bulk-repair-total-cost">
+          ${(selectedRepairCostCents / 100).toFixed(2)}
+        </span>
+        <button type="button" data-testid="bulk-resell" disabled={selected.size === 0} onClick={bulkResell} onKeyDown={onActivateKey(bulkResell)}>
+          Resell Selected
+        </button>
+      </div>
+
+      <div
+        class="vg-asset-ledger-scroll"
+        data-testid="asset-ledger-scroll"
+        style={{ height: `${String(viewportHeightPx)}px`, overflowY: 'auto', position: 'relative' }}
+        onScroll={(event) => {
+          setScrollTop(event.currentTarget.scrollTop);
+        }}
+      >
+        <div style={{ height: `${String(totalHeightPx)}px`, position: 'relative' }}>
+          <table style={{ position: 'absolute', top: `${String(firstIndex * ROW_HEIGHT_PX)}px`, left: 0, right: 0 }}>
+            <tbody>
+              {visibleRows.map((row) => (
+                <tr key={row.id} data-testid={`asset-row-${row.id}`} style={{ height: `${String(ROW_HEIGHT_PX)}px` }}>
+                  <td>
+                    {/* Tools are display-only — no checkbox, since no bulk
+                        action (Maintain/Repair/Resell) applies to them. */}
+                    {row.type !== 'tool' && (
+                      <input
+                        type="checkbox"
+                        data-testid={`select-${row.id}`}
+                        checked={selected.has(row.id as SelectableAssetId)}
+                        onChange={toggleSelected(row.id as SelectableAssetId)}
+                      />
+                    )}
+                  </td>
+                  <td data-testid={`asset-type-${row.id}`}>{TYPE_LABEL[row.type]}</td>
+                  <td>{row.id}</td>
+                  <td>{row.label}</td>
+                  <td class={row.visualState ? `vg-state-${row.visualState}` : undefined} data-testid={`asset-condition-${row.id}`}>
+                    {row.condition === null ? '—' : `${String(row.condition)}%`}
+                  </td>
+                  <td class="vg-mono" data-testid={`asset-age-${row.id}`}>
+                    {row.ageTicks ?? '—'}
+                  </td>
+                  <td data-testid={`asset-location-${row.id}`}>{row.location}</td>
+                  <td class="vg-mono" data-testid={`asset-book-value-${row.id}`}>
+                    {row.bookValueCents === null ? '—' : `$${(row.bookValueCents / 100).toFixed(2)}`}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  );
+}

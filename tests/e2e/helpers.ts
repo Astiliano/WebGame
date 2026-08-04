@@ -1,0 +1,58 @@
+// Shared e2e helpers (task-I4-brief.md). Kept deliberately small: both
+// specs need the same "start genuinely fresh" and "read live cash without
+// relying on the whole-dollar-rounded StatsBar text" primitives.
+import { expect, type Page } from '@playwright/test';
+
+// Navigates with ?debug=1 (mounts DebugPanel — both specs read its
+// GameState JSON dump) and explicitly clears localStorage before
+// reloading, so the resulting boot is guaranteed fresh regardless of
+// whatever Playwright's own per-test context isolation already provides
+// (belt-and-suspenders — the brief calls out "cleared localStorage"
+// explicitly as a precondition, not just an assumption).
+export async function freshBoot(page: Page): Promise<void> {
+  // Relative (no leading slash) — task-I6-brief.md: baseURL now includes
+  // the /WebGame/ path (GitHub Pages project-site base). A leading-slash
+  // URL resolves against the ORIGIN, discarding baseURL's own path
+  // entirely (WHATWG URL / Playwright's own documented gotcha) — it would
+  // silently 404 against http://host/ instead of http://host/WebGame/.
+  await page.goto('./?debug=1');
+  await page.evaluate(() => {
+    localStorage.clear();
+  });
+  await page.reload();
+  await expect(page.getByLabel('Site navigation')).toBeVisible();
+}
+
+// Reads live `economy.cashCents` off DebugPanel's collapsed GameState JSON
+// dump (`.textContent()` returns hidden/collapsed content in a real
+// browser regardless of the <details> element's open state — no need to
+// expand it first). Deliberately NOT the StatsBar cash chip's rendered
+// text: StatsBar formats cash with `maximumFractionDigits: 0` (whole
+// dollars only), and the starter contract's revenue rate is ~1 cent/tick
+// — a whole-dollar change would take well over a minute of real accrual
+// to become visible there, making it useless for a "within ~10 sim
+// seconds" assertion. This reads the same data at full precision instead,
+// per the brief's own "use ?debug=1 ... if text-polling is brittle"
+// guidance.
+export async function readDebugCashCents(page: Page): Promise<number> {
+  const dumpText = await page.locator('[data-testid="gamestate-dump"] pre').textContent();
+  if (dumpText === null) throw new Error('gamestate-dump pre element not found or empty');
+  const parsed: unknown = JSON.parse(dumpText);
+  const cashCents = (parsed as { economy?: { cashCents?: unknown } }).economy?.cashCents;
+  if (typeof cashCents !== 'number') throw new Error('gamestate-dump JSON did not contain a numeric economy.cashCents');
+  return cashCents;
+}
+
+// Accepts the (exactly one, on a fresh boot) starter board offer via
+// ContractBoard's Accept button, then Assigns it via the Assign button —
+// the accessible, click-based control-floor path (as opposed to canvas
+// drag-and-drop in Scene view). The Assign button's paired <select>
+// defaults to the first online rack (ContractBoard.tsx:
+// `data.onlineRackIds[0]`), which on a fresh boot is the one free starter
+// AC1 rack — nothing else to pick, so Assign can be clicked directly with
+// no prior <select> interaction needed.
+export async function acceptAndAssignStarterOffer(page: Page): Promise<void> {
+  await expect(page.locator('[data-testid^="offer-row-"]')).toBeVisible();
+  await page.locator('button[data-testid^="accept-"]').first().click();
+  await page.locator('button[data-testid^="assign-"]').first().click();
+}

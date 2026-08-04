@@ -1,0 +1,263 @@
+// Site/Room/Row/RackSlot structure (arch §1.2, task-T1.1-brief.md/
+// task-T1.2-brief.md). Real interfaces, the row.leaseOpen/room.lease/
+// room.purchase/room.build/room.abandon action union, and (T1.2) the real
+// room/row/slot lifecycle reducer.
+import { roomId, rowId, slotId, type RoomId, type RowId, type SiteId, type SlotId, type RackId } from '../ids';
+import { BALANCE } from '../balance';
+import type { DomainModule } from '../domain-module';
+
+export interface Site {
+  id: SiteId;
+  name: string;
+  feedCapacityMW: number;
+  feedUpgradesPurchased: 0 | 1 | 2;
+}
+
+export interface Room {
+  id: RoomId;
+  siteId: SiteId;
+  acquisition: 'leased' | 'purchased' | 'built';
+  leasePerDayCents: number; // 0 unless leased
+  floorPositions: number; // 10 for site-1 rooms (balance.site1)
+  status: 'active' | 'underConstruction' | 'abandoned';
+  openedAtTick: number;
+  isStarterRoom: boolean; // drives §5.3 21-day abandonment exemption
+  // Design §3.3/§3.4(b): each room has its own facility (cooling equipment)
+  // power pool, separate from the site's IT feed and each row's own breaker
+  // — review round 1 fix. thermal's cooling-throttle keys off this, not
+  // Site.feedCapacityMW (that stays power's site-level brownout signal).
+  facilityFeedCapacityMW: number;
+}
+
+export interface Row {
+  id: RowId;
+  roomId: RoomId;
+  floorPosition: number;
+  breakerLimitMW: number;
+  breakerUpgrade: 'none' | 'g2' | 'l1';
+  energized: boolean; // false until electricalFitOut completes
+}
+
+export interface Slot {
+  id: SlotId;
+  rowId: RowId;
+  rackId: RackId | null;
+}
+
+export interface TopologyState {
+  sites: Record<SiteId, Site>;
+  rooms: Record<RoomId, Room>;
+  rows: Record<RowId, Row>;
+  slots: Record<SlotId, Slot>;
+}
+
+export function initialTopologyState(): TopologyState {
+  return { sites: {}, rooms: {}, rows: {}, slots: {} };
+}
+
+export type TopologyAction =
+  | { kind: 'row.leaseOpen'; roomId: RoomId } // opens a new row (fit-out work order is enqueued by workforce; this action creates row entity un-energized)
+  | { kind: 'room.lease'; siteId: SiteId }
+  | { kind: 'room.purchase'; siteId: SiteId } // instant, acquisition 'purchased', no rent — REAL + unit-tested, UI never dispatches in alpha (arch §6)
+  | { kind: 'room.build'; siteId: SiteId } // creates room status 'underConstruction'; comes online via construction.completed — REAL + unit-tested, UI-unreachable in alpha
+  | { kind: 'room.abandon'; roomId: RoomId };
+
+// --- room/row/slot lifecycle reducer (task-T1.2-brief.md) --------------
+
+// Mirrors src/core/selectors/topology.ts's selectOpenFloorPositions — design
+// §3.5.1: each opened row pairs with one row-sized cooling unit, so it
+// consumes 2 floor positions, not 1. Duplicated (not imported) because the
+// selector reads a full Readonly<GameState> and this reducer only ever has
+// its own TopologyState slice mid-apply; both are covered by the same
+// fixture-derived test expectation so they can't silently drift.
+function openFloorPositions(state: TopologyState, targetRoomId: RoomId): number {
+  const room = state.rooms[targetRoomId];
+  if (!room) return 0;
+  const openedRows = Object.values(state.rows).filter((row) => row.roomId === targetRoomId).length;
+  return room.floorPositions - 2 * openedRows;
+}
+
+// Deterministic, collision-free ids derived from existing state shape (no
+// counter field needed in TopologyState, no randomness) — safe because
+// actions apply one at a time and nothing in alpha deletes a room/row.
+function nextRoomId(state: TopologyState, siteId: SiteId): RoomId {
+  const existing = Object.values(state.rooms).filter((room) => room.siteId === siteId).length;
+  return roomId(`${siteId}-room-${String(existing + 1)}`);
+}
+
+function nextRowId(state: TopologyState, targetRoomId: RoomId): RowId {
+  const existing = Object.values(state.rows).filter((row) => row.roomId === targetRoomId).length;
+  return rowId(`${targetRoomId}-row-${String(existing + 1)}`);
+}
+
+function slotIdsForRow(newRowId: RowId, count: number): SlotId[] {
+  return Array.from({ length: count }, (_, i) => slotId(`${newRowId}-slot-${String(i + 1)}`));
+}
+
+function makeRoom(id: RoomId, siteId: SiteId, opts: {
+  acquisition: Room['acquisition'];
+  leasePerDayCents: number;
+  status: Room['status'];
+  openedAtTick: number;
+}): Room {
+  return {
+    id,
+    siteId,
+    acquisition: opts.acquisition,
+    leasePerDayCents: opts.leasePerDayCents,
+    floorPositions: BALANCE.site1.floorPositions,
+    status: opts.status,
+    openedAtTick: opts.openedAtTick,
+    isStarterRoom: false, // the starter room is seeded outside this reducer (save-init), never created by an action
+    facilityFeedCapacityMW: BALANCE.site1.roomFacilityFeedMW, // review round 1 fix — every room-creation path uses the balance value
+  };
+}
+
+// Shared by the voluntary room.abandon action and the forced
+// topology.roomAbandonForced event — identical transition, leased-only
+// guard (task-T1.2-brief.md: "forced-abandon: same transition as
+// room.abandon, leased rooms only"). Reasons about cash/day-count
+// exemptions are economy's concern (whether to fire the forced event at
+// all); topology only ever applies the structural leased+active guard.
+function abandonRoom(state: TopologyState, targetRoomId: RoomId): TopologyState {
+  const room = state.rooms[targetRoomId];
+  if (room?.acquisition !== 'leased' || room.status !== 'active') return state;
+  return { ...state, rooms: { ...state.rooms, [targetRoomId]: { ...room, status: 'abandoned' } } };
+}
+
+export const topologyRealModule: DomainModule<TopologyState> = {
+  initial: initialTopologyState,
+
+  // Rooms/rows have no per-tick behavior in alpha (arch §1.2/task-T1.2-brief.md).
+  tick: (state) => ({ state, events: [] }),
+
+  applyAction(state, action, ctx) {
+    switch (action.kind) {
+      case 'room.lease': {
+        const site = state.sites[action.siteId];
+        if (!site) return { state, events: [] };
+        const id = nextRoomId(state, action.siteId);
+        const room = makeRoom(id, action.siteId, {
+          acquisition: 'leased',
+          leasePerDayCents: BALANCE.roomLeasePerDayCents,
+          status: 'active',
+          openedAtTick: ctx.tick,
+        });
+        return { state: { ...state, rooms: { ...state.rooms, [id]: room } }, events: [] };
+      }
+
+      case 'room.purchase': {
+        const site = state.sites[action.siteId];
+        if (!site) return { state, events: [] };
+        const id = nextRoomId(state, action.siteId);
+        const room = makeRoom(id, action.siteId, {
+          acquisition: 'purchased',
+          leasePerDayCents: 0,
+          status: 'active',
+          openedAtTick: ctx.tick,
+        });
+        return { state: { ...state, rooms: { ...state.rooms, [id]: room } }, events: [] };
+      }
+
+      case 'room.build': {
+        const site = state.sites[action.siteId];
+        if (!site) return { state, events: [] };
+        const id = nextRoomId(state, action.siteId);
+        const room = makeRoom(id, action.siteId, {
+          acquisition: 'built',
+          leasePerDayCents: 0,
+          status: 'underConstruction',
+          openedAtTick: ctx.tick,
+        });
+        return { state: { ...state, rooms: { ...state.rooms, [id]: room } }, events: [] };
+      }
+
+      case 'room.abandon':
+        return { state: abandonRoom(state, action.roomId), events: [] };
+
+      case 'row.leaseOpen': {
+        const room = state.rooms[action.roomId];
+        if (room?.status !== 'active') return { state, events: [] };
+        if (openFloorPositions(state, action.roomId) < 2) return { state, events: [] };
+
+        const existingRows = Object.values(state.rows).filter((row) => row.roomId === action.roomId).length;
+        const id = nextRowId(state, action.roomId);
+        const row: Row = {
+          id,
+          roomId: action.roomId,
+          floorPosition: existingRows + 1,
+          breakerLimitMW: BALANCE.site1.rowBreakerMW,
+          breakerUpgrade: 'none',
+          energized: false,
+        };
+        const slots: Slot[] = slotIdsForRow(id, BALANCE.rowSlots).map((newSlotId) => ({
+          id: newSlotId,
+          rowId: id,
+          rackId: null,
+        }));
+
+        return {
+          state: {
+            ...state,
+            rows: { ...state.rows, [id]: row },
+            slots: { ...state.slots, ...Object.fromEntries(slots.map((slot) => [slot.id, slot])) },
+          },
+          events: [],
+        };
+      }
+
+      // Non-topology action kinds never reach here in practice — ACTION_OWNER
+      // routes statically (arch §2.4) — but `applyAction`'s signature takes
+      // the full cross-domain `Action` union, so this default is required
+      // for exhaustiveness, not just style.
+      default:
+        return { state, events: [] };
+    }
+  },
+
+  applyEvent(state, event) {
+    switch (event.kind) {
+      case 'topology.slotOccupancyChanged': {
+        let slots = state.slots;
+        if (event.fromSlotId !== null && slots[event.fromSlotId]) {
+          slots = { ...slots, [event.fromSlotId]: { ...slots[event.fromSlotId], rackId: null } };
+        }
+        if (event.toSlotId !== null && slots[event.toSlotId]) {
+          slots = { ...slots, [event.toSlotId]: { ...slots[event.toSlotId], rackId: event.rackId } };
+        }
+        if (slots === state.slots) return { state, events: [] };
+        return { state: { ...state, slots }, events: [] };
+      }
+
+      case 'topology.rowEnergized': {
+        const row = state.rows[event.rowId];
+        if (!row) return { state, events: [] };
+        return { state: { ...state, rows: { ...state.rows, [event.rowId]: { ...row, energized: true } } }, events: [] };
+      }
+
+      case 'topology.roomAbandonForced':
+        return { state: abandonRoom(state, event.roomId), events: [] };
+
+      case 'construction.completed': {
+        if (event.targetKind !== 'room') return { state, events: [] }; // site construction: no topology-owned pending record to complete in alpha (recorded interpretation, task-T1.2-report.md)
+        // ConstructionCompletedEvent doesn't correlate targetKind/targetId at
+        // the type level (domain-events.ts) — targetKind === 'room' is the
+        // runtime guarantee that targetId is a RoomId.
+        const targetRoomId = event.targetId as RoomId;
+        const room = state.rooms[targetRoomId];
+        if (room?.status !== 'underConstruction') return { state, events: [] };
+        return { state: { ...state, rooms: { ...state.rooms, [targetRoomId]: { ...room, status: 'active' } } }, events: [] };
+      }
+
+      default:
+        return { state, events: [] };
+    }
+  },
+
+  // The trial/schedule concept doesn't exist for topology — rooms/rows
+  // change only via actions and the events consumed above, never a
+  // self-scheduled sim-clock jump.
+  nextScheduledEventTick: () => null,
+
+  advanceContinuous: (state) => state,
+};

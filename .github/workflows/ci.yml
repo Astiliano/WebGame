@@ -1,0 +1,210 @@
+name: CI
+
+on:
+  push:
+    branches: [main, v2-alpha]
+  pull_request:
+  # Gate 8 (arch §7): balance-sim also runs nightly on main, independent
+  # of whether anything touched core/domains|balance.ts that day (the
+  # bot-sim traces exercise the FULL system end to end, so a regression
+  # elsewhere in core can still shift the balance curve).
+  schedule:
+    - cron: '0 6 * * *'
+
+# Least-privilege default; the deploy job below overrides with exactly
+# the elevated scope actions/deploy-pages needs (job-level `permissions`
+# replaces, not merges with, this workflow-level block).
+permissions:
+  contents: read
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run test:scripts
+      # Region check (task-I6-brief.md: "auto-skips on push, runs on
+      # PRs") — already true of the script itself
+      # (scripts/check-owner-regions.mjs's main(): it only resolves a
+      # base ref from GITHUB_BASE_REF, which GitHub Actions sets ONLY for
+      # pull_request events; on a plain push it finds no base ref and
+      # exits 0 with a "not a pull_request event ... skipping" message —
+      # no `if:`/event-gating needed here.
+      - run: npm run check:owner-regions
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:coverage
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx size-limit
+
+  # Gate 6 (arch §7): "<2s for 72h simulated ... blocks, dedicated job
+  # separate from correctness tests so a perf regression is never buried
+  # in a green/red integration run." tests/integration/catchup-perf.test.ts
+  # is already part of the `test` job's full suite too (vitest.config.ts's
+  # node project globs tests/**) — running it again here, alone, is
+  # deliberate: this job's own pass/fail is independently visible in the
+  # Actions UI, which is the actual point (isolation of the SIGNAL, not
+  # avoiding running the file twice).
+  catchup-perf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx vitest run tests/integration/catchup-perf.test.ts
+
+  # Gate 7 (arch §7 / §4 Level 3): runs against the BUILT artifact, not
+  # the dev server — playwright.config.ts's webServer already runs
+  # `npm run build && vite preview` itself, so no separate build step is
+  # needed in this job. `needs: build` is a pure ordering/gating
+  # dependency (don't spend the time on a slow browser run if the build
+  # gate already failed) — GitHub Actions jobs don't share a filesystem,
+  # so this job still does its own checkout + the webServer's own build.
+  # Bundled chromium only here (no PW_CHANNEL override — that's a local
+  # dev-machine-only escape hatch, playwright.config.ts's own comment)
+  # since a fresh Actions runner doesn't have the handle-inheritance
+  # quirk that forces it locally on this dev machine.
+  e2e:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npx playwright test
+
+  # Feeds balance-sim's path filter below (gate 8) — dorny/paths-filter
+  # handles both push and pull_request base-ref resolution correctly;
+  # hand-rolling that via a raw `git diff` + job-level `if:` is
+  # meaningfully more fragile (PR vs push diff against different bases)
+  # for no real simplicity win, which is why the brief offers this as the
+  # primary option over a "simple if". `base: main` pins a stable diff
+  # target explicitly (dorny/paths-filter's own default push-event
+  # resolution — comparing against the push's `before` SHA — is fine for
+  # an ordinary push but ambiguous on a branch's first push/force-push;
+  # pinning it removes that edge case). Skipped entirely on `schedule`
+  # (`if:` below): there is no push/PR diff to compare on a cron trigger,
+  # and dorny/paths-filter errors without a resolvable base in that case
+  # — see balance-sim's own comment for why a SKIPPED (not failed)
+  # `changes` here is still fine.
+  changes:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    outputs:
+      balance: ${{ steps.filter.outputs.balance }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          base: main
+          filters: |
+            balance:
+              - 'src/core/domains/**'
+              - 'src/core/balance.ts'
+
+  # Gate 8 (arch §7): "runs on any PR touching core/domains/** or
+  # balance.ts, plus nightly on main; gates the alpha/Beta playtest
+  # milestones specifically, not routine merges."
+  #
+  # T6.7-review-style fix round 1 finding: an `if:` that doesn't call a
+  # status-check function itself is IMPLICITLY ANDed with `success()` of
+  # every job in `needs` (GitHub Actions' own documented behavior, easy
+  # to miss). `changes` now SKIPS itself on `schedule` (its own `if:`
+  # above) rather than running and erroring — but a skipped `needs` job
+  # is not a `success()` either, so the OLD `if:` here
+  # (`github.event_name == 'schedule' || needs.changes.outputs.balance
+  # == 'true'`) was STILL silently gated by that implicit success()
+  # check and would never actually run on the nightly cron, even though
+  # the visible boolean expression looks like it should. `always()`
+  # below neutralizes ONLY that implicit gate — it does not bypass the
+  # explicit condition that follows: on push/PR, `changes` runs for
+  # real, and if it were to genuinely fail, `needs.changes.outputs.balance`
+  # would be empty (not 'true'), so this still correctly does not run.
+  balance-sim:
+    needs: [changes]
+    if: always() && (github.event_name == 'schedule' || needs.changes.outputs.balance == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:balance-sim
+
+  # Gate 9 (arch §7/§8.5): "gated behind 1-7 passing on main (8 gates
+  # playtest readiness, not every deploy...)" — deliberately excludes
+  # balance-sim from `needs`: a bundle-budget-passing, tick-pipeline-
+  # correct build stays deployable to Pages mid-balance-tuning, per the
+  # arch doc's own reasoning. Only fires on a direct push to main (never
+  # PRs, never v2-alpha, never the nightly schedule run).
+  deploy:
+    needs: [typecheck, lint, test, build, catchup-perf, e2e]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - id: deployment
+        uses: actions/deploy-pages@v4

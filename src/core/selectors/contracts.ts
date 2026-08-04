@@ -1,0 +1,145 @@
+// Frozen selector signatures for contracts (task-F9-brief.md, arch §4).
+// Real bodies (task-T4.1-brief.md interfaces, task-T4.2-brief.md reducer +
+// the T4.1 selectRevenueMultiplier follow-up) — Track 4 replaces them in
+// place; signatures never change (a signature change is a review-blocking
+// diff).
+import { BALANCE } from '../balance';
+import type { Archetype } from '../domain-types';
+import type { ContractId, PlacementId, RackId, SiteId } from '../ids';
+import { computeRepStars, computeUptimePct, tierMultiplier } from '../domains/contracts';
+import type { ActiveContract, ContractHistoryEntry, Offer, Placement } from '../domains/contracts';
+import type { GameState } from '../types';
+
+// §3.7: uptime % over a trailing window, computed from timestamped outage
+// intervals (not per-tick sampling). "Now" is the state's own sim clock —
+// selectIsSLAHealthy takes no explicit tick param (frozen signature).
+export function selectIsSLAHealthy(s: Readonly<GameState>, contractId: ContractId): boolean {
+  const contract = s.contracts.active[contractId];
+  if (!contract || contract.cancelled) return false;
+  return computeUptimePct(contract.outages, s.meta.tick) >= contract.offer.slaUptimePct;
+}
+
+export function selectRepStars(s: Readonly<GameState>, siteId: SiteId): 0 | 1 | 2 | 3 | 4 | 5 {
+  return computeRepStars(s.contracts.repPoints[siteId] ?? 0);
+}
+
+function byId<T extends { id: string }>(a: T, b: T): number {
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+export function selectActivePlacements(s: Readonly<GameState>): Placement[] {
+  return Object.values(s.contracts.placements).sort(byId);
+}
+
+// Additive (coordinator mid-task addition alongside task-T4.2-brief.md):
+// non-cancelled active contracts, sorted by id. Progression (T6.3) uses
+// this for "any accepted contract exists" tutorial-step detection, in
+// place of its prior placement-based fallback.
+export function selectActiveContracts(s: Readonly<GameState>): ActiveContract[] {
+  return Object.values(s.contracts.active)
+    .filter((contract) => !contract.cancelled)
+    .sort(byId);
+}
+
+export function selectPlacementsForRack(s: Readonly<GameState>, rackId: RackId): Placement[] {
+  return selectActivePlacements(s).filter((placement) => placement.rackId === rackId);
+}
+
+export function selectAnchorRackIds(s: Readonly<GameState>): RackId[] {
+  const anchorContracts = Object.values(s.contracts.active)
+    .filter((contract) => contract.anchorVariant !== null)
+    .sort(byId);
+
+  const rackIds = new Set<RackId>();
+  for (const contract of anchorContracts) {
+    for (const placementId of contract.placements) {
+      const placement = s.contracts.placements[placementId];
+      if (placement) rackIds.add(placement.rackId);
+    }
+  }
+  return [...rackIds].sort();
+}
+
+// §5.1: revenue/hr = drawShare_MW × $80/MWh × (marginMultiplier(archetype, tier) + anchorBonus(repStars)).
+// This selector returns just the multiplier factor; drawShare/rate are applied by economy's read path.
+//
+// T4.1 follow-up (contract-deltas.md): base multiplier keys off the
+// ASSIGNED RACK's tier, not the offer's own requiredTier — design §5.1's
+// formula reads marginMultiplier(archetype, tier) where "tier" is the
+// tier of the hardware actually serving the contract, which can be higher
+// than the offer's stated minimum (e.g. a cpu-inference offer, requiredTier
+// AC1, placed on a G1 rack earns the G1 rate). Reads `s.assets.racks`
+// directly — selector files may read any slice of s (global-constraints.md)
+// — via the contract's first placement (anchor contracts' 2 placements are
+// always same-tier by anchor.sign's own validation). Falls back to
+// offer.requiredTier for a contract with no placement yet (accepted but
+// unassigned) — the best available estimate before a rack is chosen.
+export function selectRevenueMultiplier(s: Readonly<GameState>, contractId: ContractId): number {
+  const contract = s.contracts.active[contractId];
+  if (!contract) return 0;
+
+  const firstPlacementId = contract.placements[0];
+  const firstPlacement = firstPlacementId ? s.contracts.placements[firstPlacementId] : undefined;
+  const assignedRack = firstPlacement ? s.assets.racks[firstPlacement.rackId] : undefined;
+  const tier = assignedRack ? assignedRack.tier : contract.offer.requiredTier;
+
+  let multiplier = tierMultiplier(tier);
+  if (contract.offer.archetype === 'training') {
+    multiplier *= 1 + BALANCE.trainingPremium;
+  }
+
+  // Anchor bonus reads the contract's STORED anchorBonusStars — never live
+  // reputation — per §5.1 round-8 (steps up only via anchor.renew).
+  if (contract.anchorBonusStars !== null) {
+    multiplier += BALANCE.anchorBonus[contract.anchorBonusStars];
+    if (contract.anchorVariant === 'standard') {
+      multiplier += BALANCE.anchorStandardVariantDelta;
+    }
+  }
+
+  // §3.7: SLA breach ⇒ revenue penalty — live, derived from the current
+  // trailing-window health (task-T4.2-brief.md), not stored reducer state.
+  if (!selectIsSLAHealthy(s, contractId)) {
+    multiplier *= 1 - BALANCE.sla.breachRevenuePenaltyPct / 100;
+  }
+
+  return multiplier;
+}
+
+export function selectBoardOffers(s: Readonly<GameState>): Offer[] {
+  return Object.values(s.contracts.board).sort((a, b) => a.expiresAtTick - b.expiresAtTick);
+}
+
+// BALANCE.patterns only carries inference/batch curves — alpha's whole
+// offer generator only ever produces those two archetypes (global-
+// constraints.md alpha scope). training/researchCpu fall back to the
+// inference curve rather than throwing, since Archetype is wider than
+// what alpha actually emits.
+function patternFor(archetype: Archetype): readonly number[] {
+  return archetype === 'batch' ? BALANCE.patterns.batch : BALANCE.patterns.inference;
+}
+
+// Pattern step × offer.maxDrawMW — no jitter here. Power's own reducer read
+// path is the one that layers BALANCE.contractJitter on top (frozen
+// signature note, task-T4.1-brief.md).
+export function selectPlacementDrawMW(s: Readonly<GameState>, placementId: PlacementId, tick: number): number {
+  const placement = s.contracts.placements[placementId];
+  if (!placement) return 0;
+  const contract = s.contracts.active[placement.contractId];
+  if (!contract) return 0;
+
+  const pattern = patternFor(contract.offer.archetype);
+  const index = ((tick % pattern.length) + pattern.length) % pattern.length;
+  const step = pattern[index] ?? 0;
+  return step * contract.offer.maxDrawMW;
+}
+
+// Added by task-T5.2-brief.md (catchup.ts's buildAwayReport needs a
+// selector-only read of closed contracts to count completed/expired since
+// departure — arch §2.2/§2.3 forbid reading `s.contracts.history` directly
+// from another domain's code) — same shape/naming convention as
+// core/selectors/incidents.ts's selectIncidentsSince. Additive only; not a
+// change to any existing frozen signature.
+export function selectContractHistorySince(s: Readonly<GameState>, sinceTick: number): ContractHistoryEntry[] {
+  return s.contracts.history.filter((entry) => entry.closedAtTick > sinceTick);
+}
