@@ -151,6 +151,7 @@ function makeState(
     // accrual has happened against this synthetic fixture.
     nextBoardRefreshTick: {},
     nextRepAccrualTick: null,
+    pendingBreachEvaluation: [],
   };
 
   const power: PowerState = { ...initialPowerState(), ...overrides.power };

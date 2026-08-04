@@ -853,6 +853,9 @@ describe('applyEvent contracts.placementResumed', () => {
     expect(next.placements[pId]?.suspended).toBe(false);
     expect(next.active[cId]?.outages[0]?.endTick).toBe(50);
     expect(events).toEqual([]);
+    // Round-2: closing NEVER evaluates breach inline — it only queues the
+    // contract for tick()'s next step-4 pass (see closeOutage's comment).
+    expect(next.pendingBreachEvaluation).toEqual([cId]);
   });
 
   test('is a no-op (idempotent) for an unknown or already-resumed placement', () => {
@@ -866,6 +869,76 @@ describe('applyEvent contracts.placementResumed', () => {
     const { state: next, events } = contractsRealModule.applyEvent(state, { kind: 'milestone.reached', milestone: 'firstRackPost' }, makeCtx(baseGameState()));
     expect(next).toBe(state);
     expect(events).toEqual([]);
+  });
+
+  // Round-2 regression (re-review finding): the SAME double-count bug round
+  // 1 fixed for tick()'s live-poll path is reachable via a SECOND path —
+  // applyEvent(contracts.placementResumed) dispatched once per event during
+  // settle(). Two staff completing repairs on the same anchor's 2 racks in
+  // one settle pass produce two placementResumed events for the SAME
+  // contract in that pass; each used to call evaluateBreach inline,
+  // producing an instant 0->2 breach jump (see contracts.ts's file-header
+  // note 4 and evaluateBreach's own comment). Fix: applyEvent never
+  // evaluates breach — it only closes the outage and queues the contract
+  // id (deduplicated) into pendingBreachEvaluation, which tick()'s step 4
+  // drains into its once-per-contract batch on the NEXT tick() call.
+  test('two placementResumed events for the same 2-placement contract in one settle pass: no inline breach evaluation, exactly 1 breach after the next tick(), no cancellation', () => {
+    const cId = contractId('anchor-pair-event-1');
+    const pIdA = placementId('anchor-pair-event-placement-a');
+    const pIdB = placementId('anchor-pair-event-placement-b');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ workloadClass: 'gpu', requiredTier: 'G1', slaUptimePct: 99.0 }),
+      acceptedAtTick: 0,
+      // Both placements have been suspended (open outage) since tick 0 — a
+      // long-enough downtime that closing them will read as unhealthy.
+      placements: [pIdA, pIdB],
+      outages: [
+        { placementId: pIdA, startTick: 0, endTick: null, slaExempt: false },
+        { placementId: pIdB, startTick: 0, endTick: null, slaExempt: false },
+      ],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: 'standard',
+      anchorBonusStars: 3,
+      anchorSignedTier: 'G1',
+    };
+    const placementA: Placement = { id: pIdA, contractId: cId, rackId: RACK_G1, suspended: true, suspendedReason: 'breakerTrip' };
+    const placementB: Placement = { id: pIdB, contractId: cId, rackId: RACK_G1_B, suspended: true, suspendedReason: 'breakerTrip' };
+    const state: ContractsState = { ...initialContractsState(), active: { [cId]: contract }, placements: { [pIdA]: placementA, [pIdB]: placementB } };
+
+    // Power restored — two staff each complete a repair "in the same
+    // settle pass": two separate applyEvent calls at the same tick, second
+    // one built on the first's output state (exactly how settle() folds a
+    // depth-1 event array through a domain's applyEvent sequentially).
+    const restoredGs = baseGameState({ power: basePower(false) });
+    const ctxAtClose = makeCtx(restoredGs, { tick: 100_000 });
+
+    const afterA = contractsRealModule.applyEvent(state, { kind: 'contracts.placementResumed', placementId: pIdA }, ctxAtClose);
+    expect(afterA.events).toEqual([]);
+    expect(afterA.state.active[cId]?.breaches).toBe(0); // no inline evaluation
+    expect(afterA.state.pendingBreachEvaluation).toEqual([cId]);
+
+    const afterB = contractsRealModule.applyEvent(afterA.state, { kind: 'contracts.placementResumed', placementId: pIdB }, ctxAtClose);
+    expect(afterB.events).toEqual([]);
+    expect(afterB.state.active[cId]?.breaches).toBe(0); // still no inline evaluation
+    expect(afterB.state.active[cId]?.cancelled).toBe(false);
+    // Idempotent queuing — second close of the SAME contract doesn't duplicate the id.
+    expect(afterB.state.pendingBreachEvaluation).toEqual([cId]);
+    expect(afterB.state.placements[pIdA]?.suspended).toBe(false);
+    expect(afterB.state.placements[pIdB]?.suspended).toBe(false);
+
+    // tick()'s step 4 drains the queue on its NEXT call (accepted 1-tick
+    // delay) — both placements are already resumed and the rack/breaker
+    // state is healthy, so the live-poll loop itself makes no further
+    // changes; only the drained queue drives evaluation.
+    const { state: afterTick, events: tickEvents } = contractsRealModule.tick(afterB.state, makeCtx(restoredGs, { tick: 100_001 }));
+
+    expect(afterTick.active[cId]?.breaches).toBe(1); // exactly 1, not 2
+    expect(afterTick.active[cId]?.cancelled).toBe(false);
+    expect(afterTick.active[cId]).toBeDefined(); // still active — not cancelled/removed
+    expect(tickEvents).toEqual([]); // first breach is silent (live revenue penalty only)
+    expect(afterTick.pendingBreachEvaluation).toEqual([]); // queue drained and cleared
   });
 });
 

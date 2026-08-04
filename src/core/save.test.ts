@@ -168,6 +168,7 @@ describe('retention pruning on deserialize', () => {
       // rep accrual has happened against this synthetic fixture.
       nextBoardRefreshTick: {},
       nextRepAccrualTick: null,
+      pendingBreachEvaluation: [],
     };
     // incidents.ts (still F7's stub, IncidentsState = { items: Record<IncidentId, never> })
     // has no array field yet to meaningfully prune — synthetic `feed` array

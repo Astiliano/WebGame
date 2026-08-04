@@ -87,6 +87,7 @@ function fullLoadContractsState(targetRackId: typeof RACK_AC1_1): GameState['con
     // accrual has happened against this synthetic fixture.
     nextBoardRefreshTick: {},
     nextRepAccrualTick: null,
+    pendingBreachEvaluation: [],
   };
 }
 
@@ -101,6 +102,7 @@ function emptyContractsState(): GameState['contracts'] {
     lifetime: { completed: 0, cancelled: 0, breached: 0 },
     nextBoardRefreshTick: {},
     nextRepAccrualTick: null,
+    pendingBreachEvaluation: [],
   };
 }
 

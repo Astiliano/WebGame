@@ -39,6 +39,32 @@
 //    open outage CLOSES (a discrete, testable checkpoint) if that outage's
 //    close leaves the contract's trailing-window uptime under its SLA
 //    target — not on every tick the level condition holds.
+//
+//    Evaluation MUST run at most once per contract per tick, batched — see
+//    evaluateBreach's own comment for the double-count bug this guards
+//    against. Round-2 finding: this isn't just a tick()-step-4-live-poll
+//    concern — applyEvent(contracts.placementResumed) is dispatched once
+//    per EVENT during settle(), and a player who has hired a second
+//    technician (real from day ~15, well before anchor eligibility) can
+//    have both of an anchor's dedicated racks repaired by two different
+//    staff completing in the SAME tick, producing two
+//    contracts.placementResumed events for the SAME contract in one settle
+//    pass — the exact same double-evaluation bug via a different path.
+//    "Founder-only serial labor" only bounds the LIVE-tick-boundary case
+//    (assets/power's own tick()-detected suspension causes, closed by
+//    tick()'s single step-4 pass), not the event path once a second
+//    hire exists. Fix: applyEvent's closeOutage NEVER evaluates breach —
+//    it only closes the placement's outage and appends the contract's id
+//    to `pendingBreachEvaluation` (deduplicated) if it isn't already
+//    queued. tick()'s step 4 drains `pendingBreachEvaluation` into the
+//    same once-per-contract batch its own live-poll closes use, then
+//    clears it — so an event-path close is evaluated on the NEXT tick()
+//    call (a deliberate, accepted 1-tick delay), never inline during
+//    settle(). This makes evaluation-batching call-pattern-agnostic: no
+//    matter how many applyEvent(contracts.placementResumed) calls land in
+//    one settle pass, or how many tick()-detected closes happen in one
+//    live-poll pass, each affected contract is evaluated exactly once,
+//    the next time tick() runs.
 // 5. Room/rack enumeration gap (same class as T4.3's): there is no
 //    "list all racks at a site" selector anywhere (assets/topology). The
 //    guaranteed fill-able board offer (§3.7) is therefore sized to be
@@ -118,6 +144,10 @@ export interface ContractsState {
   lifetime: { completed: number; cancelled: number; breached: number };
   nextBoardRefreshTick: Record<SiteId, number>; // T4.2 addition — see note 1
   nextRepAccrualTick: number | null; // T4.2 addition — see note 1
+  // T4.2 review-round-2 addition — see note 4's updated text: distinct
+  // contract ids whose outages closed via applyEvent(contracts.placementResumed)
+  // since tick()'s step 4 last ran, awaiting a breach evaluation next tick.
+  pendingBreachEvaluation: ContractId[];
 }
 
 export function initialContractsState(): ContractsState {
@@ -131,6 +161,7 @@ export function initialContractsState(): ContractsState {
     lifetime: { completed: 0, cancelled: 0, breached: 0 },
     nextBoardRefreshTick: {},
     nextRepAccrualTick: null,
+    pendingBreachEvaluation: [],
   };
 }
 
@@ -342,21 +373,27 @@ function closePlacementOutageOnly(contract: ActiveContract, placement: Placement
 // increments `breaches`; a REPEAT breach (>=2) cancels the contract and
 // returns the contract.slaBreached + incident.recorded sibling events.
 //
-// Review-round fix (post-T4.2): MUST be called at most once per contract
-// per tick. The bug this fixes: calling this once per CLOSING PLACEMENT
-// (the old closeOutage did, inline) double-increments `breaches` for any
-// multi-placement contract (every anchor has 2) whose placements suspend
-// and resume together on a shared cause (one row-breaker trip covering
-// both racks) — two closes in the same tick each independently saw
-// "unhealthy" and each incremented, jumping 0→2 breaches in a single tick
-// and firing repeat-breach cancellation instantly, skipping the
-// first-breach grace period entirely (defeats §8.4's anchor-rack
-// offline-failure containment). tick()'s step 4 now closes every placement
-// first, then calls this once per affected contract; applyEvent's
-// single-placement contracts.placementResumed path calls it once directly
-// (safe: alpha's founder-only serial labor means two placements of the
-// same contract can't currently complete via two simultaneous
-// applyEvent(contracts.placementResumed) calls in one settle pass).
+// Review-round fix (post-T4.2, round 1 + round 2): MUST be called at most
+// once per contract per tick, and ONLY from tick()'s step 4 batch — never
+// inline from applyEvent. The bug round 1 fixed: calling this once per
+// CLOSING PLACEMENT (the old closeOutage did, inline) double-increments
+// `breaches` for any multi-placement contract (every anchor has 2) whose
+// placements suspend and resume together on a shared cause (one
+// row-breaker trip covering both racks) — two closes in the same tick()
+// call each independently saw "unhealthy" and each incremented, jumping
+// 0→2 breaches in a single tick and firing repeat-breach cancellation
+// instantly, skipping the first-breach grace period entirely (defeats
+// §8.4's anchor-rack offline-failure containment). tick()'s step 4 batches
+// every placement its OWN live-poll closes this tick via a Set, evaluating
+// each affected contract exactly once. Round 2 finding: applyEvent(
+// contracts.placementResumed) — dispatched once per EVENT during settle(),
+// independently of tick()'s single call — hit the identical bug via a
+// different path once a second hire exists (two staff completing repairs
+// on the same anchor's 2 racks in one settle pass). Fixed by never calling
+// this from the event path at all: applyEvent's closeOutage only closes
+// and queues the contract in `pendingBreachEvaluation`; tick()'s step 4
+// drains that queue into the SAME once-per-contract batch its own live-poll
+// closes use (see the file header's updated note 4).
 function evaluateBreach(state: ContractsState, contract: ActiveContract, atTick: number, siteId: SiteId | null): { state: ContractsState; events: DomainEvent[] } {
   const nowUnhealthy = computeUptimePct(contract.outages, atTick) < contract.offer.slaUptimePct;
   if (!nowUnhealthy) {
@@ -384,19 +421,23 @@ function evaluateBreach(state: ContractsState, contract: ActiveContract, atTick:
   return { state: nextState, events };
 }
 
-// applyEvent's single-placement-close path: close, then evaluate
-// immediately (see evaluateBreach's comment on why this call site doesn't
-// need batching).
-function closeOutage(
-  state: ContractsState,
-  contract: ActiveContract,
-  placement: Placement,
-  atTick: number,
-  siteId: SiteId | null,
-): { state: ContractsState; events: DomainEvent[] } {
+// applyEvent's single-placement-close path (round 2): closes the outage
+// and queues the contract for breach evaluation — NEVER evaluates inline
+// (see evaluateBreach's comment on why). Idempotent queuing: a contract
+// already pending isn't added twice, so several placements of the same
+// contract closing via separate applyEvent calls in one settle pass still
+// queue it exactly once.
+function closeOutage(state: ContractsState, contract: ActiveContract, placement: Placement, atTick: number): ContractsState {
   const closed = closePlacementOutageOnly(contract, placement, atTick);
-  const withPlacement: ContractsState = { ...state, placements: { ...state.placements, [placement.id]: closed.placement } };
-  return evaluateBreach(withPlacement, closed.contract, atTick, siteId);
+  const pendingBreachEvaluation = state.pendingBreachEvaluation.includes(contract.id)
+    ? state.pendingBreachEvaluation
+    : [...state.pendingBreachEvaluation, contract.id];
+  return {
+    ...state,
+    active: { ...state.active, [contract.id]: closed.contract },
+    placements: { ...state.placements, [placement.id]: closed.placement },
+    pendingBreachEvaluation,
+  };
 }
 
 // --- Board offer generation (deterministic; §3.7) ---
@@ -526,8 +567,14 @@ export const contractsRealModule: DomainModule<ContractsState> = {
     //    (evaluateBreach) so a contract with several placements closing
     //    together in this same pass (every anchor has 2) gets evaluated
     //    exactly once, not once per closing placement — see
-    //    evaluateBreach's own comment for the double-count bug this fixes.
-    const contractsToEvaluate = new Set<ContractId>();
+    //    evaluateBreach's own comment for the double-count bug this fixes
+    //    (round 1) and the applyEvent path's own instance of it (round 2).
+    //    Seeded with whatever applyEvent(contracts.placementResumed) queued
+    //    into pendingBreachEvaluation since this domain's tick() last ran —
+    //    that queue is drained (and cleared) below, alongside this pass's
+    //    own live-poll closes, so every affected contract — however it got
+    //    there — is evaluated exactly once per tick() call.
+    const contractsToEvaluate = new Set<ContractId>(next.pendingBreachEvaluation);
     for (const placement of Object.values(next.placements)) {
       const contract = next.active[placement.contractId];
       if (!contract || contract.cancelled) continue;
@@ -562,12 +609,20 @@ export const contractsRealModule: DomainModule<ContractsState> = {
     }
 
     for (const cId of contractsToEvaluate) {
+      // Defensive: a queued/closed contract can be gone by the time this
+      // runs (e.g. bought out, or completed in step 3 above this same
+      // tick) — the Set already collapses duplicate sources (this pass's
+      // own live-poll closes vs. the drained pendingBreachEvaluation queue)
+      // down to one evaluation per contract id.
       const contract = next.active[cId];
-      if (!contract) continue; // defensive; can't happen — evaluateBreach only removes on repeat breach, and each contract is only queued once
+      if (!contract) continue;
       const site = siteOfContract(next, ctx, contract);
       const result = evaluateBreach(next, contract, ctx.tick, site);
       next = result.state;
       events.push(...result.events);
+    }
+    if (next.pendingBreachEvaluation.length > 0) {
+      next = { ...next, pendingBreachEvaluation: [] };
     }
 
     // 5. Rep accrual (1 pt / active-clean-rack-day) at the day boundary.
@@ -768,8 +823,8 @@ export const contractsRealModule: DomainModule<ContractsState> = {
     const contract = state.active[placement.contractId];
     if (!contract || contract.cancelled) return { state, events: [] };
 
-    const site = ctx.selectors.topology.selectSiteOfRack(ctx.prevState, placement.rackId);
-    return closeOutage(state, contract, placement, ctx.tick, site);
+    // Never evaluates breach here — see closeOutage's own comment (round 2).
+    return { state: closeOutage(state, contract, placement, ctx.tick), events: [] };
   },
 
   // Exact aggregates: rep accrual folded as (days crossed × active-clean-

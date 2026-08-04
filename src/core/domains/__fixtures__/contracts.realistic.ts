@@ -238,4 +238,7 @@ export const contractsRealisticState: ContractsState = {
   // accrual has happened yet against this fixture's "now" (tick 500).
   nextBoardRefreshTick: {},
   nextRepAccrualTick: null,
+  // T4.2 review-round-2 addition — no applyEvent(contracts.placementResumed)
+  // has queued a pending breach evaluation against this fixture.
+  pendingBreachEvaluation: [],
 };
