@@ -498,13 +498,22 @@ describe('completion fan-out — one test per payload kind (arch §2.10)', () =>
     ]);
   });
 
-  test('move (no suspended placement): topology.slotOccupancyChanged only', () => {
+  test('move (no suspended placement): topology.slotOccupancyChanged + assets.rackInstalled (I1 pairwise fix)', () => {
     const rack = rackId('rack-1');
     const fromSlot = slotId('slot-from');
     const toSlot = slotId('slot-to');
     const { state } = claimedToComplete({ kind: 'move', rackId: rack, fromSlotId: fromSlot, toSlotId: toSlot, scope: 'inRoom' });
     const { events } = workforceRealModule.tick(state, makeCtx());
-    expect(events).toEqual([{ kind: 'topology.slotOccupancyChanged', rackId: rack, fromSlotId: fromSlot, toSlotId: toSlot }]);
+    // assets.rackInstalled (I1 pairwise fix, tests/integration/pairwise/
+    // topology-assets.install-move.test.ts): without this, a move
+    // completion updated topology's slot occupancy but never told assets
+    // the rack's own `location`/`online` should follow it — permanently
+    // stranding a rack that went through assets.rack.move's "online:
+    // false while ... being moved" flip.
+    expect(events).toEqual([
+      { kind: 'topology.slotOccupancyChanged', rackId: rack, fromSlotId: fromSlot, toSlotId: toSlot },
+      { kind: 'assets.rackInstalled', rackId: rack, slotId: toSlot },
+    ]);
   });
 
   test('move WITH a suspended placement: also emits contracts.placementResumed', () => {
@@ -524,6 +533,7 @@ describe('completion fan-out — one test per payload kind (arch §2.10)', () =>
     const { events } = workforceRealModule.tick(state, makeCtx({ prevState }));
     expect(events).toEqual([
       { kind: 'topology.slotOccupancyChanged', rackId: rack, fromSlotId: fromSlot, toSlotId: toSlot },
+      { kind: 'assets.rackInstalled', rackId: rack, slotId: toSlot },
       { kind: 'contracts.placementResumed', placementId: placementId('p1') },
     ]);
   });

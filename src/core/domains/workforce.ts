@@ -328,8 +328,19 @@ function completionEvents(order: WorkOrder, ctx: TickContext): DomainEvent[] {
         { kind: 'assets.rackInstalled', rackId: payload.rackId, slotId: payload.slotId },
       ];
     case 'move': {
+      // I1 pairwise fix (topology<->assets): topology's slot occupancy
+      // AND the rack's own record in assets.racks must both track a
+      // completed move — assets.rackInstalled is the exact event
+      // applyRackInstalled already interprets as "this rack is now
+      // online at this slot" (it correctly logs 'moved' rather than
+      // 'installed' once prior install/move history exists). Without
+      // this, an assets.rack.move action's "online: false while ...
+      // being moved" flip (assets.ts's applyRackMove) never gets
+      // reversed, permanently stranding the rack offline even though
+      // topology now (correctly) shows it occupying the new slot.
       const events: DomainEvent[] = [
         { kind: 'topology.slotOccupancyChanged', rackId: payload.rackId, fromSlotId: payload.fromSlotId, toSlotId: payload.toSlotId },
+        { kind: 'assets.rackInstalled', rackId: payload.rackId, slotId: payload.toSlotId },
       ];
       const suspended = ctx.selectors.contracts
         .selectPlacementsForRack(ctx.prevState, payload.rackId)
