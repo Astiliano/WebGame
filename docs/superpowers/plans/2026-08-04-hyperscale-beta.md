@@ -467,6 +467,16 @@ export interface PartsDepot { stock: number; pending: { qty: number; arrivesAtTi
 
 # Phase BI — Integration, balance, ship
 
+### Task BI0: nextScheduledEventTick(now) contract widening (added from B2.2's discovery — sequential, orchestrator-checkout, BEFORE BI1)
+
+**Files:** `src/core/domain-module.ts`, `src/core/catchup.ts`, every `src/core/domains/*.ts` with a real nextScheduledEventTick, their tests.
+
+**Why (recorded):** the shared `nextScheduledEventTick(state): number | null` single-Math.min contract lets an already-elapsed-but-never-invalidated candidate (today: a continuously-drawing placement's SurgeWindow at startedAtTick + SURGE_DURATION_TICKS, a pre-existing alpha flaw B2.2's investigation surfaced) permanently win a domain's internal min, masking that domain's ENTIRE contribution to catch-up scheduling. Bounded impact today (contracts' unconditional 1800-tick board refresh backstops power's candidates; B2.2's payment math stays exact regardless of when it fires), but structurally wrong and it forced B2.2 into an end-only-candidate workaround.
+
+**Semantics:** widen to `nextScheduledEventTick(state, now: number): number | null` — each domain filters its own candidates to `> now` before its min (so stale candidates can't mask live ones); catchup passes its `from`; B2.2's DR interval reverts to reporting BOTH start and end candidates (removing the workaround + its comment); power's surge candidates filter naturally. Regression tests: the surge-masking scenario (continuous placement past SURGE_DURATION_TICKS + a pending DR end ⇒ DR end is still returned); DR start candidate wakes catch-up at interval start again.
+
+- [ ] Steps: failing tests → mechanical widening across domains → gates → commit `refactor(core): nextScheduledEventTick takes now, stale candidates can't mask`.
+
 ### Task BI1: Beta pairwise + level-2 extensions
 
 **Files:**
