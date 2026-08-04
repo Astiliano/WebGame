@@ -22,7 +22,7 @@
 // via `CenterDestination` — a design call this task makes since neither
 // T6.2 nor T6.7's briefs specified where these panels mount; a "Back to
 // facility" control returns to the Scene/Table stage.
-import { useCallback, useState } from 'preact/hooks';
+import { useCallback, useLayoutEffect, useState } from 'preact/hooks';
 import type { AwayReport } from '@core/catchup';
 import type { RoomId, SiteId } from '@core/ids';
 import { selectAllSiteIds, selectRoomsForSite } from '@core/selectors/topology';
@@ -192,13 +192,47 @@ export function App() {
   );
 }
 
+// Module-level registration slot (whole-branch review fix-wave item): lets
+// main.tsx's handleVisibilityChange surface a tab-return away report into
+// the SAME mounted AppRoot instance, without prop-drilling from outside a
+// one-shot `render()` call or reaching for a context provider neither
+// boot() nor AppRoot otherwise need. AppRoot registers/deregisters its own
+// setState in the effect below, so this is dependency-free and leak-free —
+// exactly one live registration at a time (there's only ever one AppRoot
+// mounted in production; each remount, e.g. across tests, overwrites the
+// prior registration before deregistering on its own unmount).
+let awayReportSetter: ((report: AwayReport) => void) | null = null;
+
+// Called by main.tsx's handleVisibilityChange when a >60s tab-return gap
+// produces a report — the modal must show exactly as it does on boot, not
+// only on a full reload. A no-op if no AppRoot is currently mounted.
+export function showAwayReport(report: AwayReport): void {
+  awayReportSetter?.(report);
+}
+
 // Boot root (task-I3-brief.md): wraps <App/> with the AwayReportModal shown
 // once at boot when the computed offline delta exceeded 60s
 // (main.tsx/boot()'s job to decide that and pass the report in) — dismissed
 // locally (onClose) rather than re-derived from live state, since the
-// report is a static snapshot of what happened while away.
+// report is a static snapshot of what happened while away. Also shown
+// again later in the same session via showAwayReport() above, when
+// handleVisibilityChange's own >60s catch-up runs on tab-return.
 export function AppRoot({ initialAwayReport }: { initialAwayReport: AwayReport | null }) {
   const [awayReport, setAwayReport] = useState<AwayReport | null>(initialAwayReport);
+
+  // useLayoutEffect, not useEffect: registration must be synchronous with
+  // mount (flushed before render() returns to boot()'s caller), since
+  // main.tsx's own visibilitychange listener is attached moments later in
+  // the same synchronous boot() call — a deferred (post-paint) useEffect
+  // registration risks the listener firing (e.g. in a fast test with no
+  // paint/microtask flush between mount and the first visibilitychange
+  // event) before the setter is registered.
+  useLayoutEffect(() => {
+    awayReportSetter = setAwayReport;
+    return () => {
+      awayReportSetter = null;
+    };
+  }, []);
 
   return (
     <>

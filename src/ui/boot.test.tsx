@@ -6,6 +6,7 @@
 // load/fresh-state branch, catch-up wiring, away-report gating, autosave,
 // visibilitychange) is wired correctly end to end.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'preact/test-utils';
 import { BALANCE } from '@core/balance';
 import { initialGameState } from '@core/new-game';
 import * as saveModule from '@core/save';
@@ -118,7 +119,14 @@ describe('boot()', () => {
 
     currentMs += 2 * 60 * 60 * 1000; // +2h while backgrounded
     setVisibility('visible');
-    document.dispatchEvent(new Event('visibilitychange'));
+    // act(): showAwayReport() (App.tsx) calls a Preact setState from inside
+    // a plain DOM event listener, outside Preact's own event dispatch — its
+    // resulting re-render is batched (debounceRendering), so it must be
+    // flushed before the DOM assertions below see it. The callback here is
+    // synchronous, so act() flushes before returning — void, not await.
+    void act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
 
     const tickAfter = handle.store.getState().meta.tick;
     // A real catch-up ran — thousands of ticks' worth for a 2h gap, not a
@@ -126,6 +134,41 @@ describe('boot()', () => {
     // not this test's concern; a big unmistakable jump is what proves the
     // wiring, not new-game.test.ts's job of proving catchUp's own math).
     expect(tickAfter - tickBefore).toBeGreaterThan(1_000);
+
+    // Regression (whole-branch review fix-wave item): an already-open tab
+    // returning from a >60s background gap must show the SAME away report
+    // modal a fresh reload would — not just fast-forward state silently.
+    // Previously handleVisibilityChange discarded catchUp()'s `report`.
+    expect(root.querySelector('[data-testid="severity-headline"]')).toBeTruthy();
+    expect(root.querySelector('[data-testid="away-duration"]')).toBeTruthy();
+
+    // Dismissing the tab-return modal works exactly like the boot-time one.
+    const closeButton = root.querySelector<HTMLButtonElement>('[data-testid="away-report-close"]');
+    expect(closeButton).toBeTruthy();
+    if (closeButton) {
+      void act(() => {
+        closeButton.click();
+      });
+    }
+    expect(root.querySelector('[data-testid="severity-headline"]')).toBeNull();
+
+    handle.stop();
+  });
+
+  it('visibilitychange hidden -> visible with a <60s gap does NOT show the away report modal', () => {
+    vi.stubGlobal('localStorage', fakeStorage());
+    const root = document.createElement('div');
+    let currentMs = 1_000_000;
+    const handle = boot(root, { nowMs: () => currentMs, loopNow: () => 0 });
+
+    setVisibility('hidden');
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    currentMs += 30_000; // +30s while backgrounded — under the 60s threshold
+    setVisibility('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    expect(root.querySelector('[data-testid="severity-headline"]')).toBeNull();
 
     handle.stop();
   });

@@ -28,7 +28,7 @@ import { catchUp } from '@core/catchup';
 import { initialGameState } from '@core/new-game';
 import { loadFromStorage, readLastSeenMs, recordLastSeen, saveToStorage } from '@core/save';
 import { armOnFirstGesture, subscribeSfx } from '@audio/sfx';
-import { AppRoot } from '@ui/App';
+import { AppRoot, showAwayReport } from '@ui/App';
 import { createStore } from '@ui/store/GameStore';
 import type { GameStore } from '@ui/store/GameStore';
 import { startLoop } from '@ui/store/loop';
@@ -92,13 +92,23 @@ export function boot(root: HTMLElement, options: BootOptions = {}): { store: Gam
   // same handler (and autosave) keeps refreshing. hidden: save + stamp
   // lastSeen immediately, in case the tab is closed/killed while
   // backgrounded rather than ever becoming visible again.
+  //
+  // Whole-branch review fix-wave item: this used to discard catchUp()'s
+  // `report`, so an already-open tab fast-forwarded state on return with NO
+  // away report — only a full reload (boot()'s own `report` above) ever
+  // showed the modal. Same >60s threshold as boot, routed to the already-
+  // mounted AppRoot via showAwayReport() (App.tsx) instead of a render prop,
+  // since this handler has no render() call of its own to pass one through.
   const handleVisibilityChange = (): void => {
     if (document.visibilityState === 'visible') {
       const lastSeen = readLastSeenMs();
       if (lastSeen !== null) {
         const deltaSeconds = Math.max(0, Math.floor((nowMs() - lastSeen) / 1000));
-        const { state: next } = catchUp(store.getState(), deltaSeconds);
+        const { state: next, report } = catchUp(store.getState(), deltaSeconds);
         store.replaceState(next);
+        if (report.awaySeconds > AWAY_REPORT_THRESHOLD_SECONDS) {
+          showAwayReport(report);
+        }
       }
       recordLastSeen(nowMs());
       return;

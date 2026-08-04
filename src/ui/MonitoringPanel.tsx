@@ -127,8 +127,11 @@ export function MonitoringPanel({ activeSiteId }: { activeSiteId: SiteId | null 
             button here would let a player spend real money for a tier
             with zero alpha-visible effect. verdigris.ts's own domain
             logic fully supports tier 3 (purchasable via a direct
-            dispatch, e.g. DebugPanel/replay) — this is a UI-only
-            omission, not a missing capability. */}
+            store.dispatch({ kind: 'verdigris.purchaseTier', tier: 3 }),
+            e.g. from a test or the console — DebugPanel itself is
+            read-only, log viewer/state dump/replay download only, it
+            dispatches nothing) — this is a UI-only omission, not a
+            missing capability. */}
       </div>
     </section>
   );
