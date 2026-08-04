@@ -46,7 +46,15 @@ describe('modules registry', () => {
     }
   });
 
-  test('every stub module is identity: no state change, no events, no scheduled jumps', () => {
+  // verdigris is real as of T1.5 (task-T1.5-brief.md) — its module is no
+  // longer identity (applyAction interprets 'verdigris.purchaseTier';
+  // calling it with `undefined as never` the way this generic pass does
+  // for the remaining all-`never`/stub domains is not a valid exercise of
+  // it). Its own real behavior is covered by src/core/domains/verdigris.test.ts;
+  // this loop now runs over the domains still on their F7 stub module.
+  const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => key !== 'verdigris');
+
+  test('every remaining stub module is identity: no state change, no events, no scheduled jumps', () => {
     const ctx = makeTickContext(stubOnlyState);
     const dummyEvent = { kind: 'milestone.reached', milestone: 'firstRackPost' } as const;
 
@@ -76,7 +84,23 @@ describe('modules registry', () => {
       expect(mod.advanceContinuous(state, 0, 100, ctx)).toBe(state);
     }
 
-    for (const key of DOMAIN_ORDER) exerciseModule(key, stubOnlyState[key]);
+    for (const key of STILL_STUB_DOMAIN_ORDER) exerciseModule(key, stubOnlyState[key]);
+  });
+
+  test('verdigris module is real: identity on an empty perSite map, but not the same function as the stub', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.verdigris;
+
+    // stubOnlyState.verdigris is { perSite: {} } (task-F7-brief.md) — with
+    // no sites, tick() has nothing to decrement and legitimately returns
+    // the same reference, same as the stub would have. The real behavior
+    // (trial countdown, purchaseTier) is exercised against a non-empty
+    // fixture in src/core/domains/verdigris.test.ts.
+    const tickResult = mod.tick(stubOnlyState.verdigris, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.verdigris);
+    expect(tickResult.events).toEqual([]);
+    expect(mod.nextScheduledEventTick(stubOnlyState.verdigris)).toBeNull();
+    expect(mod.advanceContinuous(stubOnlyState.verdigris, 0, 100, ctx)).toBe(stubOnlyState.verdigris);
   });
 });
 
@@ -99,8 +123,51 @@ describe('makeTickContext', () => {
 });
 
 describe('ACTION_OWNER (arch §2.4)', () => {
-  test('is empty — every domain Action union is `never` as of F6/F7 (contract-deltas.md)', () => {
-    expect(Object.keys(ACTION_OWNER)).toEqual([]);
+  // Grows as each track lands its first real Action kinds (contract-deltas.md)
+  // — topology (T1.1), workforce (T3.1), contracts (T4.1), power (T2.1), and
+  // verdigris (T1.5) have landed; other domains' regions stay empty until
+  // their own tracks land.
+  test('every key maps to a valid DomainKey', () => {
+    const validKeys = new Set<DomainKey>(DOMAIN_ORDER);
+    for (const owner of Object.values(ACTION_OWNER)) {
+      expect(validKeys.has(owner)).toBe(true);
+    }
+  });
+
+  test('topology region routes all 5 real kinds to topology (T1.1)', () => {
+    expect(ACTION_OWNER['room.abandon']).toBe('topology');
+    expect(ACTION_OWNER['room.build']).toBe('topology');
+    expect(ACTION_OWNER['room.lease']).toBe('topology');
+    expect(ACTION_OWNER['room.purchase']).toBe('topology');
+    expect(ACTION_OWNER['row.leaseOpen']).toBe('topology');
+  });
+
+  test('verdigris region routes its 1 real kind to verdigris (T1.5)', () => {
+    expect(ACTION_OWNER['verdigris.purchaseTier']).toBe('verdigris');
+  });
+
+  test('workforce region routes all 5 real kinds to workforce (T3.1)', () => {
+    expect(ACTION_OWNER['job.enqueue']).toBe('workforce');
+    expect(ACTION_OWNER['job.cancel']).toBe('workforce');
+    expect(ACTION_OWNER['staff.hire']).toBe('workforce');
+    expect(ACTION_OWNER['blueprint.save']).toBe('workforce');
+    expect(ACTION_OWNER['blueprint.stamp']).toBe('workforce');
+  });
+
+  test('contracts region routes all 5 real kinds to contracts (T4.1)', () => {
+    expect(ACTION_OWNER['contract.accept']).toBe('contracts');
+    expect(ACTION_OWNER['contract.assign']).toBe('contracts');
+    expect(ACTION_OWNER['contract.buyout']).toBe('contracts');
+    expect(ACTION_OWNER['anchor.sign']).toBe('contracts');
+    expect(ACTION_OWNER['anchor.renew']).toBe('contracts');
+  });
+
+  test('power region routes its 1 real kind to power (T2.1)', () => {
+    expect(ACTION_OWNER['breaker.reset']).toBe('power');
+  });
+
+  test('has exactly 17 entries (5 topology + 1 verdigris + 5 workforce + 5 contracts + 1 power)', () => {
+    expect(Object.keys(ACTION_OWNER)).toHaveLength(17);
   });
 });
 

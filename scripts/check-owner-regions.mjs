@@ -46,37 +46,102 @@ const REGISTRY_LINE_RE = /^\s*([a-zA-Z]+):\s*[a-zA-Z0-9_]+(?:Stub|Real)?Module\s
 
 // A block-opening line for one of reducer.ts's three region-marked
 // registries. Only `modules` grants the swap exception; ACTION_OWNER and
-// EVENT_OWNER stay strictly append-only.
+// EVENT_OWNER stay strictly append-only. Each block's protected span ends
+// at its own closing `};` line — NOT at end-of-file — so everything Track 5
+// appends/edits after EVENT_OWNER (or between blocks, or before the first
+// block) is unrestricted, not misattributed to whichever region happened
+// to be declared last (T5.1-review bug report).
 const BLOCK_START_RE = /^export const (modules|ACTION_OWNER|EVENT_OWNER)\b/;
+const REDUCER_BLOCK_CLOSE_RE = /^\s*};\s*$/;
+
+// domain-events.ts has no named registries — its one protected block runs
+// from the first region marker through the `DomainEvent` union's closing
+// line (the last `| XxxEvent;` member). Imports/doc comments before the
+// first marker, and everything after the union (KNOWN_EVENT_KINDS, any
+// helper types), are unrestricted.
+const UNION_START_RE = /^export type DomainEvent\s*=/;
+
+/**
+ * Locates each watched file's protected append-only block(s):
+ * { name, startLine, endLine } (1-indexed, inclusive). `name` is the
+ * registry name (`modules` / `ACTION_OWNER` / `EVENT_OWNER`) for
+ * reducer.ts, or null for domain-events.ts's single block.
+ */
+export function findProtectedBlocks(filePath, fileText) {
+  const lines = fileText.split('\n');
+
+  if (filePath.endsWith('domain-events.ts')) {
+    let firstMarkerLine = null;
+    for (let i = 0; i < lines.length; i++) {
+      if (REGION_MARKER_RE.test(lines[i])) {
+        firstMarkerLine = i + 1;
+        break;
+      }
+    }
+    if (firstMarkerLine === null) return [];
+
+    const unionStartIdx = lines.findIndex((line) => UNION_START_RE.test(line));
+    let endLine = lines.length;
+    if (unionStartIdx !== -1) {
+      for (let i = unionStartIdx; i < lines.length; i++) {
+        const trimmed = lines[i].trim();
+        if (trimmed !== '' && trimmed.endsWith(';')) {
+          endLine = i + 1;
+          break;
+        }
+      }
+    }
+    return [{ name: null, startLine: firstMarkerLine, endLine }];
+  }
+
+  const blocks = [];
+  for (let i = 0; i < lines.length; i++) {
+    const blockMatch = BLOCK_START_RE.exec(lines[i]);
+    if (!blockMatch) continue;
+    let endLine = lines.length;
+    for (let j = i; j < lines.length; j++) {
+      if (REDUCER_BLOCK_CLOSE_RE.test(lines[j])) {
+        endLine = j + 1;
+        break;
+      }
+    }
+    blocks.push({ name: blockMatch[1], startLine: i + 1, endLine });
+  }
+  return blocks;
+}
 
 /**
  * Scans a watched file's full text and returns the ordered list of
- * domain-region spans it contains: { domain, startLine, endLine, block }
- * (1-indexed, inclusive). `block` is the enclosing registry's name
- * (`modules` / `ACTION_OWNER` / `EVENT_OWNER`) when the file has one, or
- * null for domain-events.ts (which has no such exception-bearing block).
+ * domain-region spans found INSIDE its protected block(s): { domain,
+ * startLine, endLine, block } (1-indexed, inclusive). A region never
+ * extends past its own block's closing line — lines outside every block
+ * (Track 5 engine code, imports, KNOWN_EVENT_KINDS, helper types) belong to
+ * no region at all and are unrestricted.
  */
-export function parseFileStructure(fileText) {
+export function parseFileStructure(filePath, fileText) {
   const lines = fileText.split('\n');
-  const blockStarts = [];
+  const blocks = findProtectedBlocks(filePath, fileText);
+
   const markers = [];
   lines.forEach((line, idx) => {
-    const lineNo = idx + 1;
-    const blockMatch = BLOCK_START_RE.exec(line);
-    if (blockMatch) blockStarts.push({ name: blockMatch[1], line: lineNo });
     const regionMatch = REGION_MARKER_RE.exec(line);
-    if (regionMatch) markers.push({ domain: regionMatch[1], line: lineNo });
+    if (regionMatch) markers.push({ domain: regionMatch[1], line: idx + 1 });
   });
 
-  return markers.map((marker, i) => {
-    const endLine = i + 1 < markers.length ? markers[i + 1].line - 1 : lines.length;
-    let block = null;
-    for (const b of blockStarts) {
-      if (b.line <= marker.line) block = b.name;
-      else break;
-    }
-    return { domain: marker.domain, startLine: marker.line, endLine, block };
-  });
+  const regions = [];
+  for (const block of blocks) {
+    const inBlock = markers.filter((m) => m.line >= block.startLine && m.line <= block.endLine);
+    inBlock.forEach((marker, i) => {
+      const next = inBlock[i + 1];
+      const endLine = next ? next.line - 1 : block.endLine;
+      regions.push({ domain: marker.domain, startLine: marker.line, endLine, block: block.name });
+    });
+  }
+  return regions;
+}
+
+function regionAt(regions, lineNo) {
+  return regions.find((r) => lineNo >= r.startLine && lineNo <= r.endLine) ?? null;
 }
 
 /**
@@ -154,8 +219,13 @@ export function parseDiff(diffText) {
  * The pure core check. `diffText` is a `git diff --unified=0` of the
  * watched files; `changedFiles` is the PR's full changed-file list (used to
  * infer domain/track ownership); `fileTexts` maps each watched file path to
- * its current (HEAD) full text, used to locate region boundaries for
- * placed additions.
+ * `{ old, new }` full text — `old` is the file as of the diff's base ref,
+ * `new` is the file as of HEAD. Both are needed because correctly bounding
+ * a protected block requires knowing where it starts/ends on the relevant
+ * side of the diff: additions are checked against the NEW file's regions,
+ * deletions against the OLD file's — a line outside every protected block
+ * on its respective side is unrestricted (Track 5 engine code, imports,
+ * KNOWN_EVENT_KINDS, helper types), not a violation.
  */
 export function checkDiff({ diffText, changedFiles = [], fileTexts = {} }) {
   const allowed = allowedDomainsFor(changedFiles);
@@ -163,7 +233,9 @@ export function checkDiff({ diffText, changedFiles = [], fileTexts = {} }) {
   const violations = [];
 
   for (const [file, hunks] of parsedFiles) {
-    const regions = parseFileStructure(fileTexts[file] ?? '');
+    const texts = fileTexts[file] ?? {};
+    const oldRegions = parseFileStructure(file, texts.old ?? '');
+    const newRegions = parseFileStructure(file, texts.new ?? '');
 
     for (const hunk of hunks) {
       const deletions = hunk.changes.filter((c) => c.type === '-');
@@ -173,16 +245,17 @@ export function checkDiff({ diffText, changedFiles = [], fileTexts = {} }) {
         const trimmed = del.text.trim();
         if (trimmed === '') continue;
 
+        const region = regionAt(oldRegions, del.oldLine);
+        if (!region) continue; // outside every protected block — unrestricted (e.g. Track 5 engine code)
+
         const registryMatch = REGISTRY_LINE_RE.exec(del.text);
         const domain = registryMatch ? registryMatch[1] : null;
-        const region = regions.find((r) => del.oldLine >= r.startLine && del.oldLine <= r.endLine);
-        const isModulesBlock = region ? region.block === 'modules' : true; // unknown position: don't block the exception on this alone
         const hasMatchingAddition = additions.some((a) => {
           const addMatch = REGISTRY_LINE_RE.exec(a.text);
           return addMatch && addMatch[1] === domain;
         });
 
-        if (domain && allowed.has(domain) && hasMatchingAddition && isModulesBlock) {
+        if (domain && allowed.has(domain) && hasMatchingAddition && region.block === 'modules') {
           continue; // legal CP1 stub→real swap of the PR's own domain
         }
         violations.push(`${file}:${del.oldLine}: illegal deletion/edit of existing line: "${trimmed}"`);
@@ -192,11 +265,9 @@ export function checkDiff({ diffText, changedFiles = [], fileTexts = {} }) {
         const trimmed = add.text.trim();
         if (trimmed === '') continue;
 
-        const region = regions.find((r) => add.newLine >= r.startLine && add.newLine <= r.endLine);
-        if (!region) {
-          violations.push(`${file}:${add.newLine}: added line outside any labeled region: "${trimmed}"`);
-          continue;
-        }
+        const region = regionAt(newRegions, add.newLine);
+        if (!region) continue; // outside every protected block — unrestricted
+
         if (!allowed.has(region.domain)) {
           const allowedList = [...allowed].join(', ') || 'none';
           violations.push(
@@ -221,7 +292,6 @@ async function main() {
   }
 
   const { execSync } = await import('node:child_process');
-  const { readFileSync } = await import('node:fs');
 
   // Deviation from the literal brief (documented in task-F8-9-report.md): the
   // brief hardcodes `origin/main...HEAD`, but this check only makes sense
@@ -253,7 +323,15 @@ async function main() {
     return 0;
   }
 
-  const diffText = execSync(`git diff --unified=0 ${baseRef}...HEAD -- ${WATCHED_FILES.join(' ')}`, {
+  // Triple-dot (`baseRef...HEAD`) diffs against the MERGE-BASE of baseRef and
+  // HEAD, not baseRef's tip — if baseRef has moved on since HEAD branched
+  // off (e.g. other tracks merged into v2-alpha after this PR's branch
+  // point), baseRef's tip is a different, newer file than what the diff
+  // actually treats as "old". Resolving the merge-base explicitly keeps the
+  // "old" file text consistent with what git diff itself used.
+  const mergeBase = execSync(`git merge-base ${baseRef} HEAD`, { encoding: 'utf8' }).trim();
+
+  const diffText = execSync(`git diff --unified=0 ${mergeBase}...HEAD -- ${WATCHED_FILES.join(' ')}`, {
     encoding: 'utf8',
   });
   if (!diffText.trim()) {
@@ -261,18 +339,25 @@ async function main() {
     return 0;
   }
 
-  const changedFiles = execSync(`git diff --name-only ${baseRef}...HEAD`, { encoding: 'utf8' })
+  const changedFiles = execSync(`git diff --name-only ${mergeBase}...HEAD`, { encoding: 'utf8' })
     .split('\n')
     .map((s) => s.trim())
     .filter(Boolean);
 
+  // Read both sides of the diff straight from git (not the working tree) so
+  // the check is exactly about the committed delta, and works the same
+  // whether the tree is clean or not.
+  const readGitFile = (ref, file) => {
+    try {
+      return execSync(`git show ${ref}:${file}`, { encoding: 'utf8' });
+    } catch {
+      return ''; // file doesn't exist on that ref (newly created, or removed)
+    }
+  };
+
   const fileTexts = {};
   for (const file of WATCHED_FILES) {
-    try {
-      fileTexts[file] = readFileSync(file, 'utf8');
-    } catch {
-      // File removed on this branch — nothing to check it against.
-    }
+    fileTexts[file] = { old: readGitFile(mergeBase, file), new: readGitFile('HEAD', file) };
   }
 
   const result = checkDiff({ diffText, changedFiles, fileTexts });
