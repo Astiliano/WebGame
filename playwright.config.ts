@@ -1,19 +1,33 @@
 import { defineConfig, devices } from '@playwright/test'
 
-// Config only for now — no browsers installed, no specs yet (added in I5).
+// e2e suite (task-I4-brief.md; arch §7 gate 7 / §4 Level 3: "runs against
+// the built artifact, blocks pre-deploy" — NOT the dev server). webServer
+// always runs a fresh `npm run build` before `vite preview`, so a stale
+// `dist/` can never mask (or fake-pass) a regression the e2e suite exists
+// to catch. Finished out from F8's config-only stub (browsers installed,
+// specs added, this task).
+const PORT = 4173 // vite preview's own default — pinned explicitly (--strictPort) so baseURL is never ambiguous
+const BASE_URL = `http://localhost:${String(PORT)}`
+
 export default defineConfig({
-  testDir: './e2e',
+  testDir: './tests/e2e',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 2 : 0,
+  // Per-test timeout (distinct from webServer.timeout below, which is
+  // startup time) — specs mix real elapsed-time waits (spec 1's revenue
+  // poll) and multi-page flows (spec 2's reload), comfortably inside 60s
+  // but above Playwright's 30s default.
+  timeout: 60_000,
+  retries: 1,
   reporter: 'html',
   use: {
-    baseURL: 'http://localhost:4173',
+    baseURL: BASE_URL,
     trace: 'on-first-retry',
   },
   webServer: {
-    command: 'npm run preview',
-    url: 'http://localhost:4173',
+    command: `npm run build && npm run preview -- --port ${String(PORT)} --strictPort`,
+    url: BASE_URL,
+    timeout: 120_000,
     reuseExistingServer: !process.env.CI,
   },
   projects: [
