@@ -23,6 +23,10 @@ let activeStore: GameStore | null = null;
 export function createStore(initial: GameState): GameStore {
   let state = initial;
   const subscriptions = new Set<SubscriptionEntry>();
+  // null = disabled (default) — no array ever allocated unless
+  // enableActionLog() is called (task-T6.7-brief.md: "OFF by default,
+  // leak-free").
+  let actionLog: Action[] | null = null;
 
   function notifyAll(): void {
     for (const sub of subscriptions) sub.check();
@@ -34,6 +38,7 @@ export function createStore(initial: GameState): GameStore {
     },
 
     dispatch(action: Action): void {
+      actionLog?.push(action);
       state = apply(state, action);
       notifyAll();
     },
@@ -65,6 +70,17 @@ export function createStore(initial: GameState): GameStore {
     replaceState(s: GameState): void {
       state = s;
       notifyAll();
+    },
+
+    enableActionLog(): void {
+      actionLog ??= [];
+    },
+
+    // A fresh copy each call — callers never get a live reference into the
+    // store's internal log (defensive, matches the readonly return type's
+    // intent at runtime too, not just compile-time).
+    getActionLog(): readonly Action[] {
+      return actionLog ? [...actionLog] : [];
     },
   };
 

@@ -27,6 +27,7 @@ import type { DomainKey, GameState } from '@core/types';
 import {
   CURRENT_VERSION,
   SaveMigrationError,
+  clearStorage,
   deserialize,
   exportSave,
   importSave,
@@ -292,12 +293,15 @@ describe('localStorage adapter (the only impure code in core/)', () => {
     vi.restoreAllMocks();
   });
 
-  function fakeStorage(): { getItem: (k: string) => string | null; setItem: (k: string, v: string) => void } {
+  function fakeStorage(): { getItem: (k: string) => string | null; setItem: (k: string, v: string) => void; removeItem: (k: string) => void } {
     const store = new Map<string, string>();
     return {
       getItem: (k) => store.get(k) ?? null,
       setItem: (k, v) => {
         store.set(k, v);
+      },
+      removeItem: (k) => {
+        store.delete(k);
       },
     };
   }
@@ -313,6 +317,30 @@ describe('localStorage adapter (the only impure code in core/)', () => {
     vi.stubGlobal('localStorage', fakeStorage());
 
     expect(loadFromStorage()).toBeNull();
+  });
+
+  test('clearStorage removes the saved game — loadFromStorage returns null afterward (task-T6.7-brief.md reset-game support)', () => {
+    vi.stubGlobal('localStorage', fakeStorage());
+    saveToStorage(stubOnlyState);
+    expect(loadFromStorage()).toEqual(stubOnlyState);
+
+    clearStorage();
+
+    expect(loadFromStorage()).toBeNull();
+  });
+
+  test('clearStorage never throws when storage is unavailable', () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => null,
+      setItem: () => undefined,
+      removeItem: () => {
+        throw new Error('storage unavailable');
+      },
+    });
+
+    expect(() => {
+      clearStorage();
+    }).not.toThrow();
   });
 
   test('saveToStorage catches a quota-exceeded throw, logs WARN, and returns false — never crashes', () => {

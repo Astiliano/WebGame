@@ -13,4 +13,10 @@ export interface GameStore {
   // selector-scoped: cb fires only when the selected value changes (shallow-equal gate)
   subscribe<T>(selector: (s: GameState) => T, cb: (v: T) => void): () => void;
   replaceState(s: GameState): void; // catch-up / import
+  // Opt-in dispatched-action log (task-T6.7-brief.md, DebugPanel's replay
+  // bundle download). OFF by default — no array is ever allocated unless
+  // enableActionLog() is called, so a normal (non-debug) session pays
+  // nothing for this.
+  enableActionLog(): void;
+  getActionLog(): readonly Action[];
 }

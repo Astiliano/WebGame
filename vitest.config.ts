@@ -30,7 +30,12 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'ui',
-          include: ['src/ui/**/*.test.{ts,tsx}'],
+          // 'src/charts/**' added by task-T6.7-brief.md: uPlot chart
+          // wrappers mount into a real DOM element (a ref'd <div>) same as
+          // any other Preact component, so their tests need jsdom too —
+          // uPlot itself is mocked per-test-file (vi.mock('uplot', ...)),
+          // never actually invoked against jsdom's absent canvas support.
+          include: ['src/ui/**/*.test.{ts,tsx}', 'src/charts/**/*.test.{ts,tsx}'],
           environment: 'jsdom',
           setupFiles: ['./src/ui/test-setup.ts'],
         },
@@ -45,7 +50,7 @@ export default defineConfig({
           // runnable by the same `npm test`/`npm run test:coverage` as
           // everything else.
           include: ['src/**/*.test.{ts,tsx}', 'tests/**/*.test.{ts,tsx}'],
-          exclude: ['src/ui/**'],
+          exclude: ['src/ui/**', 'src/charts/**'],
           environment: 'node',
         },
       },

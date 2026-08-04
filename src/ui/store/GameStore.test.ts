@@ -150,6 +150,55 @@ describe('createStore', () => {
       expect(store.getState().meta.tick).toBe(1);
     });
   });
+
+  describe('action log (task-T6.7-brief.md, opt-in, leak-free)', () => {
+    it('is empty and records nothing until enableActionLog() is called', () => {
+      const store = createStore(freshState());
+      expect(store.getActionLog()).toEqual([]);
+
+      store.dispatch(purchaseTierAction(1));
+
+      expect(store.getActionLog()).toEqual([]); // still off — dispatch happened, but nothing recorded
+    });
+
+    it('records every dispatched action, in order, once enabled', () => {
+      const store = createStore(freshState());
+      store.enableActionLog();
+
+      store.dispatch(purchaseTierAction(1));
+      store.dispatch(purchaseTierAction(2));
+
+      expect(store.getActionLog()).toEqual([purchaseTierAction(1), purchaseTierAction(2)]);
+    });
+
+    it('does not record tickOnce()/replaceState() — only dispatch()', () => {
+      const store = createStore(freshState());
+      store.enableActionLog();
+
+      store.tickOnce();
+      store.replaceState(store.getState());
+
+      expect(store.getActionLog()).toEqual([]);
+    });
+
+    it('enableActionLog() is idempotent — calling it twice does not reset an in-progress log', () => {
+      const store = createStore(freshState());
+      store.enableActionLog();
+      store.dispatch(purchaseTierAction(1));
+      store.enableActionLog();
+
+      expect(store.getActionLog()).toEqual([purchaseTierAction(1)]);
+    });
+
+    it('getActionLog() returns a snapshot copy, not a live reference callers can mutate', () => {
+      const store = createStore(freshState());
+      store.enableActionLog();
+      store.dispatch(purchaseTierAction(1));
+
+      const log = store.getActionLog();
+      expect(log).not.toBe(store.getActionLog());
+    });
+  });
 });
 
 describe('useGameSelector', () => {
