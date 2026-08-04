@@ -12,6 +12,7 @@ import { BALANCE } from '../balance';
 import type { TickContext } from '../domain-module';
 import { stubOnlyState } from '../fixtures/gameState.stubOnly';
 import { contractId, coolingUnitId, jobId, offerId, placementId, rackId, slotId } from '../ids';
+import { logger } from '../log';
 import { hashRoll, makeRng } from '../prng';
 import { selectorBag } from '../selectors';
 import { tickToSeconds } from '../sim-time';
@@ -272,6 +273,31 @@ describe('failure firing (named test: online:false + exact 3-event sibling set i
       { kind: 'incident.recorded', siteId: SITE_PDX_1, incidentKind: 'rack.failed', severity: 'breach', refId: RACK_AC1_1, atTick: dueTick },
     ]);
   });
+
+  // T1.4 review round 1, finding 2 (Important): when site resolution fails
+  // at dueTick, the sibling events are skipped (nothing to route them to)
+  // but that must never be SILENT — log.error via @core/log, tagged with
+  // the entity id, so an unrepairable-and-invisible rack is still
+  // debuggable.
+  test('logs an ERROR (not a silent drop) when the failing rack\'s site cannot be resolved', () => {
+    const dueTick = 5_100;
+    // A rack "installed" in a slot id that doesn't exist in the topology
+    // fixture — resolveRackSiteId's slot→row→room→site walk fails.
+    const rack: Rack = { ...rackAc1_1, location: { kind: 'slot', slotId: slotId('slot-does-not-exist') }, scheduledFailure: { dueTick, warnAtTick: dueTick - 300 } };
+    const assets = soloRackAssetsState(rack);
+    const gs = baseGameState({ assets });
+
+    const before = logger.query({ domain: 'assets', tag: ['rackId', RACK_AC1_1] }).length;
+    const { state: nextState, events } = assetsRealModule.tick(assets, makeCtx(dueTick, gs));
+    const errorEntries = logger.query({ domain: 'assets', tag: ['rackId', RACK_AC1_1], level: 'ERROR' });
+
+    // Local state still mutates — the rack really did fail — only the
+    // site-scoped sibling events are missing.
+    expect(nextState.racks[RACK_AC1_1]?.online).toBe(false);
+    expect(events).toEqual([{ kind: 'power.rackDrawZeroed', rackId: RACK_AC1_1 }]);
+    expect(errorEntries.length).toBeGreaterThan(before);
+    expect(errorEntries.at(-1)?.msg).toContain(RACK_AC1_1);
+  });
 });
 
 describe('assets.rackRepaired (named test: restores condition to 100, emits nothing further)', () => {
@@ -347,17 +373,70 @@ describe('preventedFailureCount (named test: increments only when repair lands b
     // Repair still succeeds regardless of the counter outcome.
     expect(next.racks[RACK_AC1_1]?.condition).toBe(100);
   });
+
+  // T1.4 review round 1, finding 3 (Minor): the dueTick-1/dueTick boundary
+  // was only exercised for racks — cooling units go through the exact same
+  // applyCoolingUnitRepaired code path and need their own coverage.
+  test('cooling: repair at dueTick - 1 (strictly before) increments preventedFailureCount', () => {
+    const dueTick = 3_100;
+    const unit = { ...coolingUnit1, scheduledFailure: { dueTick, warnAtTick: dueTick - 300 } };
+    const assets = { ...soloCoolingAssetsState(unit), preventedFailureCount: 0 };
+    const gs = baseGameState({ assets });
+
+    const { state: next } = assetsRealModule.applyEvent(
+      assets,
+      { kind: 'assets.coolingUnitRepaired', coolingUnitId: COOLING_UNIT_1, jobId: jobId('job-1') },
+      makeCtx(dueTick - 1, gs),
+    );
+
+    expect(next.preventedFailureCount).toBe(1);
+    expect(next.coolingUnits[COOLING_UNIT_1]?.scheduledFailure).toBeNull();
+  });
+
+  test('cooling: repair exactly at dueTick (not before) does NOT increment preventedFailureCount', () => {
+    const dueTick = 3_100;
+    const unit = { ...coolingUnit1, scheduledFailure: { dueTick, warnAtTick: dueTick - 300 } };
+    const assets = { ...soloCoolingAssetsState(unit), preventedFailureCount: 0 };
+    const gs = baseGameState({ assets });
+
+    const { state: next } = assetsRealModule.applyEvent(
+      assets,
+      { kind: 'assets.coolingUnitRepaired', coolingUnitId: COOLING_UNIT_1, jobId: jobId('job-1') },
+      makeCtx(dueTick, gs),
+    );
+
+    expect(next.preventedFailureCount).toBe(0);
+    expect(next.coolingUnits[COOLING_UNIT_1]?.condition).toBe(100);
+  });
 });
 
 describe('rack.resell (named test: removes rack, requests economy credit)', () => {
-  test('removes the rack and emits a negative-amountCents economy.spendRequested (RESELL CREDIT, contract-deltas.md)', () => {
+  // T1.4 review round 1, finding 1 (Critical): reselling an INSTALLED rack
+  // must free its topology slot (topology.slotOccupancyChanged toSlotId:
+  // null) — otherwise topology.slots[x].rackId points at a deleted rack
+  // forever (a permanently unusable slot, T1.2's invariant).
+  test('resell of an installed (slotted) rack emits BOTH the economy credit and topology.slotOccupancyChanged clearing the slot', () => {
     const rack: Rack = { ...rackAc1_1, purchaseCents: 800_000 };
+    expect(rack.location.kind).toBe('slot'); // sanity: rackAc1_1 is installed in the fixture
     const assets = soloRackAssetsState(rack);
     const gs = baseGameState({ assets });
 
     const { state: next, events } = assetsRealModule.applyAction(assets, { kind: 'rack.resell', rackId: RACK_AC1_1 }, makeCtx(0, gs));
 
     expect(next.racks[RACK_AC1_1]).toBeUndefined();
+    expect(events).toEqual([
+      { kind: 'economy.spendRequested', category: 'capex', amountCents: -400_000, refId: RACK_AC1_1 },
+      { kind: 'topology.slotOccupancyChanged', rackId: RACK_AC1_1, fromSlotId: slotId('slot-row-pdx-1-1-1'), toSlotId: null },
+    ]);
+  });
+
+  test('resell of a rack in storage (never installed) emits no topology event', () => {
+    const rack: Rack = { ...rackAc1_1, purchaseCents: 800_000, location: { kind: 'storage', siteId: SITE_PDX_1 } };
+    const assets = soloRackAssetsState(rack);
+    const gs = baseGameState({ assets });
+
+    const { events } = assetsRealModule.applyAction(assets, { kind: 'rack.resell', rackId: RACK_AC1_1 }, makeCtx(0, gs));
+
     expect(events).toEqual([{ kind: 'economy.spendRequested', category: 'capex', amountCents: -400_000, refId: RACK_AC1_1 }]);
   });
 
@@ -548,6 +627,37 @@ describe('assets.maintenanceCompleted', () => {
     const { state: next } = assetsRealModule.applyEvent(assets, { kind: 'assets.maintenanceCompleted', assetId: COOLING_UNIT_1 }, makeCtx(0, gs));
 
     expect(next.coolingUnits[COOLING_UNIT_1]?.condition).toBe(100);
+  });
+
+  // T1.4 review round 1, finding 3 (Minor): boundary coverage for cooling
+  // units via the maintenance path too (mirrors the rack case above).
+  test('cooling: maintenance at dueTick - 1 (strictly before) increments preventedFailureCount', () => {
+    const dueTick = 7_100;
+    const unit = { ...coolingUnit1, condition: 55, scheduledFailure: { dueTick, warnAtTick: dueTick - 300 } };
+    const assets = { ...soloCoolingAssetsState(unit), preventedFailureCount: 0 };
+    const gs = baseGameState({ assets });
+
+    const { state: next } = assetsRealModule.applyEvent(
+      assets,
+      { kind: 'assets.maintenanceCompleted', assetId: COOLING_UNIT_1 },
+      makeCtx(dueTick - 1, gs),
+    );
+
+    expect(next.coolingUnits[COOLING_UNIT_1]?.condition).toBe(100);
+    expect(next.coolingUnits[COOLING_UNIT_1]?.scheduledFailure).toBeNull();
+    expect(next.preventedFailureCount).toBe(1);
+  });
+
+  test('cooling: maintenance exactly at dueTick (not before) does NOT increment preventedFailureCount', () => {
+    const dueTick = 7_100;
+    const unit = { ...coolingUnit1, condition: 55, scheduledFailure: { dueTick, warnAtTick: dueTick - 300 } };
+    const assets = { ...soloCoolingAssetsState(unit), preventedFailureCount: 0 };
+    const gs = baseGameState({ assets });
+
+    const { state: next } = assetsRealModule.applyEvent(assets, { kind: 'assets.maintenanceCompleted', assetId: COOLING_UNIT_1 }, makeCtx(dueTick, gs));
+
+    expect(next.coolingUnits[COOLING_UNIT_1]?.condition).toBe(100);
+    expect(next.preventedFailureCount).toBe(0);
   });
 });
 

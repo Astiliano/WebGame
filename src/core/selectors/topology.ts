@@ -64,3 +64,20 @@ export function selectSiteOfRack(s: Readonly<GameState>, rackId: RackId): SiteId
 export function selectAllSiteIds(s: Readonly<GameState>): SiteId[] {
   return (Object.keys(s.topology.sites) as SiteId[]).sort();
 }
+
+// Additive (T1.4 review round 1 addendum — a T4.3 review finding):
+// economy's own opex/abandonment logic can currently only reach the
+// starter room (selectStarterRoom), so any OTHER leased room accrues no
+// lease cost and dodges forced abandonment — an alpha-visible bug.
+// economy's follow-up fix consumes these two selectors.
+export function selectRoomsForSite(s: Readonly<GameState>, siteId: SiteId): Room[] {
+  return Object.values(s.topology.rooms)
+    .filter((room) => room.siteId === siteId)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+export function selectLeasedRooms(s: Readonly<GameState>): Room[] {
+  return Object.values(s.topology.rooms)
+    .filter((room) => room.acquisition === 'leased' && room.status === 'active')
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}

@@ -4,8 +4,10 @@
 import { describe, expect, test } from 'vitest';
 import {
   selectAllSiteIds,
+  selectLeasedRooms,
   selectOpenFloorPositions,
   selectRoomForRow,
+  selectRoomsForSite,
   selectRowForSlot,
   selectRowsInRoom,
   selectSiteForRoom,
@@ -21,8 +23,9 @@ import {
   SITE_PDX_1,
   realisticTopologyFixture,
 } from '../domains/__fixtures__/topology.realistic';
+import type { TopologyState } from '../domains/topology';
 import { stubOnlyState } from '../fixtures/gameState.stubOnly';
-import { rackId, roomId, rowId, slotId } from '../ids';
+import { rackId, roomId, rowId, siteId, slotId } from '../ids';
 import type { GameState } from '../types';
 
 function deepFreeze<T>(value: T): T {
@@ -137,6 +140,116 @@ describe('topology selectors (task-T1.1-brief.md)', () => {
   });
 });
 
+// T1.4 review round 1 addendum (a T4.3 review finding): economy can only
+// reach the starter room today, so any OTHER leased room accrues no lease
+// opex and dodges forced abandonment. Built against a dedicated multi-room,
+// multi-site TopologyState (not the shared realistic fixture, which the
+// rest of this file's tests — and other domains' tests — depend on staying
+// single-site/single-room) so both selectors get real, non-trivial
+// coverage: two sites, and a mix of leased/purchased/built/abandoned rooms.
+describe('selectRoomsForSite / selectLeasedRooms (T1.4 review round 1 addendum)', () => {
+  const siteA = siteId('site-multi-a');
+  const siteB = siteId('site-multi-b');
+
+  const roomLeasedActiveA1 = roomId('room-leased-active-a1');
+  const roomLeasedActiveA2 = roomId('room-leased-active-a2');
+  const roomPurchasedA = roomId('room-purchased-a');
+  const roomLeasedAbandonedA = roomId('room-leased-abandoned-a');
+  const roomLeasedActiveB = roomId('room-leased-active-b');
+
+  const multiRoomTopology: TopologyState = {
+    sites: {
+      [siteA]: { id: siteA, name: 'Multi A', feedCapacityMW: 30, feedUpgradesPurchased: 0 },
+      [siteB]: { id: siteB, name: 'Multi B', feedCapacityMW: 30, feedUpgradesPurchased: 0 },
+    },
+    rooms: {
+      [roomLeasedActiveA1]: {
+        id: roomLeasedActiveA1,
+        siteId: siteA,
+        acquisition: 'leased',
+        leasePerDayCents: 15_000,
+        floorPositions: 10,
+        status: 'active',
+        openedAtTick: 0,
+        isStarterRoom: true,
+      },
+      [roomLeasedActiveA2]: {
+        id: roomLeasedActiveA2,
+        siteId: siteA,
+        acquisition: 'leased',
+        leasePerDayCents: 15_000,
+        floorPositions: 10,
+        status: 'active',
+        openedAtTick: 100,
+        isStarterRoom: false,
+      },
+      [roomPurchasedA]: {
+        id: roomPurchasedA,
+        siteId: siteA,
+        acquisition: 'purchased',
+        leasePerDayCents: 0,
+        floorPositions: 10,
+        status: 'active',
+        openedAtTick: 200,
+        isStarterRoom: false,
+      },
+      [roomLeasedAbandonedA]: {
+        id: roomLeasedAbandonedA,
+        siteId: siteA,
+        acquisition: 'leased',
+        leasePerDayCents: 15_000,
+        floorPositions: 10,
+        status: 'abandoned',
+        openedAtTick: 300,
+        isStarterRoom: false,
+      },
+      [roomLeasedActiveB]: {
+        id: roomLeasedActiveB,
+        siteId: siteB,
+        acquisition: 'leased',
+        leasePerDayCents: 15_000,
+        floorPositions: 10,
+        status: 'active',
+        openedAtTick: 0,
+        isStarterRoom: true,
+      },
+    },
+    rows: {},
+    slots: {},
+  };
+  const multiRoomState: GameState = { ...stubOnlyState, topology: multiRoomTopology };
+
+  test('selectRoomsForSite returns only siteA\'s 4 rooms, sorted by id', () => {
+    const rooms = selectRoomsForSite(multiRoomState, siteA);
+    expect(rooms.map((room) => room.id)).toEqual(
+      [roomLeasedActiveA1, roomLeasedActiveA2, roomPurchasedA, roomLeasedAbandonedA].sort(),
+    );
+  });
+
+  test('selectRoomsForSite returns siteB\'s 1 room', () => {
+    expect(selectRoomsForSite(multiRoomState, siteB).map((room) => room.id)).toEqual([roomLeasedActiveB]);
+  });
+
+  test('selectRoomsForSite returns [] for a site with no rooms', () => {
+    expect(selectRoomsForSite(multiRoomState, siteId('site-does-not-exist'))).toEqual([]);
+  });
+
+  test('selectLeasedRooms returns every leased+active room across BOTH sites, excluding purchased and abandoned', () => {
+    const leased = selectLeasedRooms(multiRoomState);
+    expect(leased.map((room) => room.id)).toEqual([roomLeasedActiveA1, roomLeasedActiveA2, roomLeasedActiveB].sort());
+    expect(leased.some((room) => room.id === roomPurchasedA)).toBe(false);
+    expect(leased.some((room) => room.id === roomLeasedAbandonedA)).toBe(false);
+  });
+
+  test('selectLeasedRooms against the shared realistic fixture returns just its one starter room', () => {
+    expect(selectLeasedRooms(testState).map((room) => room.id)).toEqual([ROOM_PDX_1_STARTER]);
+  });
+
+  test('selectRoomsForSite against the shared realistic fixture returns its one room', () => {
+    expect(selectRoomsForSite(testState, SITE_PDX_1).map((room) => room.id)).toEqual([ROOM_PDX_1_STARTER]);
+  });
+});
+
 describe('topology selectors never mutate state', () => {
   test('running every selector against a deep-frozen state does not throw and leaves it byte-for-byte unchanged', () => {
     const frozenState: GameState = deepFreeze({
@@ -156,6 +269,8 @@ describe('topology selectors never mutate state', () => {
       selectRowsInRoom(frozenState, ROOM_PDX_1_STARTER);
       selectStarterRoom(frozenState);
       selectSiteOfRack(frozenState, rackId('rack-ac1-1'));
+      selectRoomsForSite(frozenState, SITE_PDX_1);
+      selectLeasedRooms(frozenState);
     }).not.toThrow();
 
     expect(JSON.stringify(frozenState)).toBe(before);

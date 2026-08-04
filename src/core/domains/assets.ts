@@ -10,6 +10,7 @@ import type { DomainModule, TickContext } from '../domain-module';
 import type { HardwareTier } from '../domain-types';
 import type { CoolingUnitId, RackId, RoomId, SiteId, SlotId, ToolId } from '../ids';
 import { coolingUnitId, rackId } from '../ids';
+import { logger } from '../log';
 
 export interface AssetEvent {
   atTick: number;
@@ -288,7 +289,9 @@ function processRackTick(state: AssetsState, rack: Rack, ctx: TickContext): Rack
       // data that doesn't exist (an inconsistent cross-domain state, not
       // something this task can repair) — the LOCAL failure state change
       // above still applies; only the site-scoped sibling events are
-      // skipped rather than fabricating a SiteId.
+      // skipped rather than fabricating a SiteId. T1.4 review round 1,
+      // finding 2 (Important): silently skipping made a failed, now-
+      // unrepairable rack invisible — log it loud instead.
       const siteId = resolveRackSiteId(ctx, rack);
       if (siteId !== null) {
         events.push({
@@ -298,6 +301,13 @@ function processRackTick(state: AssetsState, rack: Rack, ctx: TickContext): Rack
           costCents: BALANCE.tiers[rack.tier].repairCostCents,
         });
         events.push({ kind: 'incident.recorded', siteId, incidentKind: 'rack.failed', severity: 'breach', refId: rack.id, atTick: ctx.tick });
+      } else {
+        logger.error(
+          'assets',
+          { rackId: rack.id },
+          `rack ${rack.id} failed at tick ${String(ctx.tick)} but its site could not be resolved (missing/inconsistent topology data) — repairJobRequested and incident.recorded were NOT emitted; the rack is now offline and unrepairable via the normal workforce flow`,
+          ctx.tick,
+        );
       }
     }
   }
@@ -355,6 +365,9 @@ function processCoolingTick(state: AssetsState, unit: CoolingUnit, ctx: TickCont
       firedFailure = true;
       // No power sibling for cooling — capacity loss propagates via
       // selectCoolingCapacityMW reading `online` (task-T1.4-brief.md).
+      // T1.4 review round 1, finding 2 (Important): log loud if the room's
+      // site can't be resolved rather than silently dropping the sibling
+      // events (same reasoning as processRackTick above).
       const siteId = resolveRoomSiteId(ctx, unit.roomId);
       if (siteId !== null) {
         events.push({
@@ -364,6 +377,13 @@ function processCoolingTick(state: AssetsState, unit: CoolingUnit, ctx: TickCont
           costCents: COOLING_REPAIR_COST_CENTS,
         });
         events.push({ kind: 'incident.recorded', siteId, incidentKind: 'cooling.failed', severity: 'breach', refId: unit.id, atTick: ctx.tick });
+      } else {
+        logger.error(
+          'assets',
+          { coolingUnitId: unit.id },
+          `cooling unit ${unit.id} failed at tick ${String(ctx.tick)} but its site could not be resolved (missing/inconsistent topology data) — repairJobRequested and incident.recorded were NOT emitted; the unit is now offline and unrepairable via the normal workforce flow`,
+          ctx.tick,
+        );
       }
     }
   }
@@ -414,14 +434,25 @@ function applyRackResell(
   const { [action.rackId]: _removed, ...remainingRacks } = state.racks;
   const bookValueCents = Math.round(rack.purchaseCents * BALANCE.bookValue.currentGen);
 
-  return {
-    state: { ...state, racks: remainingRacks },
+  const events: DomainEvent[] = [
     // RESELL CREDIT (contract-deltas.md, recorded decision): NEGATIVE
     // amountCents ⇒ economy treats it as a credit (cash += |amount|,
     // always authorized, excluded from spendThisMonth/breach logic) rather
     // than a debit. T4.3 implements the economy-side handling.
-    events: [{ kind: 'economy.spendRequested', category: 'capex', amountCents: -bookValueCents, refId: action.rackId }],
-  };
+    { kind: 'economy.spendRequested', category: 'capex', amountCents: -bookValueCents, refId: action.rackId },
+  ];
+
+  // T1.4 review round 1, finding 1 (Critical): an installed rack occupies a
+  // topology slot — deleting it from state.racks without freeing that slot
+  // leaves topology.slots[x].rackId pointing at a rack that no longer
+  // exists, permanently stranding the slot. Only topology owns
+  // slots/rows/rooms (global-constraints.md), so assets can only ask via
+  // the event, never write topology state itself.
+  if (rack.location.kind === 'slot') {
+    events.push({ kind: 'topology.slotOccupancyChanged', rackId: action.rackId, fromSlotId: rack.location.slotId, toSlotId: null });
+  }
+
+  return { state: { ...state, racks: remainingRacks }, events };
 }
 
 function applyRackMove(
