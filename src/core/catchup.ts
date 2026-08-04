@@ -27,6 +27,7 @@
 //    that same line's own comment ("drain remaining as continuous accrual
 //    only") and design §3.2's "nothing beyond 72h" cap, which the bare
 //    pseudocode doesn't show a mechanism for at all.
+import { BALANCE } from './balance';
 import type { RackId } from './ids';
 import type { Incident } from './domains/incidents';
 import type { TickContext } from './domain-module';
@@ -140,7 +141,7 @@ export function catchUp(
   //    rate bucket (fineResolutionSeconds is 3600, the bucket is 86_400+),
   //    so no bucket-boundary handling is needed here — each tick computes
   //    its own correct rate independently.
-  while (remaining > 0 && s.meta.tick < departureTick + 3600) {
+  while (remaining > 0 && s.meta.tick < departureTick + BALANCE.catchup.fineResolutionSeconds) {
     const elapsedOffline = s.meta.tick - departureTick + 1; // offline-seconds reached AFTER this tick
     s = tick(s, { isCatchUp: true, offlineRateMultiplier: offlineRateFor(elapsedOffline) }, registry);
     remaining -= 1;

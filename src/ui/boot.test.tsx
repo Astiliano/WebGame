@@ -166,7 +166,11 @@ describe('boot()', () => {
 
     currentMs += 30_000; // +30s while backgrounded — under the 60s threshold
     setVisibility('visible');
-    document.dispatchEvent(new Event('visibilitychange'));
+    // act(): same reasoning as the positive test above — flush the
+    // Preact setState the 'visible' handler may trigger before asserting.
+    void act(() => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
 
     expect(root.querySelector('[data-testid="severity-headline"]')).toBeNull();
 

@@ -74,3 +74,47 @@ test('save/reload/catch-up: a mocked +2h gap shows the away report and grows cas
     })
     .toBeGreaterThan(postReloadCashCents);
 });
+
+test('same-tab visibilitychange (no reload): a mocked 2h-ago lastSeen shows the away report on return to visible', async ({
+  page,
+}) => {
+  await freshBoot(page);
+
+  // Same-tab path (task-B0.1-brief.md, closing an ALPHA-FOLLOWUPS
+  // §Testing item): the spec above proves the RELOAD path (page.close() +
+  // a fresh page.clock-mocked navigation) shows the away report; this
+  // proves the OTHER path through the same catch-up wiring (main.tsx's
+  // handleVisibilityChange) — an already-open tab returning from the
+  // background, with no reload at all. jsdom-level proof already exists
+  // (src/ui/boot.test.tsx's own visibilitychange tests); this is the
+  // real-browser confirmation.
+  //
+  // Can't page.clock.install() here (that's for mocking time BEFORE a
+  // navigation, per the spec above's own comment) since this test
+  // deliberately does no navigation. Instead, back-date the
+  // 'hyperscale.lastSeen' marker directly — handleVisibilityChange reads
+  // it back via core/save.ts's readLastSeenMs() and diffs against the
+  // real Date.now() on the 'visible' transition, so back-dating the
+  // marker has the same effect as if 2h of real backgrounding had
+  // actually elapsed.
+  //
+  // Order matters: 'hidden' must be dispatched (and stamp its own
+  // current-time lastSeen) BEFORE the back-date write, not after —
+  // handleVisibilityChange's hidden branch unconditionally calls
+  // recordLastSeen(now) (src/main.tsx), which would silently overwrite a
+  // back-date written beforehand. All three steps run inside one
+  // page.evaluate so there's no gap for another handler to intervene.
+  await page.evaluate((twoHoursMs) => {
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    localStorage.setItem('hyperscale.lastSeen', String(Date.now() - twoHoursMs));
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, TWO_HOURS_MS);
+
+  await expect(page.getByTestId('severity-headline')).toBeVisible();
+  await expect(page.getByTestId('away-duration')).toBeVisible();
+  await expect(page.getByTestId('away-duration')).toHaveText('0d 2h');
+});
