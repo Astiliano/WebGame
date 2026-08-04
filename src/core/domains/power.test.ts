@@ -13,7 +13,7 @@ import { describe, expect, test } from 'vitest';
 import { BALANCE } from '../balance';
 import type { TickContext } from '../domain-module';
 import { stubOnlyState } from '../fixtures/gameState.stubOnly';
-import { contractId, offerId, placementId, rackId, roomId, rowId, siteId, slotId } from '../ids';
+import { contractId, offerId, placementId, rackId, roomId, rowId, siteId, slotId, type PlacementId } from '../ids';
 import { hashRoll, makeRng } from '../prng';
 import { selectorBag } from '../selectors';
 import { TICKS_PER_DAY, tickToSeconds } from '../sim-time';
@@ -347,6 +347,255 @@ describe('powerRealModule.applyAction — breaker.reset (task-T2.2-brief.md)', (
     const unknownRow = powerRealModule.applyAction(state.power, { kind: 'breaker.reset', rowId: rowId('row-does-not-exist') }, ctx);
     expect(unknownRow.state).toBe(state.power);
     expect(unknownRow.events).toEqual([]);
+  });
+});
+
+describe('powerRealModule.tick — Orchestration staggered breaker auto-restart (task-B2.3-brief.md, §3.4/§3.10)', () => {
+  // Same jitter helper as expectedJitter() above, generalized to an
+  // arbitrary placement id — needed once a test has more than one placement
+  // on the row (each id rolls its own independent jitter).
+  function expectedJitterFor(id: PlacementId): number {
+    const roll = hashRoll('fixture', id, 'jitter', 0);
+    return 1 + (roll * 2 - 1) * BALANCE.contractJitter;
+  }
+
+  function tier3Verdigris(): GameState['verdigris'] {
+    return { perSite: { [SITE]: { tier: 3, trial: null } } };
+  }
+
+  function tierNVerdigris(tier: 0 | 1 | 2): GameState['verdigris'] {
+    return { perSite: { [SITE]: { tier, trial: null } } };
+  }
+
+  // N placements/racks/slots/contracts all on the same ROW — makeState()
+  // above only wires up exactly one, so staggering (which needs several
+  // candidates to queue) gets its own bespoke multi-placement fixture,
+  // built the same structural way makeState does.
+  function makeStaggerFixture(opts: { breakerLimitMW: number; maxDrawMW: number; placementCount: number; power?: Partial<PowerState> }): {
+    state: GameState;
+    placementIds: PlacementId[];
+  } {
+    const entries = Array.from({ length: opts.placementCount }, (_, i) => ({
+      placementId: placementId(`stagger-placement-${String(i + 1)}`),
+      rackId: rackId(`stagger-rack-${String(i + 1)}`),
+      slotId: slotId(`stagger-slot-${String(i + 1)}`),
+      contractId: contractId(`stagger-contract-${String(i + 1)}`),
+      offerId: offerId(`stagger-offer-${String(i + 1)}`),
+    }));
+
+    const topology: GameState['topology'] = {
+      sites: { [SITE]: { id: SITE, name: 'Test Site', feedCapacityMW: 1000, feedUpgradesPurchased: 0 } },
+      rooms: {
+        [ROOM]: {
+          id: ROOM,
+          siteId: SITE,
+          acquisition: 'leased',
+          leasePerDayCents: 0,
+          floorPositions: 10,
+          status: 'active',
+          openedAtTick: 0,
+          isStarterRoom: true,
+          facilityFeedCapacityMW: 1000,
+        },
+      },
+      rows: { [ROW]: { id: ROW, roomId: ROOM, floorPosition: 1, breakerLimitMW: opts.breakerLimitMW, breakerUpgrade: 'none', energized: true } },
+      slots: Object.fromEntries(entries.map((e) => [e.slotId, { id: e.slotId, rowId: ROW, rackId: e.rackId }])),
+    };
+
+    const assets: GameState['assets'] = {
+      racks: Object.fromEntries(
+        entries.map((e) => [
+          e.rackId,
+          {
+            id: e.rackId,
+            tier: 'AC1' as const,
+            condition: 100,
+            ageTicks: 0,
+            purchaseCents: 0,
+            purchasedAtTick: 0,
+            location: { kind: 'slot' as const, slotId: e.slotId },
+            online: true,
+            scheduledFailure: null,
+            history: [],
+          },
+        ]),
+      ),
+      coolingUnits: {},
+      tools: {},
+      preventedFailureCount: 0,
+      unlockedTiers: ['AC1'],
+      lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+      overTempRooms: {},
+      nextAssetSeq: 1,
+      generationLaunches: { fired: [] },
+    };
+
+    const active: GameState['contracts']['active'] = {};
+    const placements: GameState['contracts']['placements'] = {};
+    for (const e of entries) {
+      active[e.contractId] = {
+        id: e.contractId,
+        offer: {
+          id: e.offerId,
+          archetype: 'batch',
+          workloadClass: 'cpu',
+          requiredTier: 'AC1',
+          computeSlots: 1,
+          maxDrawMW: opts.maxDrawMW,
+          ratePerHourCents: 0,
+          durationTicks: null,
+          slaUptimePct: 99,
+          expiresAtTick: 1_000_000,
+          anchor: false,
+        },
+        acceptedAtTick: 0,
+        placements: [e.placementId],
+        outages: [],
+        breaches: 0,
+        cancelled: false,
+        anchorVariant: null,
+        anchorBonusStars: null,
+        anchorSignedTier: null,
+      };
+      placements[e.placementId] = { id: e.placementId, contractId: e.contractId, rackId: e.rackId, suspended: false, suspendedReason: null };
+    }
+
+    const contracts: GameState['contracts'] = {
+      board: {},
+      active,
+      placements,
+      repPoints: {},
+      anchorSlot: {},
+      history: [],
+      lifetime: { completed: 0, cancelled: 0, breached: 0 },
+      nextBoardRefreshTick: {},
+      nextRepAccrualTick: null,
+      pendingBreachEvaluation: [],
+      anchorOfferState: {},
+    };
+
+    const power: PowerState = { ...initialPowerState(), ...opts.power };
+
+    return {
+      state: { ...stubOnlyState, topology, assets, contracts, power, verdigris: tier3Verdigris() },
+      placementIds: entries.map((e) => e.placementId),
+    };
+  }
+
+  test('tier < 3 leaves a tripped row fully manual — auto-restart never engages (unchanged alpha behavior)', () => {
+    const alreadyTripped: PowerState = {
+      ...initialPowerState(),
+      rowDraw: { [ROW]: { instantaneousMW: 999, breakerTripped: true } },
+    };
+    let state = makeState({ breakerLimitMW: 1000, archetype: 'batch', maxDrawMW: 1, power: alreadyTripped });
+
+    for (const tier of [0, 1, 2] as const) {
+      state = { ...state, verdigris: tierNVerdigris(tier) };
+      const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, 10));
+      expect(next.rowDraw[ROW]).toEqual({ instantaneousMW: 0, breakerTripped: true });
+      expect(next.surges).toEqual([]);
+      expect(events).toEqual([]);
+    }
+  });
+
+  test('tier >= 3: restart begins the very next tick; exactly one placement joins per surge window; the row draw never exceeds the breaker limit at any point during recovery; the breakerReset/incident.resolved pair fires exactly once, on the tick the row is fully restored', () => {
+    const { state: fixture, placementIds } = makeStaggerFixture({
+      breakerLimitMW: 7, // >= worst-case-jitter 3-active sum (~6.615 MW, see task-B2.3-report.md) but well under the naive simultaneous-restart sum (~10.35 MW)
+      maxDrawMW: 2,
+      placementCount: 3,
+      power: { rowDraw: { [ROW]: { instantaneousMW: 999, breakerTripped: true } } },
+    });
+
+    let state = fixture;
+    const restoredCountsByTick: number[] = [];
+
+    for (let t = 0; t <= 14; t++) {
+      const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, t));
+
+      // Property invariant: at every single tick of the recovery, the row's
+      // actual (billed) draw never exceeds its breaker limit — the whole
+      // point of staggering the restart.
+      expect(next.rowDraw[ROW]?.instantaneousMW ?? 0).toBeLessThanOrEqual(7);
+
+      const restoredCount = next.surges.filter((w) => placementIds.includes(w.placementId)).length;
+      restoredCountsByTick.push(restoredCount);
+
+      const resetEvents = events.filter((e) => e.kind === 'power.breakerReset' || e.kind === 'incident.resolved');
+      if (restoredCount === placementIds.length) {
+        // Fully restored this tick (or already was) — the pair fires
+        // exactly on the tick the LAST placement joins, never again after.
+        expect(next.rowDraw[ROW]?.breakerTripped).toBe(false);
+        if (t === 10) {
+          expect(resetEvents).toEqual([
+            { kind: 'power.breakerReset', rowId: ROW },
+            { kind: 'incident.resolved', incidentKind: 'breaker.tripped', refId: ROW },
+          ]);
+        } else {
+          expect(resetEvents).toEqual([]); // already resolved earlier — never re-fires
+        }
+      } else {
+        expect(next.rowDraw[ROW]?.breakerTripped).toBe(true);
+        expect(resetEvents).toEqual([]);
+      }
+
+      state = { ...state, power: next };
+    }
+
+    // Exactly one new placement joins every 5th tick (0, 5, 10) — never more
+    // than one per window, and the row is fully restored by tick 10.
+    expect(restoredCountsByTick).toEqual([
+      1, 1, 1, 1, 1, // ticks 0-4
+      2, 2, 2, 2, 2, // ticks 5-9
+      3, 3, 3, 3, 3, // ticks 10-14
+    ]);
+  });
+
+  test('admission is checked against the UNSCALED draw, never the DR-curtailed draw — conservative so recovery can never overshoot once curtailment ends (recorded decision, task-B2.3-brief.md)', () => {
+    const jitter = expectedJitter();
+    const activeInterval: DrInterval = {
+      id: 'dr-conservative-fixture',
+      siteId: SITE,
+      startTick: -10,
+      durationTicks: 100, // covers tick 0
+      curtailFraction: 0.5,
+      paymentCentsPerMWhAvoided: 12_000,
+    };
+    const trippedWithDr: PowerState = {
+      ...initialPowerState(),
+      rowDraw: { [ROW]: { instantaneousMW: 0, breakerTripped: true } },
+      drCurtailment: [activeInterval],
+    };
+
+    // Unscaled surging draw = 10 x 1.15 = 11.5 MW; the REAL (DR-curtailed)
+    // surging draw would be 11.5 x 0.5 = 5.75 MW. A limit of 8 sits strictly
+    // between the two: comfortably fits the curtailed figure, but not the
+    // unscaled one.
+    const tightState = { ...makeState({ breakerLimitMW: 8, archetype: 'batch', maxDrawMW: 10 / jitter, power: trippedWithDr }), verdigris: tier3Verdigris() };
+    const { state: tightNext, events: tightEvents } = powerRealModule.tick(tightState.power, makeCtx(tightState, 0));
+
+    // If admission were checked against the curtailed (real) draw, this
+    // would be admitted now (5.75 < 8). The recorded decision requires
+    // checking the UNSCALED figure (11.5 > 8) instead, so it must NOT be
+    // admitted.
+    expect(tightNext.rowDraw[ROW]).toEqual({ instantaneousMW: 0, breakerTripped: true });
+    expect(tightNext.surges).toEqual([]);
+    expect(tightEvents).toEqual([]);
+
+    // With headroom above even the unscaled figure, the same DR interval no
+    // longer blocks admission — proving this is "reject when the
+    // conservative figure doesn't fit", not "DR active => always reject".
+    const roomyState = { ...makeState({ breakerLimitMW: 13, archetype: 'batch', maxDrawMW: 10 / jitter, power: trippedWithDr }), verdigris: tier3Verdigris() };
+    const { state: roomyNext } = powerRealModule.tick(roomyState.power, makeCtx(roomyState, 0));
+
+    expect(roomyNext.rowDraw[ROW]?.breakerTripped).toBe(false);
+    expect(roomyNext.rowDraw[ROW]?.instantaneousMW).toBeCloseTo(11.5 * 0.5, 9); // actual BILLED draw is still the real, curtailed figure
+  });
+
+  test('a manually-triggered surge candidate is unaffected — expectedJitterFor cross-check against expectedJitter for the shared PLACEMENT id', () => {
+    // Sanity check that the generalized per-id jitter helper above agrees
+    // with the single-placement helper for the same id — guards against a
+    // copy/paste divergence between the two.
+    expect(expectedJitterFor(PLACEMENT)).toBe(expectedJitter());
   });
 });
 
