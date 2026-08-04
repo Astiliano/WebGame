@@ -53,16 +53,38 @@ export type ConstructionAction = never;
 // ============================================================================
 
 const TOOL_MULTIPLIER_SEAM = 1.0; // seam for B1.2's real construction tool multiplier
-const PM_BONUS_SEAM = 1.0; // seam for B3.2's project-manager site speed bonus
 
 // Pure crew-scaling curve (brief verbatim, §4.5) — exported so
 // selectors/construction.ts's selectBuildProgress can reuse the identical
-// formula rather than re-deriving it.
-export function computeRequiredEffectiveTicks(baselineTicks: number, crew: number): number {
+// formula rather than re-deriving it. `pmBonus` defaults to 1.0 (task-B3.2
+// replacement for the former hardcoded PM_BONUS_SEAM) so this pure
+// function's own direct unit tests (construction.test.ts's crew-scaling-
+// curve describe block, which only exercises the crew term) keep calling it
+// with 2 args unchanged; the two REAL call sites below (progressAndComplete-
+// Builds/advanceContinuousImpl) always pass the real value.
+export function computeRequiredEffectiveTicks(baselineTicks: number, crew: number, pmBonus = 1.0): number {
   if (crew <= 0) return Infinity; // no crew ⇒ never completes ("no-crew build makes no progress")
-  const rawMultiplier = Math.pow(crew, BALANCE.crewScalingExponent) * TOOL_MULTIPLIER_SEAM * PM_BONUS_SEAM;
+  const rawMultiplier = Math.pow(crew, BALANCE.crewScalingExponent) * TOOL_MULTIPLIER_SEAM * pmBonus;
   const cappedMultiplier = Math.min(rawMultiplier, 1 / BALANCE.crewScalingFloor);
   return baselineTicks / cappedMultiplier;
+}
+
+// Resolves a Build's target down to the SiteId its PM roster lives at
+// (task-B3.2-brief.md): targetKind 'site' already IS a SiteId; targetKind
+// 'room' needs one topology hop (the same selectSiteForRoom hop workforce.ts's
+// own stampBlueprintAction already uses). null only if topology has no
+// record of the room at all (shouldn't happen structurally — a Build is only
+// ever created for a real topology room, createMissingBuilds below — kept
+// defensive rather than throwing); pmBonus falls back to the no-PM baseline
+// (1.0) in that case, same as "no crew assigned" falls back to 0 progress
+// rather than crashing.
+function siteIdForBuild(build: Build, ctx: TickContext): SiteId | null {
+  return build.targetKind === 'site' ? (build.targetId as SiteId) : ctx.selectors.topology.selectSiteForRoom(ctx.prevState, build.targetId as RoomId);
+}
+
+function pmBonusForBuild(build: Build, ctx: TickContext): number {
+  const site = siteIdForBuild(build, ctx);
+  return site === null ? 1 : ctx.selectors.workforce.selectPmBonusForSite(ctx.prevState, site);
 }
 
 function deriveBuildId(targetId: RoomId | SiteId): BuildId {
@@ -130,7 +152,8 @@ function progressAndCompleteBuilds(state: ConstructionState, ctx: TickContext): 
     if (build.status !== 'inProgress') continue;
 
     const crew = ctx.selectors.workforce.selectConstructionCrew(ctx.prevState, build.targetId);
-    const requiredEffectiveTicks = computeRequiredEffectiveTicks(build.baselineTicks, crew.length);
+    const pmBonus = pmBonusForBuild(build, ctx);
+    const requiredEffectiveTicks = computeRequiredEffectiveTicks(build.baselineTicks, crew.length, pmBonus);
 
     if (build.laborTicksContributed >= requiredEffectiveTicks) {
       builds = { ...builds, [build.id]: { ...build, status: 'complete', dueAtTick: null } };
@@ -205,7 +228,8 @@ function advanceContinuousImpl(state: ConstructionState, fromTick: number, toTic
     if (rate <= 0) continue; // no crew — no progress over this span
 
     const laborTicksContributed = build.laborTicksContributed + elapsed * rate;
-    const requiredEffectiveTicks = computeRequiredEffectiveTicks(build.baselineTicks, crew.length);
+    const pmBonus = pmBonusForBuild(build, ctx);
+    const requiredEffectiveTicks = computeRequiredEffectiveTicks(build.baselineTicks, crew.length, pmBonus);
     // task-B3.1 fix round 1 (review finding, Medium): MUST use the same +1
     // fire-tick convention tickImpl's own dueAtTick refresh uses, NOT the
     // bare `toTick + ceil(...)` this originally copied from workforce.ts's

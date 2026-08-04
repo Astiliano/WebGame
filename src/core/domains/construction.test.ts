@@ -136,7 +136,7 @@ function siteWithUnderConstructionRoom(): GameState['topology'] {
 }
 
 function makeStaff(id: string, role: StaffMember['role']): StaffMember {
-  return { id: staffId(id), name: role, role, skill: 1, siteId: SITE, salaryPerDayCents: 0 };
+  return { id: staffId(id), name: role, role, skill: 1, siteId: SITE, salaryPerDayCents: 0, jobsCompleted: 0 };
 }
 
 describe('construction.tick — Build creation (next-tick poll of topology, arch §2.10)', () => {

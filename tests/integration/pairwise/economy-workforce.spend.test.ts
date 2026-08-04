@@ -36,6 +36,7 @@ function makeStaff(): StaffMember {
     skill: 1,
     siteId: SITE,
     salaryPerDayCents: BALANCE.technicianSalaryPerDayCents,
+    jobsCompleted: 0,
   };
 }
 

@@ -37,6 +37,12 @@ export const workforceRealisticFixture: WorkforceState = {
       skill: 3,
       siteId: FIXTURE_SITE_ID,
       salaryPerDayCents: 0,
+      // Beta B3.2: skill:3 is a starting-competence grant (task-T3.1-brief.md
+      // "decent generalist"), not earned via jobsCompleted — the reducer's
+      // monotonic skill recompute (tickImpl) never downgrades it, so 0 here
+      // is honest and safe (matches the alpha founder's real jobsCompleted
+      // history, which this fixture predates entirely).
+      jobsCompleted: 0,
     },
   },
   queue: [

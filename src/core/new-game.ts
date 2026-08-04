@@ -127,6 +127,7 @@ export function initialGameState(seed: string): GameState {
     skill: 3,
     siteId: NEW_GAME_SITE_ID,
     salaryPerDayCents: 0,
+    jobsCompleted: 0, // a brand-new game's founder hasn't completed any jobs yet; skill:3 is a starting grant, not derived
   };
 
   const workforceState: WorkforceState = {
