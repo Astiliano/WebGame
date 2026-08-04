@@ -3,6 +3,7 @@
 // never change (a signature change is a review-blocking diff).
 import type { RoomId, RowId, SiteId } from '../ids';
 import { currentRateCentsPerMWh } from '../domains/power';
+import type { DrInterval } from '../domains/power';
 import type { Row } from '../domains/topology';
 import type { GameState } from '../types';
 
@@ -50,10 +51,14 @@ export function selectSiteBrownedOut(s: Readonly<GameState>, siteId: SiteId, tic
   return until > 0 && tick < until;
 }
 
-// Alpha ships flat $80/MWh, no time-of-day, no DR (global-constraints.md) —
-// always empty through alpha.
-export function selectDrIntervals(_s: Readonly<GameState>): readonly never[] {
-  return [];
+// §3.4 demand response (task-B2.2-brief.md): every DR interval currently
+// known to the sim (at most one per site — PowerState.drCurtailment's own
+// comment) — current/future scheduled, never a settled/past one (power's
+// own tick() retires + replaces an interval the instant it ends). Callers
+// filter by siteId themselves; the frozen signature (task-F9-brief.md)
+// takes no siteId param.
+export function selectDrIntervals(s: Readonly<GameState>): readonly DrInterval[] {
+  return s.power.drCurtailment;
 }
 
 // §3.4 time-of-day pricing (task-B2.1-brief.md): base $80/MWh ×

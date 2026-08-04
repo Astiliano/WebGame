@@ -18,7 +18,7 @@ import { hashRoll, makeRng } from '../prng';
 import { selectorBag } from '../selectors';
 import { TICKS_PER_DAY, tickToSeconds } from '../sim-time';
 import type { GameState } from '../types';
-import { initialPowerState, powerRealModule, type PowerState, type SurgeWindow } from './power';
+import { initialPowerState, powerRealModule, type DrInterval, type PowerState, type SurgeWindow } from './power';
 
 const SITE = siteId('site-1');
 const ROOM = roomId('room-1');
@@ -584,5 +584,154 @@ describe('powerRealModule — identity on the all-stub fixture', () => {
     expect(tickResult.events).toEqual([]);
     expect(powerRealModule.nextScheduledEventTick(stubOnlyState.power)).toBeNull();
     expect(powerRealModule.advanceContinuous(stubOnlyState.power, 0, 100, ctx)).toBe(stubOnlyState.power);
+  });
+});
+
+describe('powerRealModule — demand response scheduling (task-B2.2-brief.md, §3.4)', () => {
+  test('a site with no DR history yet is bootstrapped on its first tick(), deterministically per seed', () => {
+    const state = makeState();
+    const { state: next } = powerRealModule.tick(state.power, makeCtx(state, 0));
+
+    const interval = next.drCurtailment.find((iv) => iv.siteId === SITE);
+    expect(interval).toBeDefined();
+    // >= minLeadTicks out (telegraphed), < meanIntervalTicks out (mean recurrence).
+    expect(interval?.startTick).toBeGreaterThanOrEqual(BALANCE.dr.minLeadTicks);
+    expect(interval?.startTick).toBeLessThan(BALANCE.dr.meanIntervalTicks);
+    expect(interval?.durationTicks).toBeGreaterThanOrEqual(BALANCE.dr.durationTicks.min);
+    expect(interval?.durationTicks).toBeLessThanOrEqual(BALANCE.dr.durationTicks.max);
+    expect(interval?.curtailFraction).toBe(BALANCE.dr.curtailFraction);
+    expect(interval?.paymentCentsPerMWhAvoided).toBe(BALANCE.dr.paymentCentsPerMWhAvoided);
+
+    // Deterministic: an identical fixture (same seed) reproduces it exactly.
+    const stateAgain = makeState();
+    const { state: nextAgain } = powerRealModule.tick(stateAgain.power, makeCtx(stateAgain, 0));
+    expect(nextAgain.drCurtailment).toEqual(next.drCurtailment);
+
+    // A different seed produces a different schedule.
+    const otherSeedState: GameState = { ...state, meta: { ...state.meta, seed: 'a-different-seed' } };
+    const { state: nextOtherSeed } = powerRealModule.tick(otherSeedState.power, makeCtx(otherSeedState, 0));
+    expect(nextOtherSeed.drCurtailment).not.toEqual(next.drCurtailment);
+  });
+
+  test('at interval end: pays out exactly once, retires the interval, and immediately schedules the next one — never overlapping, still >= minLeadTicks telegraphed', () => {
+    const jitter = expectedJitter();
+    const interval: DrInterval = {
+      id: 'dr-fixture-1',
+      siteId: SITE,
+      startTick: 100,
+      durationTicks: 2000,
+      curtailFraction: BALANCE.dr.curtailFraction,
+      paymentCentsPerMWhAvoided: BALANCE.dr.paymentCentsPerMWhAvoided,
+    };
+    const endTick = interval.startTick + interval.durationTicks;
+    const state = makeState({
+      archetype: 'batch',
+      maxDrawMW: 10,
+      power: { drCurtailment: [interval], surges: [{ placementId: PLACEMENT, startedAtTick: -100 }] },
+    });
+
+    const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, endTick));
+
+    // Draw is back to full (uncurtailed) — the interval is no longer active at its own endTick.
+    expect(next.rowDraw[ROW]?.instantaneousMW).toBeCloseTo(10 * jitter, 9);
+
+    const remaining = next.drCurtailment.filter((iv) => iv.siteId === SITE);
+    expect(remaining).toHaveLength(1); // old retired, exactly one new one scheduled
+    expect(remaining[0]?.id).not.toBe(interval.id);
+    expect(remaining[0]?.startTick).toBeGreaterThanOrEqual(endTick + BALANCE.dr.minLeadTicks); // non-overlapping + telegraphed
+
+    const paymentEvents = events.filter((e) => e.kind === 'economy.drPaymentEarned');
+    expect(paymentEvents).toHaveLength(1); // fires exactly once
+    expect(paymentEvents[0]).toMatchObject({ kind: 'economy.drPaymentEarned', siteId: SITE });
+    const amountCents = paymentEvents[0]?.kind === 'economy.drPaymentEarned' ? paymentEvents[0].amountCents : 0;
+    expect(amountCents).toBeGreaterThan(0);
+
+    // Exact avoided-MWh math: patterns.batch is 1.0 for the whole [100, 2100)
+    // span mod 60 in the relevant blocks — cross-check against the closed-form
+    // expectation (curtailFraction × maxDrawMW × jitter × durationTicks / 3600
+    // hours, × paymentCentsPerMWhAvoided), tolerating only the batch pattern's
+    // own 0.25 dips (computed independently below via the real pattern table,
+    // not by re-deriving power.ts's own private cycle-sum code).
+    let expectedAvoidedMWTicks = 0;
+    for (let t = interval.startTick; t < endTick; t++) {
+      const patternStep = BALANCE.patterns.batch[t % 60] ?? 0;
+      expectedAvoidedMWTicks += patternStep * 10 * jitter;
+    }
+    const expectedAmountCents = Math.round(((expectedAvoidedMWTicks * interval.curtailFraction) / 3600) * interval.paymentCentsPerMWhAvoided);
+    expect(amountCents).toBe(expectedAmountCents);
+  });
+
+  test('placement draw scales by (1 - curtailFraction) strictly during [startTick, endTick), full draw just outside it', () => {
+    const jitter = expectedJitter();
+    const interval: DrInterval = {
+      id: 'dr-fixture-2',
+      siteId: SITE,
+      startTick: 100,
+      durationTicks: 50, // ends at 150
+      curtailFraction: 0.5,
+      paymentCentsPerMWhAvoided: 12_000,
+    };
+    const state = makeState({
+      archetype: 'batch',
+      maxDrawMW: 10,
+      power: { drCurtailment: [interval], surges: [{ placementId: PLACEMENT, startedAtTick: -100 }] },
+    });
+
+    // tick 99: just before — full draw.
+    const { state: before } = powerRealModule.tick(state.power, makeCtx(state, 99));
+    expect(before.rowDraw[ROW]?.instantaneousMW).toBeCloseTo(10 * jitter, 9);
+
+    // tick 120: mid-interval — curtailed to 50%.
+    const { state: during } = powerRealModule.tick(state.power, makeCtx(state, 120));
+    expect(during.rowDraw[ROW]?.instantaneousMW).toBeCloseTo(10 * jitter * 0.5, 9);
+
+    // tick 150 (== endTick, exclusive boundary): back to full draw.
+    const { state: after } = powerRealModule.tick(state.power, makeCtx(state, 150));
+    expect(after.rowDraw[ROW]?.instantaneousMW).toBeCloseTo(10 * jitter, 9);
+  });
+
+  test('nextScheduledEventTick reports the interval END (+1, the dueTick+1 catch-up convention) — deliberately not its start (see power.ts\'s own comment: reporting both would let catch-up mask the pending end once start has passed, since this function has no "now" and Math.min always prefers the smaller/stale one)', () => {
+    const interval: DrInterval = {
+      id: 'dr-fixture-3',
+      siteId: SITE,
+      startTick: 500,
+      durationTicks: 300,
+      curtailFraction: 0.5,
+      paymentCentsPerMWhAvoided: 12_000,
+    };
+    const state: PowerState = { ...initialPowerState(), drCurtailment: [interval] };
+    expect(powerRealModule.nextScheduledEventTick(state)).toBe(801); // startTick + durationTicks + 1
+  });
+
+  test('advanceContinuous — coarse (one call across a whole DR interval) equals fine (tick-by-tick) energy billing to the cent', () => {
+    let warm = makeState({ feedCapacityMW: 1000, breakerLimitMW: 1000, archetype: 'batch', maxDrawMW: 1 });
+    for (let t = 0; t <= 5; t++) {
+      const { state: next } = powerRealModule.tick(warm.power, makeCtx(warm, t));
+      warm = { ...warm, power: next };
+    }
+
+    const interval: DrInterval = {
+      id: 'dr-fixture-4',
+      siteId: SITE,
+      startTick: 200,
+      durationTicks: 1800,
+      curtailFraction: 0.5,
+      paymentCentsPerMWhAvoided: 12_000,
+    };
+    const baseline = { ...warm, power: { ...warm.power, drCurtailment: [interval] } };
+
+    const fromTick = 6;
+    const totalTicks = 2500; // spans before/during/after the [200, 2000) interval
+
+    let fine = baseline;
+    for (let t = fromTick; t < fromTick + totalTicks; t++) {
+      const { state: next } = powerRealModule.tick(fine.power, makeCtx(fine, t));
+      fine = { ...fine, power: next };
+    }
+
+    const advanced = powerRealModule.advanceContinuous(baseline.power, fromTick, fromTick + totalTicks, makeCtx(baseline, fromTick));
+
+    expect(advanced.energyBilledCents).toBeCloseTo(fine.power.energyBilledCents, 6);
+    expect(advanced.energyBilledCents).toBeGreaterThan(0);
   });
 });
