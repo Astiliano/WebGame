@@ -16,7 +16,7 @@
 // — rather than duplicating the topology/asset joins in every caller.
 // Functions whose caller already holds the full entity (Offer, Room, a
 // WorkOrder's payload kind) just take that value directly.
-import type { Archetype } from '@core/domain-types';
+import type { Archetype, HardwareTier } from '@core/domain-types';
 import type { ActiveContract, Offer } from '@core/domains/contracts';
 import type { Incident } from '@core/domains/incidents';
 import type { Room, Row } from '@core/domains/topology';
@@ -290,4 +290,25 @@ export function envelopeCategoryLabel(category: string): string {
 export function unacknowledgedIncidentsCopy(count: number): string {
   if (count === 0) return 'No unacknowledged incidents';
   return `${String(count)} unacknowledged incident${count === 1 ? '' : 's'}`;
+}
+
+// --- Refresh queue / generation launches (Beta B6.3, design §3.6/§6.6) -----
+
+// NowPanel's refresh-queue item copy — rendered only once showRefreshQueue
+// (disclosure.ts) is true, so (per §6.6 "absent, not zeroed") a zero count
+// here means an active, empty queue ("all caught up"), not a hidden item —
+// hiding the item entirely is the disclosure predicate's job, not this
+// function's.
+export function refreshQueueItemLabel(count: number): string {
+  if (count === 0) return 'Refresh queue empty — no previous-gen hardware';
+  return `${String(count)} rack${count === 1 ? '' : 's'} awaiting refresh`;
+}
+
+// AlertFeed's generation-launch notice (debounced via the existing (kind,
+// refId) pattern, refId = the launched tier) — supersededCount is the
+// current selectSuperseded(s).length at render time, not a snapshot frozen
+// at the moment of launch, so the count stays truthful as the refresh
+// queue is worked down.
+export function generationLaunchCopy(tier: HardwareTier, supersededCount: number): string {
+  return `New hardware generation: ${tier} launched — ${String(supersededCount)} rack${supersededCount === 1 ? '' : 's'} now previous-gen`;
 }

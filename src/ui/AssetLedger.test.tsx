@@ -170,12 +170,63 @@ describe('AssetLedger bulk actions', () => {
 });
 
 describe('AssetLedger saved views', () => {
-  it('has exactly one "All assets" view and no refresh-queue view (Beta feature — progressive disclosure)', () => {
+  it('has exactly one "All assets" view and no refresh-queue view before any generation launch has fired (progressive disclosure)', () => {
     createStore(buildTestState());
     render(<AssetLedger viewportHeightPx={480} />);
 
     expect(screen.getByTestId('asset-ledger-view-all')).toBeTruthy();
     expect(screen.queryByTestId('asset-ledger-view-refresh-queue')).toBeNull();
+  });
+
+  it('shows the refresh-queue view once a generation launch has fired, listing exactly the superseded racks with 25% book value', () => {
+    const assets = { ...assetsRealisticFixture, generationLaunches: { fired: ['G2' as const] } };
+    createStore(buildTestState({ topology: realisticTopologyFixture, assets }));
+    render(<AssetLedger viewportHeightPx={480} />);
+
+    fireEvent.click(screen.getByTestId('asset-ledger-view-refresh-queue'));
+
+    // RACK_AC1_1 (AC1 tier) is superseded once G2 has launched — purchaseCents
+    // from the fixture priced at BALANCE.bookValue.superseded (25%), not the
+    // 50% currentGen rate the "All assets" view would have shown pre-launch.
+    const supersededRack = assetsRealisticFixture.racks[RACK_AC1_1];
+    if (!supersededRack) throw new Error('fixture missing RACK_AC1_1');
+    const expectedBookValue = Math.round(supersededRack.purchaseCents * 0.25);
+    expect(screen.getByTestId(`asset-row-${RACK_AC1_1}`)).toBeTruthy();
+    expect(screen.getByTestId(`asset-book-value-${RACK_AC1_1}`).textContent).toBe(`$${(expectedBookValue / 100).toFixed(2)}`);
+
+    // G1-tier racks are ALSO superseded once G2 launches — RACK_G1_1 stays
+    // in the refresh-queue view too, not just AC1.
+    expect(screen.getByTestId(`asset-row-${RACK_G1_1}`)).toBeTruthy();
+
+    // Cooling units/tools can never be superseded (no HardwareTier) — the
+    // refresh-queue view excludes them even though "All assets" shows them.
+    expect(screen.queryByTestId(`asset-row-${COOLING_UNIT_1}`)).toBeNull();
+    expect(screen.queryByTestId(`asset-row-${TOOL_DIAGNOSTIC_KIT}`)).toBeNull();
+  });
+
+  it('bulk Resell from the refresh-queue view dispatches rack.resell — the domain credits at the superseded (25%) rate', () => {
+    const assets = { ...assetsRealisticFixture, generationLaunches: { fired: ['G2' as const] } };
+    const store = createStore(buildTestState({ topology: realisticTopologyFixture, assets }));
+    render(<AssetLedger viewportHeightPx={480} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    fireEvent.click(screen.getByTestId('asset-ledger-view-refresh-queue'));
+    fireEvent.click(screen.getByTestId(`select-${RACK_AC1_1}`));
+    fireEvent.click(screen.getByTestId('bulk-resell'));
+
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'rack.resell', rackId: RACK_AC1_1 });
+  });
+
+  it('switching back to "All assets" restores every asset kind', () => {
+    const assets = { ...assetsRealisticFixture, generationLaunches: { fired: ['G2' as const] } };
+    createStore(buildTestState({ topology: realisticTopologyFixture, assets }));
+    render(<AssetLedger viewportHeightPx={480} />);
+
+    fireEvent.click(screen.getByTestId('asset-ledger-view-refresh-queue'));
+    expect(screen.queryByTestId(`asset-row-${COOLING_UNIT_1}`)).toBeNull();
+
+    fireEvent.click(screen.getByTestId('asset-ledger-view-all'));
+    expect(screen.getByTestId(`asset-row-${COOLING_UNIT_1}`)).toBeTruthy();
   });
 });
 

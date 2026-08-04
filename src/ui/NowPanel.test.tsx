@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/preact';
+import { assetsRealisticFixture } from '@core/domains/__fixtures__/assets.realistic';
 import { contractsRealisticState } from '@core/domains/__fixtures__/contracts.realistic';
 import { FIXTURE_NOW_TICK, INCIDENT_RACK_FAILED_ACTIVE, incidentsRealisticFixture } from '@core/domains/__fixtures__/incidents.realistic';
 import { jobId, offerId, rackId, siteId } from '@core/ids';
@@ -84,10 +85,23 @@ describe('NowPanel', () => {
     expect(screen.queryByTestId(`expiring-offer-${offerId('offer-board-gpu-batch-1')}`)).toBeNull();
   });
 
-  it('has NO refresh-queue item (progressive disclosure — source vacuous in alpha)', () => {
+  it('has NO refresh-queue item before any generation launch has fired (progressive disclosure — source vacuous)', () => {
     createStore(buildTestState());
     render(<NowPanel siteId={SITE} />);
     expect(screen.queryByTestId('refresh-queue-item')).toBeNull();
+  });
+
+  it('shows the refresh-queue item WITH a count once a generation launch has fired (§6.6 absent-not-zeroed, other direction)', () => {
+    const base = buildTestState({ assets: assetsRealisticFixture });
+    const state: GameState = {
+      ...base,
+      assets: { ...assetsRealisticFixture, generationLaunches: { fired: ['G2'] } },
+    };
+    createStore(state);
+    render(<NowPanel siteId={SITE} />);
+
+    const item = screen.getByTestId('refresh-queue-item');
+    expect(item.textContent).toMatch(/^\d+ racks? awaiting refresh$/);
   });
 
   it('snoozing a blocked job hides it, and it reappears once the snooze duration (1h) elapses if still blocked', async () => {
