@@ -17,7 +17,7 @@ import { progressionStubModule } from './domains/progression.stub';
 import { thermalStubModule } from './domains/thermal.stub';
 import { topologyStubModule } from './domains/topology.stub';
 import { verdigrisRealModule } from './domains/verdigris';
-import { workforceStubModule } from './domains/workforce.stub';
+import { workforceRealModule } from './domains/workforce';
 import type { DomainModule, TickContext } from './domain-module';
 import type { DomainEvent } from './domain-events';
 import { BALANCE } from './balance';
@@ -55,7 +55,7 @@ export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
   // === thermal region — append-only ===
   thermal: thermalStubModule,
   // === workforce region — append-only ===
-  workforce: workforceStubModule,
+  workforce: workforceRealModule,
   // === construction region — append-only ===
   construction: constructionStubModule,
   // === contracts region — append-only ===
