@@ -34,6 +34,8 @@ const DOMAINS_WITH_SELECTORS: Record<string, { mod: object; names: string[] }> =
       'selectStarterRoom',
       'selectSiteOfRack',
       'selectAllSiteIds',
+      'selectRoomsForSite',
+      'selectLeasedRooms',
     ],
   },
   assets: {

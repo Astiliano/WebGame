@@ -146,4 +146,9 @@ export const assetsRealisticFixture: AssetsState = {
   preventedFailureCount: 1,
   unlockedTiers: ['AC1', 'G1'],
   lifetimeAggregates: { failures: 1, repairs: 0, maintenances: 1 },
+  // Additive (task-T1.4-brief.md) — nothing over-temp in this fixture; the
+  // next purchase would mint rack-g1-3/cooling-3 (5 racks + 2 cooling units
+  // already hand-authored above).
+  overTempRooms: {},
+  nextAssetSeq: 6,
 };

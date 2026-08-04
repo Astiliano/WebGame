@@ -46,13 +46,14 @@ describe('modules registry', () => {
     }
   });
 
-  // verdigris (T1.5), topology (T1.2), economy (T4.3), and workforce (T3.2)
-  // are real — their modules are no longer identity (each interprets its own
-  // real action kind(s); calling them with `undefined as never` the way this
-  // generic pass does for the remaining all-`never`/stub domains is not a
-  // valid exercise). Their real behavior is covered by their own domain test
-  // files; this loop runs over the domains still on their F7 stub module.
-  const REAL_DOMAINS = new Set<DomainKey>(['verdigris', 'topology', 'economy', 'workforce']);
+  // verdigris (T1.5), topology (T1.2), assets (T1.4), economy (T4.3), and
+  // workforce (T3.2) are real — their modules are no longer identity (each
+  // interprets its own real action kind(s); calling them with
+  // `undefined as never` the way this generic pass does for the remaining
+  // all-`never`/stub domains is not a valid exercise). Their real behavior
+  // is covered by their own domain test files; this loop runs over the
+  // domains still on their F7 stub module.
+  const REAL_DOMAINS = new Set<DomainKey>(['verdigris', 'topology', 'assets', 'economy', 'workforce']);
   const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => !REAL_DOMAINS.has(key));
 
   test('every remaining stub module is identity: no state change, no events, no scheduled jumps', () => {
@@ -104,6 +105,7 @@ describe('modules registry', () => {
     expect(mod.advanceContinuous(stubOnlyState.verdigris, 0, 100, ctx)).toBe(stubOnlyState.verdigris);
   });
 
+<<<<<<< HEAD
   test('topology module is real: tick/advanceContinuous identity on an empty state, but not the same function as the stub', () => {
     const ctx = makeTickContext(stubOnlyState);
     const mod = modules.topology;
@@ -151,6 +153,22 @@ describe('modules registry', () => {
     expect(tickResult.events).toEqual([]);
     expect(mod.nextScheduledEventTick(stubOnlyState.workforce)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.workforce, 0, 100, ctx)).toBe(stubOnlyState.workforce);
+  });
+
+  test('assets module is real: identity on an empty racks/coolingUnits map, but not the same function as the stub', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.assets;
+
+    // stubOnlyState.assets has empty racks/coolingUnits (initialAssetsState,
+    // task-T1.3-brief.md) — with nothing to simulate, tick() legitimately
+    // returns the same reference, same as the stub would have. The real
+    // behavior (decay, hazard, failures) is exercised against non-empty
+    // fixtures in src/core/domains/assets.test.ts.
+    const tickResult = mod.tick(stubOnlyState.assets, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.assets);
+    expect(tickResult.events).toEqual([]);
+    expect(mod.nextScheduledEventTick(stubOnlyState.assets)).toBeNull();
+    expect(mod.advanceContinuous(stubOnlyState.assets, 0, 100, ctx)).toBe(stubOnlyState.assets);
   });
 });
 
