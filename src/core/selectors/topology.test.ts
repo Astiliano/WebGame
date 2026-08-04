@@ -99,8 +99,11 @@ describe('topology selectors (task-T1.1-brief.md)', () => {
     expect(selectSiteForRoom(testState, roomId('room-does-not-exist'))).toBeNull();
   });
 
-  test('selectOpenFloorPositions is floorPositions minus the 3 already-opened rows', () => {
-    expect(selectOpenFloorPositions(testState, ROOM_PDX_1_STARTER)).toBe(7);
+  test('selectOpenFloorPositions is floorPositions minus 2x the 3 already-opened rows (design §3.5.1 row+cooling-unit pairing)', () => {
+    // 10 floor positions, 3 rows opened, each row pairs with 1 cooling unit
+    // (2 positions/row) -> 10 - 2*3 = 4 spare, matching the design's own
+    // worked example for this exact fixture shape ("using 6 of 10... 4 spare").
+    expect(selectOpenFloorPositions(testState, ROOM_PDX_1_STARTER)).toBe(4);
   });
 
   test('selectOpenFloorPositions returns 0 for an unknown room', () => {

@@ -32,8 +32,12 @@ export function selectSiteForRoom(s: Readonly<GameState>, roomId: RoomId): SiteI
 export function selectOpenFloorPositions(s: Readonly<GameState>, roomId: RoomId): number {
   const room = s.topology.rooms[roomId];
   if (!room) return 0;
-  const usedPositions = Object.values(s.topology.rows).filter((row) => row.roomId === roomId).length;
-  return room.floorPositions - usedPositions;
+  const openedRows = Object.values(s.topology.rows).filter((row) => row.roomId === roomId).length;
+  // Design §3.5.1: each row brings one paired, row-sized cooling unit — 1
+  // row + 1 cooling unit = 2 floor positions consumed. Do NOT simplify this
+  // to `- openedRows`; the worked example (3 rows / 10 positions) is
+  // "using 6 of 10... 4 spare", i.e. 2x, not 1x.
+  return room.floorPositions - 2 * openedRows;
 }
 
 export function selectRowsInRoom(s: Readonly<GameState>, roomId: RoomId): Row[] {
