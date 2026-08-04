@@ -253,6 +253,55 @@ describe('cumulativeHazardProbability() — 1 − (1 − p)^n (design §3.2)', (
   });
 });
 
+describe('catchUp() — stale nextScheduledEventTick guard (v2-alpha vitest-hang regression)', () => {
+  // Reproduces the real power.ts bug found chasing the full-suite hang: a
+  // domain whose nextScheduledEventTick keeps reporting the SAME already-
+  // elapsed tick forever (power.ts's surge-window candidates are never
+  // invalidated once their 5-tick boost window has passed — the entry is
+  // deliberately kept alive for restart-detection, arch/power.ts's own
+  // comment, but nextScheduledEventTick doesn't know "now" and so re-offers
+  // the stale `startedAtTick + SURGE_DURATION_TICKS` boundary indefinitely).
+  // Feeding the event-jump loop a candidate that is not strictly greater
+  // than the current tick used to be catastrophic: `toTick = nextEventTick`
+  // ends up <= `fromTick`, so `advanceContinuousAll`'s unconditional
+  // `meta.tick = toTick` assignment snaps the clock BACKWARD, and
+  // `remaining -= toTick - 1 - fromTick` subtracts a negative number —
+  // INCREASING remaining instead of draining it. The loop then oscillates
+  // tick 4 <-> 5 forever, never reaching `remaining <= 0`. The scheduler
+  // must ignore any domain's candidate that isn't strictly after the tick
+  // it was asked about (arch §2.6's own contract: "the next tick something
+  // changes", which by definition cannot be at-or-before the tick already
+  // reflected in `state`).
+  test('a domain repeating an already-elapsed due tick forever does not stall the event-jump loop', () => {
+    let calls = 0;
+    const registry = {
+      ...modules,
+      power: {
+        ...modules.power,
+        nextScheduledEventTick: () => {
+          calls++;
+          // Real convergence takes single-digit calls once the stale
+          // candidate is correctly ignored; 5000 is a generous ceiling that
+          // still fails fast (well under a second) instead of hanging the
+          // whole suite the way the unguarded bug did.
+          if (calls > 5000) {
+            throw new Error(
+              `catchUp() did not converge after ${String(calls)} nextScheduledEventTick calls — a stale (already-past) candidate is stalling the event-jump loop`,
+            );
+          }
+          return 5; // fixed, never-updating "due" tick — models the unpatched power.ts surge candidate
+        },
+      },
+    };
+
+    const elapsedSeconds = 3610; // just past the 3600s fine-resolution phase, so the event-jump loop actually runs
+    const { state, report } = catchUp(stubOnlyState, elapsedSeconds, registry);
+
+    expect(state.meta.tick - stubOnlyState.meta.tick).toBe(elapsedSeconds);
+    expect(report.simulatedSeconds).toBe(elapsedSeconds);
+  });
+});
+
 describe('advanceContinuousAll() (arch §2.6 R16)', () => {
   test('calls every domain\'s advanceContinuous in DOMAIN_ORDER and advances meta.tick to `toTick` exactly', () => {
     const order: DomainKey[] = [];
