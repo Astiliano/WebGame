@@ -86,6 +86,7 @@ export const ACTION_OWNER: Record<Action['kind'], DomainKey> = {
   // === verdigris region — append-only ===
   // === assets region — append-only ===
   // === power region — append-only ===
+  'breaker.reset': 'power',
   // === thermal region — append-only ===
   // === workforce region — append-only ===
   'job.enqueue': 'workforce',
