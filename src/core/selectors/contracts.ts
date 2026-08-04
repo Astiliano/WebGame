@@ -6,7 +6,7 @@
 import { BALANCE } from '../balance';
 import type { Archetype } from '../domain-types';
 import type { ContractId, PlacementId, RackId, SiteId } from '../ids';
-import { computeRepStars, computeUptimePct, tierMultiplier } from '../domains/contracts';
+import { archetypeRateMultiplier, computeRepStars, computeUptimePct } from '../domains/contracts';
 import type { ActiveContract, ContractHistoryEntry, Offer, Placement } from '../domains/contracts';
 import type { GameState } from '../types';
 
@@ -83,10 +83,11 @@ export function selectRevenueMultiplier(s: Readonly<GameState>, contractId: Cont
   const assignedRack = firstPlacement ? s.assets.racks[firstPlacement.rackId] : undefined;
   const tier = assignedRack ? assignedRack.tier : contract.offer.requiredTier;
 
-  let multiplier = tierMultiplier(tier);
-  if (contract.offer.archetype === 'training') {
-    multiplier *= 1 + BALANCE.trainingPremium;
-  }
+  // §3.7 (task-B4.1): archetypeRateMultiplier composes training's premium
+  // and researchCpu's always-cpuClassAtAC1 override on top of the assigned
+  // rack's tier — same shared formula generateHashedOffer (domains/
+  // contracts.ts) uses for its stored display estimate against requiredTier.
+  let multiplier = archetypeRateMultiplier(contract.offer.archetype, tier);
 
   // Anchor bonus reads the contract's STORED anchorBonusStars — never live
   // reputation — per §5.1 round-8 (steps up only via anchor.renew).
@@ -110,13 +111,15 @@ export function selectBoardOffers(s: Readonly<GameState>): Offer[] {
   return Object.values(s.contracts.board).sort((a, b) => a.expiresAtTick - b.expiresAtTick);
 }
 
-// BALANCE.patterns only carries inference/batch curves — alpha's whole
-// offer generator only ever produces those two archetypes (global-
-// constraints.md alpha scope). training/researchCpu fall back to the
-// inference curve rather than throwing, since Archetype is wider than
-// what alpha actually emits.
+// Routes each archetype to its own BALANCE.patterns curve (task-B4.1 wires
+// training/researchCpu, landed as literals by B0.2 — see balance.ts). Falls
+// back to the inference curve for any future archetype this switch hasn't
+// been taught yet, rather than throwing.
 function patternFor(archetype: Archetype): readonly number[] {
-  return archetype === 'batch' ? BALANCE.patterns.batch : BALANCE.patterns.inference;
+  if (archetype === 'batch') return BALANCE.patterns.batch;
+  if (archetype === 'training') return BALANCE.patterns.training;
+  if (archetype === 'researchCpu') return BALANCE.patterns.researchCpu;
+  return BALANCE.patterns.inference;
 }
 
 // Pattern step × offer.maxDrawMW — no jitter here. Power's own reducer read

@@ -78,7 +78,7 @@ import type { Archetype, HardwareTier, WorkloadClass } from '../domain-types';
 import { contractId, offerId, placementId } from '../ids';
 import type { ContractId, OfferId, PlacementId, RackId, SiteId } from '../ids';
 import { hashRoll } from '../prng';
-import { TICKS_PER_DAY } from '../sim-time';
+import { TICKS_PER_DAY, TICKS_PER_HOUR } from '../sim-time';
 
 export interface Offer {
   id: OfferId;
@@ -208,6 +208,21 @@ export function tierMultiplier(tier: HardwareTier): number {
   return BALANCE.marginMultiplier[tier];
 }
 
+// §3.7 (task-B4.1): shared archetype-aware multiplier composition —
+// training composes BALANCE.trainingPremium on top of the base tier rate
+// ("inference-at-tier × (1 + trainingPremium)"); researchCpu always prices
+// at the cpu-class AC1 rate regardless of which tier's rack actually hosts
+// it ("AC1+ legal but always priced at cpuClassAtAC1"). Exported so
+// selectRevenueMultiplier (selectors/contracts.ts) uses this exact formula
+// against the ASSIGNED rack's live tier, and generateHashedOffer (below)
+// uses it against the offer's requiredTier for its stored display estimate
+// — same shared-helper precedent as tierMultiplier/computeUptimePct above.
+export function archetypeRateMultiplier(archetype: Archetype, tier: HardwareTier): number {
+  let multiplier = archetype === 'researchCpu' ? BALANCE.marginMultiplier.cpuClassAtAC1 : tierMultiplier(tier);
+  if (archetype === 'training') multiplier *= 1 + BALANCE.trainingPremium;
+  return multiplier;
+}
+
 // §3.7: uptime % over the trailing window, computed from timestamped
 // outage intervals (never per-tick sampling). Shared by selectIsSLAHealthy
 // and the reducer's own breach-on-outage-close check (note 4) so both use
@@ -299,9 +314,6 @@ function anchorEligibleStars(pairTier: HardwareTier): 3 | 4 | 5 {
   if (pairTier === 'G2') return 4;
   return 3;
 }
-
-const BUYOUT_FEE_HOURS = 24; // T4.2 decision — no balance.ts constant for buyout cost; 24h of the contract's own rate.
-const BUYOUT_REP_LOSS = Math.floor(BALANCE.sla.repLossCapPerEvent / 2); // "small rep hit < breach hit" (§3.7)
 
 function pushHistory(state: ContractsState, entry: ContractHistoryEntry): Pick<ContractsState, 'history' | 'lifetime'> {
   const history = [entry, ...state.history].slice(0, BALANCE.retention.contracts);
@@ -448,13 +460,75 @@ function offerIdForSlot(site: SiteId, periodIndex: number, slot: number): OfferI
   return offerId(`offer-${site}-${String(periodIndex)}-${String(slot)}`);
 }
 
+const TIER_LIST: readonly HardwareTier[] = ['AC1', 'G1', 'G2', 'L1'];
+
+// §3.7 tier-ceiling rule (task-B4.1): a training offer may demand at most
+// (highest tier the player owns) + 1 — "demand leads supply by one tier,
+// keeping upgrade pull real" — but never below training's own G1 floor. A
+// fleet owning nothing yet (highestOwnedTier null) ceils at AC1+1 = G1,
+// which is exactly the floor, so training simply always offers G1 until the
+// player owns an AC1 rack. Exported so contracts.test.ts can assert this
+// pure boundary directly, without needing many statistical board refreshes.
+export function trainingTierCeiling(highestOwnedTier: HardwareTier | null): HardwareTier {
+  const ownedIdx = highestOwnedTier === null ? -1 : TIER_ORDER[highestOwnedTier];
+  const ceilingIdx = Math.min(ownedIdx + 1, TIER_ORDER.L1);
+  return TIER_LIST[Math.max(ceilingIdx, TIER_ORDER.G1)] ?? 'G1';
+}
+
+// Picks training's requiredTier uniformly across [G1, ceiling] via a
+// dedicated hashRoll purpose — new purpose string, never overloading the
+// 'archetype'/'workloadClass' rolls' existing semantics (task-B4.1 brief).
+function pickTrainingRequiredTier(seed: string, entity: string, periodIndex: number, ceiling: HardwareTier): HardwareTier {
+  const floorIdx = TIER_ORDER.G1;
+  const ceilingIdx = Math.max(TIER_ORDER[ceiling], floorIdx);
+  const span = ceilingIdx - floorIdx + 1;
+  const offset = Math.min(span - 1, Math.floor(hashRoll(seed, entity, 'trainingTier', periodIndex) * span));
+  return TIER_LIST[floorIdx + offset] ?? 'G1';
+}
+
+// Board archetype mix (task-B4.1): the alpha-era 'archetype' roll's
+// inference/non-inference 0.7 split is left completely intact (same purpose
+// string, same threshold, same meaning — every offer that used to be
+// 'inference' still is) rather than widened to a 4-way split in place,
+// which would silently change that purpose string's existing semantics
+// (brief: "never reuse an existing purpose string with different
+// semantics"). The un-widened remainder — what used to be unconditionally
+// 'batch' — is instead subdivided by a brand new 'archetypeMix' roll among
+// batch/training/researchCpu. Weights are a board-generation-internal
+// tuning choice, same class as the existing inline 0.6 threshold below —
+// not a BALANCE tunable.
+function pickArchetype(seed: string, entity: string, periodIndex: number): Archetype {
+  if (hashRoll(seed, entity, 'archetype', periodIndex) < 0.7) return 'inference';
+  const sub = hashRoll(seed, entity, 'archetypeMix', periodIndex);
+  if (sub < 0.5) return 'batch';
+  if (sub < 0.85) return 'training';
+  return 'researchCpu';
+}
+
 // One deterministic hash-derived offer: same (seed, site, periodIndex, slot)
 // always produces the identical Offer — the board-refresh determinism test.
-function generateHashedOffer(seed: string, site: SiteId, periodIndex: number, slot: number, nowTick: number): Offer {
+// `highestOwnedTier` drives the §3.7 tier-ceiling rule for training offers
+// (task-B4.1) — read once per tick() call via ctx.selectors.assets, passed
+// down rather than re-derived per offer.
+function generateHashedOffer(seed: string, site: SiteId, periodIndex: number, slot: number, nowTick: number, highestOwnedTier: HardwareTier | null): Offer {
   const entity = `${site}-${String(periodIndex)}-${String(slot)}`;
-  const archetype: Archetype = hashRoll(seed, entity, 'archetype', periodIndex) < 0.7 ? 'inference' : 'batch';
-  const workloadClass: WorkloadClass = hashRoll(seed, entity, 'workloadClass', periodIndex) < 0.6 ? 'cpu' : 'gpu';
-  const requiredTier: HardwareTier = workloadClass === 'cpu' ? 'AC1' : 'G1';
+  const archetype = pickArchetype(seed, entity, periodIndex);
+
+  let workloadClass: WorkloadClass;
+  let requiredTier: HardwareTier;
+  if (archetype === 'training') {
+    // §3.7: always GPU-class, G1+ legal, bounded by the tier-ceiling rule.
+    workloadClass = 'gpu';
+    requiredTier = pickTrainingRequiredTier(seed, entity, periodIndex, trainingTierCeiling(highestOwnedTier));
+  } else if (archetype === 'researchCpu') {
+    // §3.7: always CPU-class, AC1+ legal — always requires (and is always
+    // priced at) the AC1 cpu-class floor regardless of hosting tier legality.
+    workloadClass = 'cpu';
+    requiredTier = 'AC1';
+  } else {
+    workloadClass = hashRoll(seed, entity, 'workloadClass', periodIndex) < 0.6 ? 'cpu' : 'gpu';
+    requiredTier = workloadClass === 'cpu' ? 'AC1' : 'G1';
+  }
   const tierSpec = BALANCE.tiers[requiredTier];
 
   const computeSlots = 1 + Math.floor(hashRoll(seed, entity, 'slots', periodIndex) * Math.min(3, tierSpec.computeSlots));
@@ -464,10 +538,14 @@ function generateHashedOffer(seed: string, site: SiteId, periodIndex: number, sl
   const ttlSpan = BALANCE.board.offerTtlTicks.max - BALANCE.board.offerTtlTicks.min;
   const ttl = BALANCE.board.offerTtlTicks.min + Math.floor(hashRoll(seed, entity, 'ttl', periodIndex) * ttlSpan);
 
-  const durationTicks = archetype === 'batch' ? BALANCE.board.offerTtlTicks.min + Math.floor(hashRoll(seed, entity, 'duration', periodIndex) * ttlSpan) : null;
+  // §3.7: batch/training/researchCpu are all fixed-term; only inference is
+  // open-ended (task-B4.1 extends the pre-existing batch-only fixed-term
+  // handling to the two new archetypes — no new expiry mechanism).
+  const isFixedTerm = archetype !== 'inference';
+  const durationTicks = isFixedTerm ? BALANCE.board.offerTtlTicks.min + Math.floor(hashRoll(seed, entity, 'duration', periodIndex) * ttlSpan) : null;
   const slaUptimePct = archetype === 'batch' ? 95.0 : BALANCE.sla.standardUptimePct; // design §3.7: "Batch tolerates cheap/loose SLA"
 
-  const ratePerHourCents = Math.round(maxDrawMW * BALANCE.powerRateCentsPerMWh * tierMultiplier(requiredTier));
+  const ratePerHourCents = Math.round(maxDrawMW * BALANCE.powerRateCentsPerMWh * archetypeRateMultiplier(archetype, requiredTier));
 
   return {
     id: offerIdForSlot(site, periodIndex, slot),
@@ -504,11 +582,11 @@ function guaranteedFillableOffer(site: SiteId, periodIndex: number, nowTick: num
   };
 }
 
-function refreshBoardForSite(state: ContractsState, seed: string, site: SiteId, nowTick: number): ContractsState {
+function refreshBoardForSite(state: ContractsState, seed: string, site: SiteId, nowTick: number, highestOwnedTier: HardwareTier | null): ContractsState {
   const periodIndex = Math.floor(nowTick / BALANCE.board.refreshTicks);
   const newOffers: Offer[] = [];
   for (let slot = 0; slot < OFFERS_PER_REFRESH; slot++) {
-    newOffers.push(generateHashedOffer(seed, site, periodIndex, slot, nowTick));
+    newOffers.push(generateHashedOffer(seed, site, periodIndex, slot, nowTick, highestOwnedTier));
   }
   newOffers.push(guaranteedFillableOffer(site, periodIndex, nowTick));
 
@@ -533,10 +611,11 @@ export const contractsRealModule: DomainModule<ContractsState> = {
     const seed = ctx.prevState.meta.seed;
 
     // 1. Board refresh — one or more sites due this tick.
+    const highestOwnedTier = ctx.selectors.assets.selectHighestOwnedTier(ctx.prevState);
     for (const site of ctx.selectors.topology.selectAllSiteIds(ctx.prevState)) {
       const due = next.nextBoardRefreshTick[site];
       if (due === undefined || ctx.tick >= due) {
-        next = refreshBoardForSite(next, seed, site, ctx.tick);
+        next = refreshBoardForSite(next, seed, site, ctx.tick, highestOwnedTier);
       }
     }
 
@@ -717,10 +796,15 @@ export const contractsRealModule: DomainModule<ContractsState> = {
         let next = closeContract(state, contract, 'boughtOut', ctx.tick, 0);
         if (site) {
           const points = state.repPoints[site] ?? 0;
-          next = { ...next, repPoints: { ...next.repPoints, [site]: Math.max(0, points - BUYOUT_REP_LOSS) } };
+          next = { ...next, repPoints: { ...next.repPoints, [site]: Math.max(0, points - BALANCE.buyout.repPointsLost) } };
         }
 
-        const costCents = Math.round(contract.offer.ratePerHourCents * BUYOUT_FEE_HOURS);
+        // §3.7 (task-B4.1): relocated from T4.2's module-local BUYOUT_FEE_HOURS/
+        // BUYOUT_REP_LOSS constants to BALANCE.buyout — cost is now
+        // costMultipleOfDailyRevenue × the contract's daily revenue (rate ×
+        // 24h/day, 1 tick = 1 sim second per sim-time.ts).
+        const dailyRevenueCents = contract.offer.ratePerHourCents * (TICKS_PER_DAY / TICKS_PER_HOUR);
+        const costCents = Math.round(dailyRevenueCents * BALANCE.buyout.costMultipleOfDailyRevenue);
         return {
           state: next,
           events: [{ kind: 'economy.spendRequested', category: 'contractors', amountCents: costCents, refId: contract.id }],

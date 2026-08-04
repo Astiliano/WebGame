@@ -2,6 +2,7 @@
 // bodies (task-T1.3-brief.md) — Track 1 replaces them in place; signatures
 // never change (a signature change is a review-blocking diff).
 import { BALANCE } from '../balance';
+import type { HardwareTier } from '../domain-types';
 import type { RackId, RoomId, SiteId } from '../ids';
 import type { Rack } from '../domains/assets';
 import type { GameState } from '../types';
@@ -80,4 +81,22 @@ export function selectOnlineRacksInRoom(s: Readonly<GameState>, roomId: RoomId):
     if (roomIdForRack(s, rack) === roomId) online.push(rack.id);
   }
   return online.sort();
+}
+
+const TIER_RANK: Record<HardwareTier, number> = { AC1: 0, G1: 1, G2: 2, L1: 3 };
+
+// §3.7 tier-ceiling rule input (task-B4.1): the highest tier among racks the
+// player currently OWNS — any condition, any location (installed in a slot
+// or sitting in warehouse storage) — null if the player owns no racks at
+// all. Additive selector (same precedent as T5.2's selectContractHistorySince
+// on the contracts side): contracts.ts's board generation reads this via
+// ctx.selectors.assets to bound how far ahead of the player's current fleet
+// a training offer's required tier may lead (design §3.7: "demand leads
+// supply by one tier, keeping upgrade pull real").
+export function selectHighestOwnedTier(s: Readonly<GameState>): HardwareTier | null {
+  let highest: HardwareTier | null = null;
+  for (const rack of Object.values(s.assets.racks)) {
+    if (highest === null || TIER_RANK[rack.tier] > TIER_RANK[highest]) highest = rack.tier;
+  }
+  return highest;
 }

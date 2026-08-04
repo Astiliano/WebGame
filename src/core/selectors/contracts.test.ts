@@ -268,6 +268,55 @@ describe('selectRevenueMultiplier (§5.1 revenue formula)', () => {
     expect(selectRevenueMultiplier(withActiveContract(fixtureState, training), training.id)).toBeCloseTo(expected);
   });
 
+  // task-B4.1 step-1 spec, verbatim example: training@G2 = 2.2 × 1.125.
+  test('training@G2 multiplier is exactly the G2 base rate composed with the training premium (2.2 × 1.125)', () => {
+    const assetsG2: GameState['assets'] = {
+      racks: {
+        [CONTRACTS_FIXTURE_RACK_G1_1]: {
+          id: CONTRACTS_FIXTURE_RACK_G1_1,
+          tier: 'G2',
+          condition: 100,
+          ageTicks: 0,
+          purchaseCents: BALANCE.tiers.G2.costCents,
+          purchasedAtTick: 0,
+          location: { kind: 'storage', siteId: CONTRACTS_FIXTURE_SITE_ID },
+          online: true,
+          scheduledFailure: null,
+          history: [],
+        },
+      },
+      coolingUnits: {},
+      tools: {},
+      preventedFailureCount: 0,
+      unlockedTiers: ['AC1', 'G1', 'G2'],
+      lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+      overTempRooms: {},
+      nextAssetSeq: 0,
+    };
+    const training: ActiveContract = {
+      ...baseGpuContract,
+      id: contractId('contract-training-g2-test'),
+      offer: { ...baseGpuContract.offer, archetype: 'training', requiredTier: 'G2' },
+    };
+    const state: GameState = { ...fixtureState, assets: assetsG2 };
+    const expected = BALANCE.marginMultiplier.G2 * (1 + BALANCE.trainingPremium);
+    expect(selectRevenueMultiplier(withActiveContract(state, training), training.id)).toBeCloseTo(expected);
+    expect(expected).toBeCloseTo(2.2 * 1.125);
+  });
+
+  // §3.7 (task-B4.1): researchCpu always prices at the cpu-class AC1 rate
+  // regardless of hosting tier legality — the fixture's assigned rack
+  // (CONTRACTS_FIXTURE_RACK_G1_1) is G1, so this proves the override wins
+  // over the assigned-rack-tier rule that governs every other archetype.
+  test('researchCpu archetype always prices at the cpuClassAtAC1 rate, even when hosted on a G1 rack', () => {
+    const researchCpu: ActiveContract = {
+      ...baseGpuContract,
+      id: contractId('contract-research-cpu-test'),
+      offer: { ...baseGpuContract.offer, archetype: 'researchCpu', workloadClass: 'cpu', requiredTier: 'AC1' },
+    };
+    expect(selectRevenueMultiplier(withActiveContract(fixtureState, researchCpu), researchCpu.id)).toBe(BALANCE.marginMultiplier.cpuClassAtAC1);
+  });
+
   test('anchor bonus reads the STORED anchorBonusStars, standard variant applies the −0.2× delta', () => {
     const anchorStandard: ActiveContract = {
       ...baseGpuContract,
@@ -405,6 +454,83 @@ describe('selectPlacementDrawMW (pattern step × offer.maxDrawMW, no jitter)', (
 
     expect(selectPlacementDrawMW(state, batchPlacement.id, 0)).toBeCloseTo(1.0 * 2.0);
     expect(selectPlacementDrawMW(state, batchPlacement.id, 15)).toBeCloseTo(0.25 * 2.0);
+  });
+
+  // task-B4.1: patternFor routes training/researchCpu to their own B0.2 curves.
+  test('training pattern (60-step sawtooth) is used for training-archetype contracts', () => {
+    const trainingContract: ActiveContract = {
+      id: contractId('contract-training-pattern-test'),
+      offer: {
+        id: offerId('offer-training-pattern-test'),
+        archetype: 'training',
+        workloadClass: 'gpu',
+        requiredTier: 'G1',
+        computeSlots: 2,
+        maxDrawMW: 2.0,
+        ratePerHourCents: 40_000,
+        durationTicks: 4_320,
+        slaUptimePct: 99.0,
+        expiresAtTick: 50_000,
+        anchor: false,
+      },
+      acceptedAtTick: 10,
+      placements: [placementId('placement-training-pattern-test')],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const trainingPlacement: Placement = {
+      id: placementId('placement-training-pattern-test'),
+      contractId: trainingContract.id,
+      rackId: rackId('rack-g1-2'),
+      suspended: false,
+      suspendedReason: null,
+    };
+    const state = withActiveContractAndPlacement(fixtureState, trainingContract, trainingPlacement);
+
+    expect(selectPlacementDrawMW(state, trainingPlacement.id, 0)).toBeCloseTo(0.25 * 2.0); // patterns.training[0]
+    expect(selectPlacementDrawMW(state, trainingPlacement.id, 19)).toBeCloseTo(1.0 * 2.0); // patterns.training[19], ramp peak
+  });
+
+  test('researchCpu pattern (60-step near-flat) is used for researchCpu-archetype contracts', () => {
+    const researchContract: ActiveContract = {
+      id: contractId('contract-research-pattern-test'),
+      offer: {
+        id: offerId('offer-research-pattern-test'),
+        archetype: 'researchCpu',
+        workloadClass: 'cpu',
+        requiredTier: 'AC1',
+        computeSlots: 1,
+        maxDrawMW: 0.5,
+        ratePerHourCents: 7_200,
+        durationTicks: 4_320,
+        slaUptimePct: 99.0,
+        expiresAtTick: 50_000,
+        anchor: false,
+      },
+      acceptedAtTick: 10,
+      placements: [placementId('placement-research-pattern-test')],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const researchPlacement: Placement = {
+      id: placementId('placement-research-pattern-test'),
+      contractId: researchContract.id,
+      rackId: rackId('rack-ac1-3'),
+      suspended: false,
+      suspendedReason: null,
+    };
+    const state = withActiveContractAndPlacement(fixtureState, researchContract, researchPlacement);
+
+    expect(selectPlacementDrawMW(state, researchPlacement.id, 0)).toBeCloseTo(0.7 * 0.5); // patterns.researchCpu[0]
+    expect(selectPlacementDrawMW(state, researchPlacement.id, 15)).toBeCloseTo(0.75 * 0.5); // patterns.researchCpu[15], its peak
   });
 });
 
