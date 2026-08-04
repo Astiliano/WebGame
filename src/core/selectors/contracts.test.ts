@@ -244,6 +244,7 @@ describe('selectRevenueMultiplier (§5.1 revenue formula)', () => {
       lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
       overTempRooms: {},
       nextAssetSeq: 0,
+      generationLaunches: { fired: [] },
     };
     const state: GameState = { ...fixtureState, assets: placedOnG1 };
 

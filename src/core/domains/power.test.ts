@@ -110,6 +110,7 @@ function makeState(
     lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
     overTempRooms: {},
     nextAssetSeq: 1,
+    generationLaunches: { fired: [] },
   };
 
   const contracts: GameState['contracts'] = {

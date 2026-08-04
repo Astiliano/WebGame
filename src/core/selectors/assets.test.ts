@@ -32,6 +32,8 @@ import {
   selectOnlineRacksInRoom,
   selectPreventedFailureCount,
   selectRack,
+  selectSuperseded,
+  selectTierSuperseded,
 } from './assets';
 
 function deepFreeze<T>(value: T): T {
@@ -188,8 +190,66 @@ describe('selectHazardousRacks', () => {
   });
 });
 
+describe('selectTierSuperseded / selectSuperseded (Beta B1.1, design §3.6/§5.5)', () => {
+  test('nothing is superseded before any generation launch has fired', () => {
+    expect(selectTierSuperseded(testState, 'AC1')).toBe(false);
+    expect(selectTierSuperseded(testState, 'G1')).toBe(false);
+    expect(selectTierSuperseded(testState, 'G2')).toBe(false);
+    expect(selectTierSuperseded(testState, 'L1')).toBe(false);
+    expect(selectSuperseded(testState)).toEqual([]);
+  });
+
+  test('a fired G2 launch supersedes AC1 and G1 (the tiers before it), but not G2/L1 itself', () => {
+    const g2Fired: GameState = {
+      ...testState,
+      assets: { ...assetsRealisticFixture, generationLaunches: { fired: ['G2'] } },
+    };
+
+    expect(selectTierSuperseded(g2Fired, 'AC1')).toBe(true);
+    expect(selectTierSuperseded(g2Fired, 'G1')).toBe(true);
+    expect(selectTierSuperseded(g2Fired, 'G2')).toBe(false);
+    expect(selectTierSuperseded(g2Fired, 'L1')).toBe(false);
+    expect(selectSuperseded(g2Fired)).toEqual([RACK_AC1_1, RACK_AC1_2, RACK_AC1_3, RACK_G1_1, RACK_G1_2].sort());
+  });
+
+  // named test: "L1 launch supersedes G2" (task-B1.1-brief.md Step 1) —
+  // both launches fired: G2 (and everything before it) stays superseded,
+  // and L1's OWN launch additionally supersedes G2.
+  test('once L1 also fires, G2 joins AC1/G1 as superseded; L1 itself never is', () => {
+    const bothFired: GameState = {
+      ...testState,
+      assets: { ...assetsRealisticFixture, generationLaunches: { fired: ['G2', 'L1'] } },
+    };
+
+    expect(selectTierSuperseded(bothFired, 'AC1')).toBe(true);
+    expect(selectTierSuperseded(bothFired, 'G1')).toBe(true);
+    expect(selectTierSuperseded(bothFired, 'G2')).toBe(true);
+    expect(selectTierSuperseded(bothFired, 'L1')).toBe(false);
+  });
+});
+
+describe('selectBookValueCents supersession (Beta B1.1, named test: 50% -> 25% for AC1/G1 at the G2-launch boundary)', () => {
+  test('before the G2 launch fires (generationLaunches.fired: []): AC1/G1 book at the current-gen 50% rate', () => {
+    const notYetFired: GameState = {
+      ...testState,
+      assets: { ...assetsRealisticFixture, generationLaunches: { fired: [] } },
+    };
+    expect(selectBookValueCents(notYetFired, RACK_AC1_1)).toBe(400_000); // 50% of 800_000
+    expect(selectBookValueCents(notYetFired, RACK_G1_1)).toBe(1_050_000); // 50% of 2_100_000
+  });
+
+  test('at/after the G2 launch fires (generationLaunches.fired: [\'G2\']): AC1/G1 drop to the superseded 25% rate', () => {
+    const fired: GameState = {
+      ...testState,
+      assets: { ...assetsRealisticFixture, generationLaunches: { fired: ['G2'] } },
+    };
+    expect(selectBookValueCents(fired, RACK_AC1_1)).toBe(200_000); // 25% of 800_000
+    expect(selectBookValueCents(fired, RACK_G1_1)).toBe(525_000); // 25% of 2_100_000
+  });
+});
+
 describe('assets selectors never mutate state (freeze test)', () => {
-  test('all 7 assets selectors run clean against a deep-frozen GameState', () => {
+  test('all 9 assets selectors run clean against a deep-frozen GameState', () => {
     const frozenState: GameState = deepFreeze({
       ...stubOnlyState,
       topology: structuredClone(realisticTopologyFixture),
@@ -205,6 +265,8 @@ describe('assets selectors never mutate state (freeze test)', () => {
       selectBookValueCents(frozenState, RACK_G1_1);
       selectCoolingCapacityMW(frozenState, ROOM_PDX_1_STARTER);
       selectOnlineRacksInRoom(frozenState, ROOM_PDX_1_STARTER);
+      selectTierSuperseded(frozenState, 'G2');
+      selectSuperseded(frozenState);
     }).not.toThrow();
 
     expect(JSON.stringify(frozenState)).toBe(before);

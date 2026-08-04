@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, expectTypeOf, test } from 'vitest';
+import { BALANCE } from '@core/balance';
 import { KNOWN_EVENT_KINDS } from '@core/domain-events';
 import type { DomainKey, GameState } from '@core/types';
 import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
@@ -198,7 +199,10 @@ describe('modules registry', () => {
     const tickResult = mod.tick(stubOnlyState.assets, ctx);
     expect(tickResult.state).toBe(stubOnlyState.assets);
     expect(tickResult.events).toEqual([]);
-    expect(mod.nextScheduledEventTick(stubOnlyState.assets)).toBeNull();
+    // Beta B1.1: a fresh AssetsState is never "nothing scheduled" anymore —
+    // BALANCE.generations.launches' first entry is always a pending
+    // candidate (+1, the fire-tick convention, assets.ts) until it fires.
+    expect(mod.nextScheduledEventTick(stubOnlyState.assets)).toBe(BALANCE.generations.launches[0].atTick + 1);
     expect(mod.advanceContinuous(stubOnlyState.assets, 0, 100, ctx)).toBe(stubOnlyState.assets);
   });
 

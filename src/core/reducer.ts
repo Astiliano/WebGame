@@ -136,6 +136,7 @@ export const EVENT_OWNER: Record<DomainEvent['kind'], DomainKey> = {
   'assets.maintenanceCompleted': 'assets',
   'assets.rackInstalled': 'assets',
   'assets.coolingUnitRegistered': 'assets',
+  'assets.generationLaunched': 'assets',
   // Cross-region move (I1 pairwise-suite fix, same precedent as
   // construction.completed/economy.spendAuthorized-Rejected above/below):
   // emitted by thermal, but consumer-owned by assets — assets.ts's

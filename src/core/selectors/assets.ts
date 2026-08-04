@@ -2,7 +2,9 @@
 // bodies (task-T1.3-brief.md) — Track 1 replaces them in place; signatures
 // never change (a signature change is a review-blocking diff).
 import { BALANCE } from '../balance';
+import type { HardwareTier } from '../domain-types';
 import type { RackId, RoomId, SiteId } from '../ids';
+import { ALL_HARDWARE_TIERS } from '../domains/assets';
 import type { Rack } from '../domains/assets';
 import type { GameState } from '../types';
 
@@ -56,12 +58,35 @@ export function selectHighestTopTierRepairCostCents(s: Readonly<GameState>): num
   return highest;
 }
 
-// Alpha: always current-gen (50%) — no superseded-tier discount yet
-// (task-T1.3-brief.md).
+// Beta B1.1 (design §3.6/§5.5): a tier is superseded once a LATER tier's
+// generation launch has fired (BALANCE.generations.launches, AssetsState.
+// generationLaunches.fired) — e.g. G2's launch supersedes AC1+G1; L1's
+// launch additionally supersedes G2. Derived purely from fired + tier order
+// (ALL_HARDWARE_TIERS) — no per-rack "superseded" flag exists to fall out
+// of sync (assets.ts's own interface comment).
+export function selectTierSuperseded(s: Readonly<GameState>, tier: HardwareTier): boolean {
+  const tierIndex = ALL_HARDWARE_TIERS.indexOf(tier);
+  return s.assets.generationLaunches.fired.some((firedTier) => ALL_HARDWARE_TIERS.indexOf(firedTier) > tierIndex);
+}
+
+// Every currently-owned rack whose tier has been superseded (see
+// selectTierSuperseded above) — feeds B6.3's refresh-queue view.
+export function selectSuperseded(s: Readonly<GameState>): RackId[] {
+  const superseded: RackId[] = [];
+  for (const rack of Object.values(s.assets.racks)) {
+    if (selectTierSuperseded(s, rack.tier)) superseded.push(rack.id);
+  }
+  return superseded.sort();
+}
+
+// Beta B1.1: superseded tiers book at BALANCE.bookValue.superseded (25%)
+// instead of the current-gen 50% (task-T1.3-brief.md's original alpha-only
+// behavior, before any generation launch could ever fire).
 export function selectBookValueCents(s: Readonly<GameState>, rackId: RackId): number {
   const rack = s.assets.racks[rackId];
   if (!rack) return 0;
-  return Math.round(rack.purchaseCents * BALANCE.bookValue.currentGen);
+  const rate = selectTierSuperseded(s, rack.tier) ? BALANCE.bookValue.superseded : BALANCE.bookValue.currentGen;
+  return Math.round(rack.purchaseCents * rate);
 }
 
 export function selectCoolingCapacityMW(s: Readonly<GameState>, roomId: RoomId): number {

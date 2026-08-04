@@ -600,6 +600,13 @@ describe('cooling-unit hazard (task-T1.4-brief.md Step 1b)', () => {
   });
 });
 
+// Beta B1.1: every fixture below sets generationLaunches.fired to every
+// BALANCE.generations.launches tier up front, so these pre-existing
+// rack/cooling-only assertions stay isolated from the new launch candidate
+// (covered separately by its own "nextScheduledEventTick (Beta B1.1 ...)"
+// describe block below).
+const ALL_LAUNCHES_FIRED = { fired: BALANCE.generations.launches.map((l) => l.tier) };
+
 describe('nextScheduledEventTick', () => {
   test('returns the min over racks AND cooling units\' warnAtTick/dueTick', () => {
     const scheduledRack: Rack = { ...rackAc1_1, id: rackId('rack-scheduled'), scheduledFailure: { dueTick: 9_000, warnAtTick: 8_700 } };
@@ -610,13 +617,123 @@ describe('nextScheduledEventTick', () => {
       ...initialAssetsState(),
       racks: { [scheduledRack.id]: scheduledRack, [unscheduledRack.id]: unscheduledRack },
       coolingUnits: { [scheduledUnit.id]: scheduledUnit, [unscheduledUnit.id]: unscheduledUnit },
+      generationLaunches: ALL_LAUNCHES_FIRED,
     };
 
     expect(assetsRealModule.nextScheduledEventTick(assets)).toBe(4_700);
   });
 
-  test('returns null when nothing is scheduled', () => {
-    expect(assetsRealModule.nextScheduledEventTick(initialAssetsState())).toBeNull();
+  test('returns null when nothing is scheduled (including every generation launch already fired)', () => {
+    const assets: AssetsState = { ...initialAssetsState(), generationLaunches: ALL_LAUNCHES_FIRED };
+    expect(assetsRealModule.nextScheduledEventTick(assets)).toBeNull();
+  });
+});
+
+describe('generation launches (Beta B1.1, design §3.6): named test — launch fires exactly once at launches[0].atTick, no re-fire', () => {
+  const G2_LAUNCH = BALANCE.generations.launches[0];
+
+  test('a tick strictly before atTick does not fire; the tick at atTick fires exactly once, stamping fired + emitting assets.generationLaunched', () => {
+    const assets = initialAssetsState();
+    const gsBefore = baseGameState({ assets });
+    const before = assetsRealModule.tick(assets, makeCtx(G2_LAUNCH.atTick - 1, gsBefore));
+    expect(before.state).toBe(assets); // identity — nothing changed
+    expect(before.events).toEqual([]);
+
+    const gsAt = baseGameState({ assets });
+    const { state: fired, events } = assetsRealModule.tick(assets, makeCtx(G2_LAUNCH.atTick, gsAt));
+    expect(fired.generationLaunches.fired).toEqual([G2_LAUNCH.tier]);
+    expect(events).toEqual([{ kind: 'assets.generationLaunched', tier: G2_LAUNCH.tier, atTick: G2_LAUNCH.atTick }]);
+  });
+
+  test('never re-fires: ticking again at (or past) the same atTick against the already-fired state is a no-op', () => {
+    const alreadyFired: AssetsState = { ...initialAssetsState(), generationLaunches: { fired: [G2_LAUNCH.tier] } };
+    const gs = baseGameState({ assets: alreadyFired });
+
+    const sameTick = assetsRealModule.tick(alreadyFired, makeCtx(G2_LAUNCH.atTick, gs));
+    expect(sameTick.state).toBe(alreadyFired);
+    expect(sameTick.events).toEqual([]);
+
+    const laterTick = assetsRealModule.tick(alreadyFired, makeCtx(G2_LAUNCH.atTick + 500, gs));
+    expect(laterTick.state).toBe(alreadyFired);
+    expect(laterTick.events).toEqual([]);
+  });
+
+  test('the L1 launch fires independently and supersedes on top of an already-fired G2', () => {
+    const L1_LAUNCH = BALANCE.generations.launches[1];
+    const g2AlreadyFired: AssetsState = { ...initialAssetsState(), generationLaunches: { fired: [G2_LAUNCH.tier] } };
+    const gs = baseGameState({ assets: g2AlreadyFired });
+
+    const { state: next, events } = assetsRealModule.tick(g2AlreadyFired, makeCtx(L1_LAUNCH.atTick, gs));
+    expect(next.generationLaunches.fired).toEqual([G2_LAUNCH.tier, L1_LAUNCH.tier]);
+    expect(events).toEqual([{ kind: 'assets.generationLaunched', tier: L1_LAUNCH.tier, atTick: L1_LAUNCH.atTick }]);
+  });
+
+  test('assets.generationLaunched applyEvent is a no-op (tick() already stamped the state)', () => {
+    const assets = initialAssetsState();
+    const gs = baseGameState({ assets });
+    const { state: next, events } = assetsRealModule.applyEvent(
+      assets,
+      { kind: 'assets.generationLaunched', tier: 'G2', atTick: G2_LAUNCH.atTick },
+      makeCtx(G2_LAUNCH.atTick, gs),
+    );
+    expect(next).toBe(assets);
+    expect(events).toEqual([]);
+  });
+});
+
+describe('nextScheduledEventTick (Beta B1.1: includes next unfired launch +1)', () => {
+  test('a fresh AssetsState schedules the first unfired launch at atTick + 1', () => {
+    const G2_LAUNCH = BALANCE.generations.launches[0];
+    expect(assetsRealModule.nextScheduledEventTick(initialAssetsState())).toBe(G2_LAUNCH.atTick + 1);
+  });
+
+  test('once the first launch has fired, the candidate advances to the second launch + 1', () => {
+    const G2_LAUNCH = BALANCE.generations.launches[0];
+    const L1_LAUNCH = BALANCE.generations.launches[1];
+    const assets: AssetsState = { ...initialAssetsState(), generationLaunches: { fired: [G2_LAUNCH.tier] } };
+    expect(assetsRealModule.nextScheduledEventTick(assets)).toBe(L1_LAUNCH.atTick + 1);
+  });
+
+  test('once every launch has fired, no launch candidate remains (falls back to null with nothing else scheduled)', () => {
+    const assets: AssetsState = {
+      ...initialAssetsState(),
+      generationLaunches: { fired: BALANCE.generations.launches.map((l) => l.tier) },
+    };
+    expect(assetsRealModule.nextScheduledEventTick(assets)).toBeNull();
+  });
+
+  test('an unfired launch candidate competes with an existing scheduledFailure — the smaller wins', () => {
+    const G2_LAUNCH = BALANCE.generations.launches[0];
+    const rack: Rack = { ...rackAc1_1, scheduledFailure: { dueTick: G2_LAUNCH.atTick - 5, warnAtTick: G2_LAUNCH.atTick - 305 } };
+    const assets: AssetsState = { ...soloRackAssetsState(rack) };
+    expect(assetsRealModule.nextScheduledEventTick(assets)).toBe(G2_LAUNCH.atTick - 305);
+  });
+});
+
+describe('assets migrations[1] (v1 -> v2, Beta B1.1)', () => {
+  test('widens unlockedTiers to all four tiers and fills generationLaunches: { fired: [] }, leaving other fields untouched', () => {
+    const migration = assetsRealModule.migrations?.[1];
+    expect(migration).toBeDefined();
+    if (!migration) return;
+
+    const v1Slice = {
+      racks: {},
+      coolingUnits: {},
+      tools: {},
+      preventedFailureCount: 3,
+      unlockedTiers: ['AC1', 'G1'],
+      lifetimeAggregates: { failures: 1, repairs: 2, maintenances: 3 },
+      overTempRooms: {},
+      nextAssetSeq: 7,
+    };
+
+    const migrated = migration(v1Slice) as AssetsState;
+
+    expect(migrated.unlockedTiers).toEqual(['AC1', 'G1', 'G2', 'L1']);
+    expect(migrated.generationLaunches).toEqual({ fired: [] });
+    expect(migrated.nextAssetSeq).toBe(7);
+    expect(migrated.preventedFailureCount).toBe(3);
+    expect(migrated.lifetimeAggregates).toEqual({ failures: 1, repairs: 2, maintenances: 3 });
   });
 });
 
