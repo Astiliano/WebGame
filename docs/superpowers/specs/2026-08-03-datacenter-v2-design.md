@@ -1,7 +1,7 @@
-# Data Center Operations — "Hyperscale" — Design Spec (Revision 5)
+# Data Center Operations — "Hyperscale" — Design Spec (Revision 6)
 
 Date: 2026-08-03
-Status: Revision 5. Single coherent spec incorporating round 1, round 2, round 3, and round 4 adversarial review resolutions inline. Supersedes all prior drafts (including the original file's own §9 addendum layer) and v1 (single-file `index.html`, 5-minute timed demo).
+Status: Revision 6. Single coherent spec incorporating round 1–5 adversarial review resolutions inline, plus the round-6 back-half pacing redesign (anchor-tenant premium contracts, §5.1; retimed day-12-onward pacing table, §2; updated bot-sim assertions, §8.4). Supersedes all prior drafts (including the original file's own §9 addendum layer) and v1 (single-file `index.html`, 5-minute timed demo).
 
 ## 1. Vision & Pillars
 
@@ -51,12 +51,16 @@ Time-of-day power pricing, demand-response events, and a light event system (hea
 | G1 tier unlocked | ~2.2 hr | Day 5–6 |
 | Second row | ~3.5 hr | Day 7–9 |
 | Room build started | ~4.5 hr | Day 9–11 |
-| G2 tier unlocked | ~6 hr | Day 12–15 (pending bot-sim confirmation) |
-| Orchestration purchased | ~7.5 hr | Day 14–17 |
-| L1 tier unlocked | ~9 hr | Day 16–19 |
-| Second site | ~11 hr | Day 18–21 |
-| First fiber link | ~13 hr | Day 20–23 |
-| Fleet Command | ~15 hr | Day 21–25 |
+| Reputation 3★ / first anchor contract signed | ~6.5–7 hr | Day 12–13 |
+| Reputation 4★ (anchor bonus steps to +1.0×) | ~9.5–10 hr | Day 17–18 |
+| G2 tier unlocked | ~11.5–12 hr | Day 19–21 |
+| Orchestration purchased | ~12.5 hr | Day 22 |
+| Reputation 5★ (anchor bonus steps to +1.4×) / second room leased | ~13 hr | Day 23 |
+| L1 tier unlocked | ~15.5–16 hr | Day 27–28 |
+| Second site started + first fiber link | ~17.5–18.5 hr | Day 30–31 |
+| Fleet Command | ~18.5–19 hr | Day 31–32 |
+
+**Round-6 note on the back-half retime**: revision 5's back-half beats (Orchestration/L1/second-site/fiber/Fleet Command) landed day 40–58 under the day-indexed cash model — income scales linearly with owned racks while late-game capex stacks ($45k + $220k + $150k + $25k), so pure retiming would have opened 9–13-day dead gaps between named beats, which §8.4's bot-sim explicitly forbids. The fix is the anchor-tenant premium-contract mechanism below (§5.1): it compounds income through reputation — the exact system the mid-game already trains the player to build — rather than adding a new system or discounting late-game prices. G2 stays $90k per the round-5 pricing ruling; no other late-game price changed. The second room in this window is **leased**, not bought or built (an existing §5.2 option, not a new number) — the fast/cheap path is what a player optimizing for the next beat would actually pick. Verified against the day-indexed cash model at both a 30% opex haircut (numbers above) and 0% haircut (Fleet Command lands day 25–26 instead) — no named beat gap in this window exceeds 5 days under either case.
 
 **Hand-packing vs. automation, as a design target**: pattern-complementary manual placement (§3.4) is deliberately worth more than naive/auto packing — target **3–10× revenue-per-MW-of-breaker-capacity**, asserted by the bot-sim comparing a naive-bot to an optimal-bot (§8.4). Manual-reset trip risk (§3.4) is real but is not the only reason to hand-pack; the revenue differential is.
 
@@ -243,6 +247,18 @@ While the player is away, staff — including the founder as staff-of-one (§4.1
 | @ L1 | 2.4× |
 | Training | +10–15% over Inference at the same tier |
 
+**Anchor-tenant premium contracts** (reputation-gated income compounding, `balance.ts`): once reputation (§3.7) crosses a mid-game milestone, the contract board offers an **anchor contract** — a hyperscaler-scale customer paying a premium for proven reliability. Mechanically it's an additive bonus on top of `marginMultiplier` in the exact same revenue formula above (`revenue/hr = drawShare_MW × $80/MWh × (marginMultiplier(archetype, tier) + anchorBonus(repStars))`) — no new formula shape, no new system:
+
+| Reputation | Anchor bonus (additive to base multiplier) |
+|---|---|
+| 3★ | +0.6× |
+| 4★ | +1.0× |
+| 5★ | +1.4× |
+
+- **Size threshold**: an anchor contract requires a minimum commitment of **2 dedicated racks at the player's current top unlocked tier (G1+)**, drawn together as one contract — this is what makes it read as hyperscaler-scale and keeps it unfarmable by small placements.
+- **One anchor slot per site at a time**: crossing a higher reputation tier upgrades the existing anchor's bonus in place rather than stacking a second anchor contract. This bounds the mechanism — it compounds with fleet growth, but doesn't runaway independent of it.
+- Anchor contracts are **open-ended** (Inference-shaped) and follow the same SLA/voluntary-exit/reputation rules as any open-ended contract (§3.7) — losing one to a breach costs real back-half income, not just a missed bonus, which is what gives the rep-recovery bot-sim assertion (§8.4) something concrete to protect.
+
 **Starting price list** (tunable in `balance.ts`; these seed the pacing curve of §2): starting cash **$40k**; EV2 **$6k/site**; Signals **$18k/site**; Orchestration **$45k/site**; row fit-out **$4k**; row breaker **12 MW**; room lease **$150/day** (starter class); room purchase **$27k** (starter class, anchoring the 180-leased-days rule of §5.2 at $150/day); room build **$16k** (60% of purchase, §5.2) + construction timer; hire cost **$2k** + salary **$400/day** (technician baseline); site build **$150k**; fiber link **$25k** + fit-out work order.
 
 ### 5.2 Lease vs. buy vs. build
@@ -379,7 +395,7 @@ src/
 - **Save/load round-trip** mid-run ⇒ identical continuation.
 - **Catch-up scheduler** has its own unit-test suite, separate from the tick reducer.
 - **Work-order claiming** is covered by replay tests to guarantee atomic, deterministic assignment (§4.3).
-- **Bot-player balance sim**: an integration/balance harness, not TDD-first (reducer-level unit tests are the TDD-first layer) — plays N hours of scripted strategies and asserts economy sanity bounds: no runaway exponential, first-hour progression hits milestones, daily check-ins strictly out-earn 3-day gaps per elapsed day (§3.2), habitual lease-and-abandon nets worse than planning (§5.3). Round-3 pacing additions: **margin-floor structural check** (revenue formula, §5.1, never yields negative margin across the multiplier table); **tier-window-across-seeds** (each hardware-tier unlock lands inside its target pacing window, §2, across a range of seeds, not just the modal seed); **rep-vs-capacity bound** (reputation-vs-capacity-utilization tracked as its own curve, asserting owned capacity is never starved of fill-able offers at current rep, §3.7); **packing-band 3–10×** (naive-bot vs. optimal-bot revenue-per-MW-of-breaker-capacity falls in the target 3–10× band, §2); **no beat gap >5–6 days pre-Orchestration** (consecutive pacing-table beats, §2, never separated by more than 5–6 in-game days before Orchestration unlocks); **unlucky-run rep recovery** (a site eating 2–3 hazard-driven SLA breaches in week 1 still returns to anchor-eligible reputation within a bounded number of in-game days, §3.7).
+- **Bot-player balance sim**: an integration/balance harness, not TDD-first (reducer-level unit tests are the TDD-first layer) — plays N hours of scripted strategies and asserts economy sanity bounds: no runaway exponential, first-hour progression hits milestones, daily check-ins strictly out-earn 3-day gaps per elapsed day (§3.2), habitual lease-and-abandon nets worse than planning (§5.3). Round-3 pacing additions: **margin-floor structural check** (revenue formula, §5.1, never yields negative margin across the multiplier table, including with an active anchor bonus applied); **tier-window-across-seeds** (each hardware-tier unlock lands inside its target pacing window, §2, across a range of seeds, not just the modal seed — as of round 6 this covers the retimed back half: G2 day 19–21, Orchestration day 22, L1 day 27–28, second site + fiber day 30–31, Fleet Command day 31–32); **rep-vs-capacity bound** (reputation-vs-capacity-utilization tracked as its own curve, asserting owned capacity is never starved of fill-able offers at current rep, §3.7); **packing-band 3–10×** (naive-bot vs. optimal-bot revenue-per-MW-of-breaker-capacity falls in the target 3–10× band, §2); **no beat gap >5–6 days anywhere pre-Fleet-Command** (round 6: broadened from pre-Orchestration-only — consecutive pacing-table beats, §2, never separated by more than 5–6 in-game days anywhere before Fleet Command unlocks, including across the anchor-contract/G2/Orchestration/L1/second-site/fiber run); **unlucky-run rep recovery** (a site eating 2–3 hazard-driven SLA breaches in week 1 still returns to anchor-eligible reputation within a bounded number of in-game days, §3.7 — round 6: this now gates real back-half income, since a stalled anchor-eligible-reputation recovery delays the anchor bonus the back-half pacing table depends on, not just a cosmetic star rating); **anchor-slot fill-within-window** (round 6, new: once reputation crosses each anchor-bonus tier — 3★/4★/5★ — the board's guaranteed-offer floor (§3.7) fills that site's anchor slot within a bounded number of in-game days across seeds, so the anchor mechanism is verified as real income the back-half timing relies on, not an unused paper bonus).
 
 ### 8.5 Quality gates & perf budgets
 
