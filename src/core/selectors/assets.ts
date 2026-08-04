@@ -118,6 +118,12 @@ export function selectToolMultiplier(s: Readonly<GameState>, siteId: SiteId, pay
   for (const tool of Object.values(s.assets.tools)) {
     if (tool.siteId !== siteId) continue;
     const catalogEntry = BALANCE.tools[tool.catalogKey];
+    // Widening cast, not an `any` escape: each tool's appliesTo tuple (e.g.
+    // diagnosticKit's readonly ['repair', 'maintenance']) only covers ITS
+    // OWN slice of WorkOrderPayload['kind'], never the full union — so
+    // `.includes(payloadKind)` wouldn't type-check against the narrower
+    // tuple type directly. Widening to readonly string[] is safe because
+    // every element of every tuple is already a string literal.
     if ((catalogEntry.appliesTo as readonly string[]).includes(payloadKind)) {
       multiplier *= catalogEntry.multiplier;
     }

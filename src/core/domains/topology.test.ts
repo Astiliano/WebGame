@@ -11,7 +11,7 @@ import { makeRng } from '../prng';
 import { selectorBag } from '../selectors';
 import { tickToSeconds } from '../sim-time';
 import type { GameState } from '../types';
-import { ROOM_PDX_1_STARTER, ROW_PDX_1_1, ROW_PDX_1_2, SITE_PDX_1, realisticTopologyFixture } from './__fixtures__/topology.realistic';
+import { ROOM_PDX_1_STARTER, ROW_PDX_1_1, ROW_PDX_1_2, ROW_PDX_1_3, SITE_PDX_1, realisticTopologyFixture } from './__fixtures__/topology.realistic';
 import { initialTopologyState, topologyRealModule, type TopologyState } from './topology';
 
 // Hand-assembled rather than reducer.ts's makeTickContext — a domain file
@@ -301,17 +301,47 @@ describe('applyAction row.upgradeBreaker (Beta B1.2, design §3.5.1)', () => {
     ]);
   });
 
-  test('l1 on a 13MW row raises breakerLimitMW to site1.l1RowBreakerMW (30) and requests site1.l1RowBreakerUpgradeCents', () => {
+  // Fix round 1 (review adjudication): l1 is legal only from 'g2' — a 13MW
+  // (breakerUpgrade: 'none') row requesting 'l1' directly is a skip-ahead
+  // that used to reach 30MW for the g2-tier $15k price instead of the
+  // intended staged $10k (g2) + $15k (l1) = $25k path. Now rejected.
+  test('l1 directly on a "none" (13MW) row is rejected as an illegal skip-ahead: unchanged state, zero events', () => {
     const { state: next, events } = topologyRealModule.applyAction(
       FIXTURE_STATE,
       { kind: 'row.upgradeBreaker', rowId: ROW_PDX_1_2, level: 'l1' },
       makeCtx(0),
     );
-    expect(next.rows[ROW_PDX_1_2]?.breakerLimitMW).toBe(BALANCE.site1.l1RowBreakerMW);
-    expect(next.rows[ROW_PDX_1_2]?.breakerUpgrade).toBe('l1');
-    expect(events).toEqual([
-      { kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.site1.l1RowBreakerUpgradeCents, refId: ROW_PDX_1_2 },
-    ]);
+    expect(next).toBe(FIXTURE_STATE);
+    expect(next.rows[ROW_PDX_1_2]?.breakerLimitMW).toBe(BALANCE.site1.rowBreakerMW);
+    expect(next.rows[ROW_PDX_1_2]?.breakerUpgrade).toBe('none');
+    expect(events).toEqual([]);
+  });
+
+  // Fix round 1: 'g2' is legal only from 'none' — requesting 'g2' on an
+  // already-l1 row is a downgrade (would cut breaker capacity, potentially
+  // below live draw) and is rejected the same way as skip-ahead/same-level.
+  test('g2 on an already-l1 row is rejected as an illegal downgrade: unchanged state, zero events', () => {
+    const { state: atL1 } = topologyRealModule.applyAction(
+      FIXTURE_STATE,
+      { kind: 'row.upgradeBreaker', rowId: ROW_PDX_1_1, level: 'g2' },
+      makeCtx(0),
+    );
+    const { state: atL1Final } = topologyRealModule.applyAction(
+      atL1,
+      { kind: 'row.upgradeBreaker', rowId: ROW_PDX_1_1, level: 'l1' },
+      makeCtx(0),
+    );
+    expect(atL1Final.rows[ROW_PDX_1_1]?.breakerUpgrade).toBe('l1');
+
+    const { state: downgradeAttempt, events } = topologyRealModule.applyAction(
+      atL1Final,
+      { kind: 'row.upgradeBreaker', rowId: ROW_PDX_1_1, level: 'g2' },
+      makeCtx(0),
+    );
+    expect(downgradeAttempt).toBe(atL1Final);
+    expect(downgradeAttempt.rows[ROW_PDX_1_1]?.breakerUpgrade).toBe('l1');
+    expect(downgradeAttempt.rows[ROW_PDX_1_1]?.breakerLimitMW).toBe(BALANCE.site1.l1RowBreakerMW);
+    expect(events).toEqual([]);
   });
 
   test('same-level re-upgrade is rejected: unchanged state, zero events', () => {
@@ -327,6 +357,32 @@ describe('applyAction row.upgradeBreaker (Beta B1.2, design §3.5.1)', () => {
     );
     expect(twiceUpgraded).toBe(onceUpgraded);
     expect(events).toEqual([]);
+  });
+
+  // Fix round 1: re-verifies the only legal path (none -> g2 -> l1) still
+  // works end to end and charges the two costs cumulatively ($10k then $15k).
+  test('the staged none -> g2 -> l1 path is legal and charges site1.rowBreakerUpgradeCents then site1.l1RowBreakerUpgradeCents', () => {
+    const { state: atG2, events: g2Events } = topologyRealModule.applyAction(
+      FIXTURE_STATE,
+      { kind: 'row.upgradeBreaker', rowId: ROW_PDX_1_3, level: 'g2' },
+      makeCtx(0),
+    );
+    expect(atG2.rows[ROW_PDX_1_3]?.breakerUpgrade).toBe('g2');
+    expect(atG2.rows[ROW_PDX_1_3]?.breakerLimitMW).toBe(BALANCE.site1.g2RowBreakerMW);
+    expect(g2Events).toEqual([
+      { kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.site1.rowBreakerUpgradeCents, refId: ROW_PDX_1_3 },
+    ]);
+
+    const { state: atL1, events: l1Events } = topologyRealModule.applyAction(
+      atG2,
+      { kind: 'row.upgradeBreaker', rowId: ROW_PDX_1_3, level: 'l1' },
+      makeCtx(0),
+    );
+    expect(atL1.rows[ROW_PDX_1_3]?.breakerUpgrade).toBe('l1');
+    expect(atL1.rows[ROW_PDX_1_3]?.breakerLimitMW).toBe(BALANCE.site1.l1RowBreakerMW);
+    expect(l1Events).toEqual([
+      { kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.site1.l1RowBreakerUpgradeCents, refId: ROW_PDX_1_3 },
+    ]);
   });
 
   test('is a no-op when the row does not exist', () => {

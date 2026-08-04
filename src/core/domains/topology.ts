@@ -217,7 +217,18 @@ export const topologyRealModule: DomainModule<TopologyState> = {
       case 'row.upgradeBreaker': {
         const row = state.rows[action.rowId];
         if (!row) return { state, events: [] };
-        if (row.breakerUpgrade === action.level) return { state, events: [] }; // same-level re-upgrade rejected — unchanged, no events
+
+        // Fix round 1 (review adjudication): strict progression, exactly
+        // like verdigris.purchaseTier's `tier !== current.tier + 1` guard —
+        // 'g2' is legal only from 'none', 'l1' only from 'g2'. This also
+        // subsumes the same-level reject (row.breakerUpgrade === action.level
+        // can never be a legal progression) and additionally blocks
+        // skip-ahead (none -> l1, which underpriced the l1 jump at the g2
+        // rate) and downgrade (l1 -> g2, which could cut a row's breaker
+        // capacity below its live draw) — neither was previously guarded.
+        const isLegalProgression =
+          (action.level === 'g2' && row.breakerUpgrade === 'none') || (action.level === 'l1' && row.breakerUpgrade === 'g2');
+        if (!isLegalProgression) return { state, events: [] };
 
         const breakerLimitMW = action.level === 'g2' ? BALANCE.site1.g2RowBreakerMW : BALANCE.site1.l1RowBreakerMW;
         const costCents = action.level === 'g2' ? BALANCE.site1.rowBreakerUpgradeCents : BALANCE.site1.l1RowBreakerUpgradeCents;
