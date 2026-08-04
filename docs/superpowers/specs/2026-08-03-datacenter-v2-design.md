@@ -182,10 +182,22 @@ src/
 - **Light event system** (heat waves, GPU gluts, contract floods) — build last, keep sparse.
 - Deferred: staff night-shift scheduling; multiplayer; prestige; procedural maps.
 
-### 9.6 Review round 1
+### 9.6 Visualization & animation (new)
+- The room view is a **2D animated scene**, not just cards: staff avatars physically walk to job sites (simple waypoint pathing), work animations play at the rack/unit, and **progress bars** float over active work orders (and over racks under construction/repair). Trucks/freight for deliveries and cross-site moves may appear at the loading dock (stretch).
+- Requirement: the scene is a *view* of sim state, never a source of truth — job completion is sim-time-driven; animations are cosmetic interpolation. Offline catch-up needs no animation replay.
+- **Open question for review round 2**: renderer for the scene layer (PixiJS v8 embedded canvas vs hand-rolled canvas2d) and art direction (clean vector/schematic style consistent with Verdigris "precision instrument" brand vs pixel-art warmth). The v1 "no engine" decision predates this requirement and may be revisited for the scene layer only; dashboard/panels stay DOM.
+
+### 9.7 Asset management & budget (new)
+- **Asset registry**: every physical thing (rack, GPU sled, cooling unit, tool, spare part, fiber segment) is a tracked asset with id, tier/model, purchase date/price, location, condition, warranty, book value (depreciation schedule), and history. Asset ledger UI with filters; resale/salvage flows read book value; obsolescence (hardware generations) operates on the registry.
+- **Budget system**: monthly P&L (revenue, power, leases, salaries, maintenance, depreciation), capex/opex breakdown, cash-flow forecast based on current contracts/costs, and player-set budget envelopes per category with alerts when forecast exceeds envelope (decision-support, not hard caps). This is the CFO layer that makes scaling legible.
+
+### 9.8 Modular construction mandate (binding on implementation planning)
+The game must be built as **independent modules with typed contracts**, connected late — not one monolith. Rationale: parallel development by multiple agents/teams, isolated troubleshooting, feature addition without cross-system breakage. Candidate seams (to be formalized by the phase-2 decomposition round): sim domains (power, thermal/cooling, contracts/SLA, workforce/jobs, economy/budget, assets, construction, network) as separate reducers composed by an orchestrating tick; presentation modules (dashboard UI, scene renderer, charts, away report) consuming read-only selectors and emitting actions; infrastructure (save/migrate, catch-up, logging, RNG) as leaf libraries. Each module: own test suite, own fixtures, explicit interface file, no reaching into another module's internals.
+
+### 9.9 Review round 1
 Both adversarial reviews (game design + architecture) returned findings; all resolutions are recorded in `docs/superpowers/reviews/2026-08-03-spec-review-round1.md` and are binding on implementation. Highlights: hashed per-decision randomness (no sequential PRNG stream), exact per-cycle pattern aggregates for wear/heat (no coarse-tick exploit), interval-based discrete transitions (SLA, lease abandonment), visibilitychange routed through catch-up, phased **alpha slice** before full scope, Signals+staff = offline protection.
 
-### 9.7 Delivery phasing
+### 9.10 Delivery phasing
 - **Alpha (first playable, ship to a preview URL)**: 1 site, founder does all labor, lease-only rooms, 2 rack tiers (AC1, G1), 2 contract archetypes (Inference, Batch), EV2 + Signals, in-room rack moves, basic cooling units, saves + offline catch-up + away report, brand skin. Playtest gate here.
 - **Beta**: staff hiring + tools + contractor fallback, buy/build rooms + construction, G2/L1 tiers, training/research contracts, Orchestration, full moves, hardware generations, power pricing.
 - **1.0 (verdigris.co)**: multi-site + map + geography staffing, networking, blueprints, events, milestones polish, SFX.
