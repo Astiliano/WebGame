@@ -142,11 +142,44 @@ function drawEntity(ctx: CanvasRenderingContext2D, entity: SceneEntity): void {
   drawProgressBar(ctx, entity);
 }
 
+const ROOM_OUTLINE_MARGIN = 8;
+
+// The "digital twin" schematic (design §6.2) needs a visible room boundary
+// — without one, racks/slots read as unlabeled boxes floating in a black
+// void (exactly the owner's "no art at all" complaint, task-B6.0-brief.md
+// item 1). A tight bounding rect around every entity's box, inset by a
+// small margin, drawn once before the entity loop below — no separate
+// save/restore pair needed (each entity draw already wraps its own).
+function drawRoomOutline(ctx: CanvasRenderingContext2D, entities: SceneEntity[]): void {
+  if (entities.length === 0) return;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const entity of entities) {
+    minX = Math.min(minX, entity.x);
+    minY = Math.min(minY, entity.y);
+    maxX = Math.max(maxX, entity.x + entity.w);
+    maxY = Math.max(maxY, entity.y + entity.h);
+  }
+
+  ctx.strokeStyle = SCENE_COLORS.border;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([]);
+  ctx.strokeRect(
+    minX - ROOM_OUTLINE_MARGIN,
+    minY - ROOM_OUTLINE_MARGIN,
+    maxX - minX + ROOM_OUTLINE_MARGIN * 2,
+    maxY - minY + ROOM_OUTLINE_MARGIN * 2,
+  );
+}
+
 export function render(ctx2d: CanvasRenderingContext2D, entities: SceneEntity[], dpr: number): void {
   const canvas = ctx2d.canvas;
   ctx2d.save();
   ctx2d.clearRect(0, 0, canvas.width, canvas.height);
   ctx2d.scale(dpr, dpr);
+  drawRoomOutline(ctx2d, entities);
   for (const entity of entities) {
     drawEntity(ctx2d, entity);
   }

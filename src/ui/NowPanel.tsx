@@ -25,6 +25,7 @@ import type { SiteId } from '@core/ids';
 import type { Offer } from '@core/domains/contracts';
 import type { WorkOrder } from '@core/domains/workforce';
 import type { GameState } from '@core/types';
+import { alertSubjectLabel, envelopeCategoryLabel, incidentCopy, offerLabel, unacknowledgedIncidentsCopy, workOrderCopy } from './format';
 import { onActivateKey } from './keyboardActivation';
 import { useGameSelector, useGameStore } from './store/GameStore';
 
@@ -58,8 +59,21 @@ export function NowPanel({ siteId }: { siteId: SiteId }) {
   const data = useGameSelector(useCallback((s: GameState) => selectNowPanelData(s, siteId), [siteId]));
   // Incidents themselves (for snooze/acknowledge) — separate selector call
   // since selectActiveIncidents needs "now" (design §6.1's ack-model
-  // applies per incident, not to the aggregate count above).
-  const incidents = useGameSelector(useCallback((s: GameState) => selectActiveIncidents(s, s.meta.tick), []));
+  // applies per incident, not to the aggregate count above). Human copy
+  // (incidentCopy + alertSubjectLabel) is resolved here, at selector time,
+  // where the full GameState is in scope for the topology/asset/contract
+  // joins alertSubjectLabel needs — the component below renders `copy`
+  // only, never `incident.kind`/`incident.refId` directly.
+  const incidents = useGameSelector(
+    useCallback(
+      (s: GameState) =>
+        selectActiveIncidents(s, s.meta.tick).map((incident) => ({
+          incident,
+          copy: incidentCopy(incident, alertSubjectLabel(s, incident.kind, incident.refId)),
+        })),
+      [],
+    ),
+  );
   const store = useGameStore();
   const [snoozedUntil, setSnoozedUntil] = useState<Partial<Record<string, number>>>({});
 
@@ -80,61 +94,80 @@ export function NowPanel({ siteId }: { siteId: SiteId }) {
       <h2>Now</h2>
 
       <ul class="vg-now-panel-section" aria-label="Blocked jobs">
-        {visibleBlockedJobs.map((job) => (
-          <li key={job.id} data-testid={`blocked-job-${job.id}`}>
-            <span>
-              {job.payload.kind} ({job.spendAuth})
-            </span>
-            <button
-              type="button"
-              data-testid={`snooze-blocked-job-${job.id}`}
-              onClick={snooze(`blocked-job:${job.id}`)}
-              onKeyDown={onActivateKey(snooze(`blocked-job:${job.id}`))}
-            >
-              Snooze
-            </button>
+        {visibleBlockedJobs.length === 0 ? (
+          <li class="vg-empty-state" aria-hidden="true">
+            No blocked jobs.
           </li>
-        ))}
+        ) : (
+          visibleBlockedJobs.map((job) => (
+            <li key={job.id} data-testid={`blocked-job-${job.id}`}>
+              <span>{workOrderCopy(job)}</span>
+              <button
+                type="button"
+                class="vg-btn"
+                data-testid={`snooze-blocked-job-${job.id}`}
+                onClick={snooze(`blocked-job:${job.id}`)}
+                onKeyDown={onActivateKey(snooze(`blocked-job:${job.id}`))}
+              >
+                Snooze
+              </button>
+            </li>
+          ))
+        )}
       </ul>
 
       <ul class="vg-now-panel-section" aria-label="Budget envelope prompts">
-        {visibleBreaches.map((category) => (
-          <li key={category} data-testid={`envelope-prompt-${category}`}>
-            <span>{category} envelope over cap — reallocate?</span>
-            <button
-              type="button"
-              data-testid={`snooze-envelope-${category}`}
-              onClick={snooze(`envelope:${category}`)}
-              onKeyDown={onActivateKey(snooze(`envelope:${category}`))}
-            >
-              Snooze
-            </button>
+        {visibleBreaches.length === 0 ? (
+          <li class="vg-empty-state" aria-hidden="true">
+            No budget envelopes need re-allocation.
           </li>
-        ))}
+        ) : (
+          visibleBreaches.map((category) => (
+            <li key={category} data-testid={`envelope-prompt-${category}`}>
+              <span>{envelopeCategoryLabel(category)} envelope over cap — reallocate?</span>
+              <button
+                type="button"
+                class="vg-btn"
+                data-testid={`snooze-envelope-${category}`}
+                onClick={snooze(`envelope:${category}`)}
+                onKeyDown={onActivateKey(snooze(`envelope:${category}`))}
+              >
+                Snooze
+              </button>
+            </li>
+          ))
+        )}
       </ul>
 
       <ul class="vg-now-panel-section" aria-label="Expiring board offers">
-        {visibleExpiring.map((offer) => (
-          <li key={offer.id} data-testid={`expiring-offer-${offer.id}`}>
-            <span>{offer.archetype} offer expiring soon</span>
-            <button
-              type="button"
-              data-testid={`snooze-expiring-offer-${offer.id}`}
-              onClick={snooze(`expiring-offer:${offer.id}`)}
-              onKeyDown={onActivateKey(snooze(`expiring-offer:${offer.id}`))}
-            >
-              Snooze
-            </button>
+        {visibleExpiring.length === 0 ? (
+          <li class="vg-empty-state" aria-hidden="true">
+            No offers expiring soon.
           </li>
-        ))}
+        ) : (
+          visibleExpiring.map((offer) => (
+            <li key={offer.id} data-testid={`expiring-offer-${offer.id}`}>
+              <span>{offerLabel(offer)} — expiring soon</span>
+              <button
+                type="button"
+                class="vg-btn"
+                data-testid={`snooze-expiring-offer-${offer.id}`}
+                onClick={snooze(`expiring-offer:${offer.id}`)}
+                onKeyDown={onActivateKey(snooze(`expiring-offer:${offer.id}`))}
+              >
+                Snooze
+              </button>
+            </li>
+          ))
+        )}
       </ul>
 
       <div class="vg-now-panel-incidents" aria-label="Unacknowledged incidents">
         <span class="vg-mono" data-testid="unacknowledged-count">
-          {data.unacknowledgedCount}
+          {unacknowledgedIncidentsCopy(data.unacknowledgedCount)}
         </span>
         <ul>
-          {incidents.map((incident) => {
+          {incidents.map(({ incident, copy }) => {
             // I3: incidents.ts's IncidentsAction is real now (T4.4 landed) —
             // dispatch the real incident.acknowledge/incident.snooze
             // actions (was a placeholder no-op, task-T6.5/T6.6-brief.md).
@@ -154,9 +187,10 @@ export function NowPanel({ siteId }: { siteId: SiteId }) {
             };
             return (
               <li key={incident.id} data-testid={`incident-${incident.id}`}>
-                <span>{incident.kind}</span>
+                <span>{copy}</span>
                 <button
                   type="button"
+                  class="vg-btn"
                   data-testid={`snooze-incident-${incident.id}`}
                   onClick={snoozeIncident}
                   onKeyDown={onActivateKey(snoozeIncident)}
@@ -165,6 +199,7 @@ export function NowPanel({ siteId }: { siteId: SiteId }) {
                 </button>
                 <button
                   type="button"
+                  class="vg-btn"
                   data-testid={`acknowledge-incident-${incident.id}`}
                   onClick={acknowledge}
                   onKeyDown={onActivateKey(acknowledge)}

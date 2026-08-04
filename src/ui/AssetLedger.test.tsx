@@ -73,7 +73,10 @@ describe('AssetLedger columns', () => {
     expect(row.textContent).toContain('AC1');
     expect(screen.getByTestId(`asset-condition-${RACK_AC1_1}`).className).toContain('vg-state-ok');
     expect(screen.getByTestId(`asset-age-${RACK_AC1_1}`).textContent).toBe('43200');
-    expect(screen.getByTestId(`asset-location-${RACK_AC1_1}`).textContent).toContain('slot-row-pdx-1-1-1');
+    // Human copy (task-B6.0-brief.md), never the raw slot id: rack-ac1-1
+    // sits in row 1's first slot -> "Row 1 · Slot 1" (format.ts's slotLabel).
+    expect(screen.getByTestId(`asset-location-${RACK_AC1_1}`).textContent).toBe('Row 1 · Slot 1');
+    expect(screen.getByTestId(`asset-location-${RACK_AC1_1}`).textContent).not.toContain('slot-row-pdx');
     const bookValue = screen.getByTestId(`asset-book-value-${RACK_AC1_1}`);
     expect(bookValue.className).toContain('vg-mono');
     expect(bookValue.textContent).toBe('$4000.00'); // purchaseCents 800_000 * 0.5 (currentGen book value) = 400_000c

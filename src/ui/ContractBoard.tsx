@@ -19,11 +19,11 @@ import { selectOnlineRacksInRoom } from '@core/selectors/assets';
 import { selectBoardOffers } from '@core/selectors/contracts';
 import { selectAllSiteIds } from '@core/selectors/topology';
 import { selectPowerVisible } from '@core/selectors/verdigris';
-import { TICKS_PER_DAY, TICKS_PER_HOUR } from '@core/sim-time';
 import type { GameState } from '@core/types';
 import { buildScene } from '@scene/renderer';
 import { hitTest, toCanvasCoords } from './dnd/canvas-hit-test';
 import { attachDrag } from './dnd/pointer-drag';
+import { contractLabel, durationFmt, offerLabel, rackLabel } from './format';
 import { onActivateKey } from './keyboardActivation';
 import type { SceneAction } from './RoomTable';
 import { useGameSelector, useGameStore } from './store/GameStore';
@@ -32,6 +32,10 @@ interface ContractBoardData {
   offers: Offer[];
   activeContracts: ActiveContract[];
   onlineRackIds: RackId[];
+  // Precomputed here (selection time, full GameState in scope) rather than
+  // re-derived per render — rackLabel needs topology/asset joins format.ts
+  // functions expect a full state for.
+  rackLabels: Record<RackId, string>;
   currentTick: number;
   powerVisible: boolean;
 }
@@ -42,20 +46,15 @@ function byContractId(a: ActiveContract, b: ActiveContract): number {
 
 function selectContractBoardData(s: GameState, roomId: RoomId): ContractBoardData {
   const activeSiteId = selectAllSiteIds(s)[0] ?? null;
+  const onlineRackIds = selectOnlineRacksInRoom(s, roomId);
   return {
     offers: selectBoardOffers(s),
     activeContracts: Object.values(s.contracts.active).sort(byContractId),
-    onlineRackIds: selectOnlineRacksInRoom(s, roomId),
+    onlineRackIds,
+    rackLabels: Object.fromEntries(onlineRackIds.map((id) => [id, rackLabel(s, id)])),
     currentTick: s.meta.tick,
     powerVisible: activeSiteId === null ? false : selectPowerVisible(s, activeSiteId),
   };
-}
-
-function formatDuration(ticks: number): string {
-  if (ticks <= 0) return 'Expired';
-  const days = Math.floor(ticks / TICKS_PER_DAY);
-  const hours = Math.floor((ticks % TICKS_PER_DAY) / TICKS_PER_HOUR);
-  return `${String(days)}d ${String(hours)}h`;
 }
 
 function patternForArchetype(archetype: Offer['archetype']): readonly number[] {
@@ -111,102 +110,111 @@ export function ContractBoard({ roomId }: { roomId: RoomId }) {
   return (
     <section class="vg-contract-board" aria-label="Contract board">
       <h2>Board Offers</h2>
-      <ul class="vg-offer-list">
-        {data.offers.map((offer) => {
-          const acceptOffer = () => {
-            store.dispatch({ kind: 'contract.accept', offerId: offer.id });
-          };
-          return (
-            <li
-              key={offer.id}
-              data-testid={`offer-row-${offer.id}`}
-              onMouseEnter={() => {
-                setHoveredOfferId(offer.id);
-              }}
-              onMouseLeave={() => {
-                setHoveredOfferId(null);
-              }}
-              onFocus={() => {
-                setHoveredOfferId(offer.id);
-              }}
-              onBlur={() => {
-                setHoveredOfferId(null);
-              }}
-            >
-              <span>
-                {offer.archetype} / {offer.workloadClass} / {offer.requiredTier}
-              </span>
-              <span class="vg-mono">${(offer.ratePerHourCents / 100).toFixed(2)}/hr</span>
-              <span class="vg-mono" data-testid={`offer-expiry-${offer.id}`}>
-                {formatDuration(offer.expiresAtTick - data.currentTick)}
-              </span>
-              <button type="button" data-testid={`accept-${offer.id}`} onClick={acceptOffer} onKeyDown={onActivateKey(acceptOffer)}>
-                Accept
-              </button>
-              {data.powerVisible && hoveredOfferId === offer.id && (
-                <p class="vg-mono" data-testid={`offer-pattern-${offer.id}`}>
-                  {patternPeekText(offer)}
-                </p>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+      {data.offers.length === 0 ? (
+        <p class="vg-empty-state">No offers on the board right now — check back soon.</p>
+      ) : (
+        <ul class="vg-offer-list">
+          {data.offers.map((offer) => {
+            const acceptOffer = () => {
+              store.dispatch({ kind: 'contract.accept', offerId: offer.id });
+            };
+            return (
+              <li
+                key={offer.id}
+                class="vg-offer-card"
+                data-testid={`offer-row-${offer.id}`}
+                onMouseEnter={() => {
+                  setHoveredOfferId(offer.id);
+                }}
+                onMouseLeave={() => {
+                  setHoveredOfferId(null);
+                }}
+                onFocus={() => {
+                  setHoveredOfferId(offer.id);
+                }}
+                onBlur={() => {
+                  setHoveredOfferId(null);
+                }}
+              >
+                <span>{offerLabel(offer)}</span>
+                <span class="vg-mono" data-testid={`offer-expiry-${offer.id}`}>
+                  {durationFmt(offer.expiresAtTick - data.currentTick)} left
+                </span>
+                <button type="button" class="vg-btn vg-btn-primary" data-testid={`accept-${offer.id}`} onClick={acceptOffer} onKeyDown={onActivateKey(acceptOffer)}>
+                  Accept
+                </button>
+                {data.powerVisible && hoveredOfferId === offer.id && (
+                  <p class="vg-mono" data-testid={`offer-pattern-${offer.id}`}>
+                    {patternPeekText(offer)}
+                  </p>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
 
       <h2>Active Contracts</h2>
-      <ul class="vg-active-contract-list">
-        {data.activeContracts.map((contract) => {
-          const isPlaced = contract.placements.length > 0;
-          const action: SceneAction = isPlaced ? 'migrate' : 'assign';
-          const label = isPlaced ? 'Migrate' : 'Assign';
-          const selectedRack = selectedRackByContract[contract.id] ?? data.onlineRackIds[0] ?? null;
+      {data.activeContracts.length === 0 ? (
+        <p class="vg-empty-state">No active contracts yet — accept an offer above to get started.</p>
+      ) : (
+        <ul class="vg-active-contract-list">
+          {data.activeContracts.map((contract, index) => {
+            const isPlaced = contract.placements.length > 0;
+            const action: SceneAction = isPlaced ? 'migrate' : 'assign';
+            const label = isPlaced ? 'Migrate' : 'Assign';
+            const selectedRack = selectedRackByContract[contract.id] ?? data.onlineRackIds[0] ?? null;
 
-          const assignToSelectedRack = () => {
-            if (selectedRack === null) return;
-            store.dispatch({ kind: 'contract.assign', contractId: contract.id, rackId: selectedRack });
-          };
+            const assignToSelectedRack = () => {
+              if (selectedRack === null) return;
+              store.dispatch({ kind: 'contract.assign', contractId: contract.id, rackId: selectedRack });
+            };
 
-          return (
-            <li
-              key={contract.id}
-              data-testid={`drag-source-${contract.id}`}
-              ref={(el) => {
-                if (el) dragSourceRefs.current.set(contract.id, el);
-                else dragSourceRefs.current.delete(contract.id);
-              }}
-            >
-              <span class="vg-mono">{contract.id}</span>
-              {data.onlineRackIds.length > 0 && selectedRack !== null && (
-                <>
-                  <select
-                    data-testid={`assign-target-${contract.id}`}
-                    value={selectedRack}
-                    onChange={(event) => {
-                      const value = rackId(event.currentTarget.value);
-                      setSelectedRackByContract((prev) => ({ ...prev, [contract.id]: value }));
-                    }}
-                  >
-                    {data.onlineRackIds.map((id) => (
-                      <option key={id} value={id}>
-                        {id}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    data-scene-action={action}
-                    data-testid={`assign-${contract.id}`}
-                    onClick={assignToSelectedRack}
-                    onKeyDown={onActivateKey(assignToSelectedRack)}
-                  >
-                    {label}
-                  </button>
-                </>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+            return (
+              <li
+                key={contract.id}
+                class="vg-contract-card"
+                data-testid={`drag-source-${contract.id}`}
+                ref={(el) => {
+                  if (el) dragSourceRefs.current.set(contract.id, el);
+                  else dragSourceRefs.current.delete(contract.id);
+                }}
+              >
+                <span>{contractLabel(contract, index + 1)}</span>
+                {data.onlineRackIds.length > 0 && selectedRack !== null && (
+                  <>
+                    <select
+                      class="vg-select"
+                      data-testid={`assign-target-${contract.id}`}
+                      value={selectedRack}
+                      onChange={(event) => {
+                        const value = rackId(event.currentTarget.value);
+                        setSelectedRackByContract((prev) => ({ ...prev, [contract.id]: value }));
+                      }}
+                    >
+                      {data.onlineRackIds.map((id) => (
+                        <option key={id} value={id}>
+                          {data.rackLabels[id] ?? 'Rack'}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      class="vg-btn"
+                      data-scene-action={action}
+                      data-testid={`assign-${contract.id}`}
+                      onClick={assignToSelectedRack}
+                      onKeyDown={onActivateKey(assignToSelectedRack)}
+                    >
+                      {label}
+                    </button>
+                  </>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </section>
   );
 }

@@ -17,6 +17,7 @@ import { selectBreakerTripped } from '@core/selectors/power';
 import { selectActiveIncidents } from '@core/selectors/incidents';
 import { TICKS_PER_MINUTE } from '@core/sim-time';
 import type { GameState } from '@core/types';
+import { alertSubjectLabel, eventCopy } from './format';
 import { useGameSelector } from './store/GameStore';
 
 // UI-owned notification-fatigue tuning, not a BALANCE/game-economy
@@ -27,6 +28,11 @@ const DEBOUNCE_WINDOW_TICKS = 5 * TICKS_PER_MINUTE;
 interface AlertCondition {
   kind: string;
   refId: string;
+  // Human copy resolved at selection time (has access to full GameState
+  // for the topology/asset/contract joins alertSubjectLabel needs) — the
+  // ONLY text this component ever renders for an entry (design B6.0: no
+  // raw kind/refId strings in the DOM).
+  copy: string;
 }
 
 interface AlertEntry extends AlertCondition {
@@ -35,7 +41,10 @@ interface AlertEntry extends AlertCondition {
   active: boolean;
 }
 
-function conditionKey(c: AlertCondition): string {
+// Dedupe/flapping key stays kind:refId (raw, but never rendered — see
+// AlertEntry.copy) so re-triggers of the identical underlying condition
+// keep coalescing into the same entry the way they always have.
+function conditionKey(c: Pick<AlertCondition, 'kind' | 'refId'>): string {
   return `${c.kind}:${c.refId}`;
 }
 
@@ -43,10 +52,18 @@ function selectActiveAlertConditions(s: GameState): AlertCondition[] {
   const conditions: AlertCondition[] = [];
 
   for (const room of Object.values(s.topology.rooms)) {
-    if (selectRoomOverTemp(s, room.id)) conditions.push({ kind: 'thermal.overTemp', refId: room.id });
+    if (selectRoomOverTemp(s, room.id)) {
+      conditions.push({ kind: 'thermal.overTemp', refId: room.id, copy: eventCopy('thermal.overTemp', alertSubjectLabel(s, 'thermal.overTemp', room.id)) });
+    }
   }
   for (const row of Object.values(s.topology.rows)) {
-    if (selectBreakerTripped(s, row.id)) conditions.push({ kind: 'power.breakerTripped', refId: row.id });
+    if (selectBreakerTripped(s, row.id)) {
+      conditions.push({
+        kind: 'power.breakerTripped',
+        refId: row.id,
+        copy: eventCopy('power.breakerTripped', alertSubjectLabel(s, 'power.breakerTripped', row.id)),
+      });
+    }
   }
   // I3: incidents.ts's real Incident shape landed (T4.4) — read its real
   // `kind`/`refId` fields directly (was a defensive `as unknown` read
@@ -57,7 +74,7 @@ function selectActiveAlertConditions(s: GameState): AlertCondition[] {
   // re-trigger of the same underlying condition mints a brand new
   // incident id).
   for (const incident of selectActiveIncidents(s, s.meta.tick)) {
-    conditions.push({ kind: incident.kind, refId: incident.refId });
+    conditions.push({ kind: incident.kind, refId: incident.refId, copy: eventCopy(incident.kind, alertSubjectLabel(s, incident.kind, incident.refId)) });
   }
 
   return conditions.sort((a, b) => (conditionKey(a) < conditionKey(b) ? -1 : conditionKey(a) > conditionKey(b) ? 1 : 0));
@@ -105,17 +122,20 @@ export function AlertFeed() {
 
   return (
     <div class="vg-alert-feed" role="status" aria-label="Alerts">
-      {visible.map((entry) => (
-        <div key={conditionKey(entry)} class="vg-alert-entry vg-state-alert" data-testid={`alert-entry-${conditionKey(entry)}`}>
-          <span>{entry.kind}</span>
-          <span class="vg-mono">{entry.refId}</span>
-          {entry.count > 1 && (
-            <span class="vg-mono" data-testid={`alert-count-${conditionKey(entry)}`}>
-              ×{entry.count}
-            </span>
-          )}
-        </div>
-      ))}
+      {visible.length === 0 ? (
+        <p class="vg-alert-feed-empty vg-empty-state">All systems normal — no active alerts.</p>
+      ) : (
+        visible.map((entry) => (
+          <div key={conditionKey(entry)} class="vg-alert-entry vg-state-alert" data-testid={`alert-entry-${conditionKey(entry)}`}>
+            <span>{entry.copy}</span>
+            {entry.count > 1 && (
+              <span class="vg-mono" data-testid={`alert-count-${conditionKey(entry)}`}>
+                ×{entry.count}
+              </span>
+            )}
+          </div>
+        ))
+      )}
     </div>
   );
 }

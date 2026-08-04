@@ -1,5 +1,5 @@
 /* Shell layout (design §6.1, task-T6.2-brief.md). Every color is a brand
-   token from theme.css — no hardcoded hex values. */
+   token from tokens.css — no hardcoded hex values. */
 
 .vg-app {
   display: flex;
@@ -248,4 +248,230 @@
   border-radius: var(--vg-radius);
   padding: var(--vg-space-6);
   box-shadow: 0 0 0 100vmax rgba(9, 9, 11, 0.7); /* backdrop — rgba of --vg-surface-0 (zinc-950) at ~70% */
+}
+
+/* ---------------------------------------------------------------------
+   Design system pass (task-B6.0-brief.md): shared button/select/card/
+   list/empty-state primitives, on tokens.css only — no ad-hoc hex here.
+   Every panel this task touches (ContractBoard, AlertFeed, NowPanel,
+   WorkOrderPanel, AssetLedger) consumes these classes rather than relying
+   on unstyled <button>/<select>/<ul> browser defaults.
+   --------------------------------------------------------------------- */
+
+/* Shared control primitives */
+.vg-btn {
+  background: var(--vg-surface-2);
+  border: 1px solid var(--vg-border);
+  border-radius: var(--vg-radius);
+  color: var(--vg-text);
+  font-family: var(--vg-font-body);
+  font-size: 0.875rem;
+  padding: var(--vg-space-2) var(--vg-space-3);
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease;
+}
+
+.vg-btn:hover:not(:disabled) {
+  border-color: var(--vg-teal-dim);
+}
+
+.vg-btn:focus-visible {
+  outline: 2px solid var(--vg-teal);
+  outline-offset: 1px;
+}
+
+.vg-btn:disabled {
+  color: var(--vg-text-muted);
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+/* The accent (teal) button — reserved for the single primary action per
+   list row (e.g. ContractBoard's Accept) so accent coverage stays inside
+   design §6.7's <=30% budget rather than every button competing for it. */
+.vg-btn-primary {
+  background: var(--vg-teal);
+  border-color: var(--vg-teal);
+  color: var(--vg-surface-0);
+  font-weight: 600;
+}
+
+.vg-btn-primary:hover:not(:disabled) {
+  background: var(--vg-teal-dim);
+  border-color: var(--vg-teal-dim);
+}
+
+.vg-select {
+  background: var(--vg-surface-2);
+  border: 1px solid var(--vg-border);
+  border-radius: var(--vg-radius);
+  color: var(--vg-text);
+  font-family: var(--vg-font-body);
+  font-size: 0.875rem;
+  padding: var(--vg-space-1) var(--vg-space-2);
+}
+
+.vg-select:focus-visible {
+  outline: 2px solid var(--vg-teal);
+  outline-offset: 1px;
+}
+
+/* Quiet, non-alarming empty-state copy — every list this task touches
+   (offer board, active contracts, alert feed, Now Panel sections, work
+   orders, asset ledger) shows one of these instead of rendering nothing
+   or dead space. */
+.vg-empty-state {
+  color: var(--vg-text-muted);
+  font-size: 0.875rem;
+  font-style: italic;
+  margin: var(--vg-space-2) 0;
+}
+
+/* Card list resets — every <ul>/<li> touched by this task loses browser
+   bullet/default-list chrome and gets 4px-grid card spacing instead. */
+.vg-offer-list,
+.vg-active-contract-list,
+.vg-work-order-panel,
+.vg-now-panel-section {
+  list-style: none;
+  margin: 0 0 var(--vg-space-4);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--vg-space-2);
+}
+
+.vg-offer-card,
+.vg-contract-card,
+.vg-work-order-card {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--vg-space-3);
+  background: var(--vg-surface-2);
+  border: 1px solid var(--vg-border);
+  border-radius: var(--vg-radius);
+  padding: var(--vg-space-2) var(--vg-space-3);
+}
+
+.vg-now-panel-section li:not(.vg-empty-state) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vg-space-2);
+  background: var(--vg-surface-2);
+  border: 1px solid var(--vg-border);
+  border-radius: var(--vg-radius);
+  padding: var(--vg-space-2) var(--vg-space-3);
+}
+
+.vg-now-panel-incidents ul {
+  list-style: none;
+  margin: var(--vg-space-2) 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--vg-space-2);
+}
+
+.vg-now-panel-incidents li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--vg-space-2);
+  background: var(--vg-surface-2);
+  border: 1px solid var(--vg-alert-dim);
+  border-radius: var(--vg-radius);
+  padding: var(--vg-space-2) var(--vg-space-3);
+}
+
+.vg-now-panel-incidents .vg-mono[data-testid='unacknowledged-count'] {
+  display: block;
+  color: var(--vg-text-muted);
+  font-size: 0.8125rem;
+  margin-bottom: var(--vg-space-1);
+}
+
+/* Alert feed strip (purple-magenta "Energy" region per design §6.7) */
+.vg-alert-feed {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vg-space-1);
+}
+
+.vg-alert-entry {
+  display: flex;
+  align-items: center;
+  gap: var(--vg-space-2);
+  background: var(--vg-surface-1);
+  border: 1px solid var(--vg-alert-dim);
+  border-radius: var(--vg-radius);
+  padding: var(--vg-space-1) var(--vg-space-3);
+  font-size: 0.875rem;
+}
+
+.vg-alert-feed-empty {
+  padding: var(--vg-space-1) var(--vg-space-3);
+}
+
+/* Asset ledger */
+.vg-asset-ledger-type-filter {
+  display: flex;
+  align-items: center;
+  gap: var(--vg-space-2);
+  margin: var(--vg-space-2) 0;
+  color: var(--vg-text-muted);
+  font-size: 0.8125rem;
+}
+
+.vg-asset-ledger-bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--vg-space-2);
+  margin-bottom: var(--vg-space-2);
+}
+
+.vg-asset-ledger-views button {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  color: var(--vg-text-muted);
+  font-family: var(--vg-font-heading);
+  padding: var(--vg-space-1) 0;
+  cursor: pointer;
+}
+
+.vg-asset-ledger-views button[aria-selected='true'] {
+  color: var(--vg-teal);
+  border-bottom-color: var(--vg-teal);
+}
+
+.vg-asset-ledger-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.vg-asset-ledger-scroll td,
+.vg-room-table td,
+.vg-room-table th,
+.vg-budget-envelope-table td,
+.vg-budget-envelope-table th {
+  padding: var(--vg-space-1) var(--vg-space-2);
+  border-bottom: 1px solid var(--vg-border);
+  text-align: left;
+}
+
+/* Scene view (design §6.2): the hover label is the ONLY visible text the
+   canvas overlay ever renders — a small DPI-crisp tag near the hovered/
+   selected entity, never an always-on per-entity box. */
+.vg-room-scene-hover-label {
+  background: var(--vg-surface-1);
+  border: 1px solid var(--vg-teal-dim);
+  border-radius: var(--vg-radius);
+  color: var(--vg-text);
+  font-size: 0.75rem;
+  padding: var(--vg-space-1) var(--vg-space-2);
+  white-space: nowrap;
+  transform: translateY(-100%);
 }

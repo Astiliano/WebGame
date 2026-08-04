@@ -89,6 +89,7 @@ export function DebugPanel() {
 
       <button
         type="button"
+        class="vg-btn"
         data-testid="download-replay-bundle"
         onClick={downloadReplayBundle}
         onKeyDown={onActivateKey(downloadReplayBundle)}

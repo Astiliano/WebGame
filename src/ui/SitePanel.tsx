@@ -11,6 +11,7 @@ import type { Room } from '@core/domains/topology';
 import { selectAllSiteIds } from '@core/selectors/topology';
 import type { GameState } from '@core/types';
 import { playUiClick } from '@audio/sfx';
+import { roomLabel } from './format';
 import { onActivateKey } from './keyboardActivation';
 import { useGameSelector } from './store/GameStore';
 import type { CenterDestination } from './App';
@@ -27,11 +28,6 @@ function roomsForSite(rooms: GameState['topology']['rooms'], siteId: SiteId): Ro
   return Object.values(rooms)
     .filter((room) => room.siteId === siteId)
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-}
-
-function roomLabel(room: Room): string {
-  const kind = room.isStarterRoom ? 'Starter room' : room.acquisition;
-  return `${kind} — ${room.status}`;
 }
 
 export function SitePanel({

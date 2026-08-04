@@ -108,6 +108,7 @@ interface MockCtx2D {
   roundRect: ReturnType<typeof vi.fn>;
   arc: ReturnType<typeof vi.fn>;
   fillRect: ReturnType<typeof vi.fn>;
+  strokeRect: ReturnType<typeof vi.fn>;
   setLineDash: ReturnType<typeof vi.fn>;
   fillStyle: string;
   strokeStyle: string;
@@ -127,6 +128,7 @@ function createMockCtx(width = 800, height = 600): MockCtx2D {
     roundRect: vi.fn(),
     arc: vi.fn(),
     fillRect: vi.fn(),
+    strokeRect: vi.fn(),
     setLineDash: vi.fn(),
     fillStyle: '',
     strokeStyle: '',
@@ -217,5 +219,29 @@ describe('render (smoke, 90-sprite fixture)', () => {
 
     expect(mock.arc).toHaveBeenCalledTimes(1);
     expect(mock.roundRect).not.toHaveBeenCalled();
+  });
+
+  // Regression (task-B6.0-brief.md item 1): the scene used to have no room
+  // boundary at all — racks/slots floated as unbounded boxes. A single
+  // strokeRect, tightly bounding every entity's box plus a small margin,
+  // gives the schematic a visible room outline.
+  it('draws a room-outline strokeRect bounding all entities, with a margin, when entities exist', () => {
+    const mock = createMockCtx();
+    const entities: SceneEntity[] = [
+      { id: 'a', kind: 'rack', x: 0, y: 0, w: 40, h: 40, state: 'ok' },
+      { id: 'b', kind: 'rack', x: 100, y: 60, w: 40, h: 40, state: 'ok' },
+    ];
+
+    render(asCtx(mock), entities, 1);
+
+    expect(mock.strokeRect).toHaveBeenCalledTimes(1);
+    // Bounds: x in [0, 140], y in [0, 100] -> outlined with an 8px margin.
+    expect(mock.strokeRect).toHaveBeenCalledWith(-8, -8, 156, 116);
+  });
+
+  it('draws no room-outline strokeRect for an empty entity list', () => {
+    const mock = createMockCtx();
+    render(asCtx(mock), [], 1);
+    expect(mock.strokeRect).not.toHaveBeenCalled();
   });
 });

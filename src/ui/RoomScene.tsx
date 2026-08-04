@@ -16,7 +16,8 @@ import { buildScene, render as renderScene } from '@scene/renderer';
 import type { SceneEntity } from '@scene/renderer';
 import { hitTest, toCanvasCoords } from './dnd/canvas-hit-test';
 import { attachDrag } from './dnd/pointer-drag';
-import { useGameSelector } from './store/GameStore';
+import { sceneEntityLabel } from './format';
+import { useGameSelector, useGameStore } from './store/GameStore';
 
 const SCENE_PADDING = 16;
 
@@ -38,12 +39,18 @@ interface DragState {
 export function RoomScene({ roomId }: { roomId: RoomId }) {
   const selectEntities = useCallback((s: GameState) => buildScene(s, roomId, selectorBag), [roomId]);
   const entities = useGameSelector(selectEntities);
+  const store = useGameStore();
 
   const entitiesRef = useRef(entities);
   entitiesRef.current = entities;
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [dragState, setDragState] = useState<DragState | null>(null);
+  // Plain hover (mouse-over, no drag gesture) — separate from dragState
+  // above, since attachDrag's onMove only fires mid-drag. This is what
+  // drives the hover label below (design §6.2: "DOM overlay used only for
+  // the hover label" — no always-visible per-entity id text).
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
 
   const visualEntities = useMemo(() => {
     if (!dragState) return entities;
@@ -106,15 +113,54 @@ export function RoomScene({ roomId }: { roomId: RoomId }) {
     });
   }, []);
 
+  // Idle-hover tracking (native mousemove/mouseleave, independent of the
+  // drag primitives above) — this is what lets a hover label appear
+  // without the pointer ever crossing the 8px drag threshold.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return undefined;
+    const handleMove = (event: MouseEvent): void => {
+      const { x, y } = toCanvasCoords(canvas, event.clientX, event.clientY);
+      const hit = hitTest(entitiesRef.current, x, y);
+      setHoveredId(hit ? hit.id : null);
+    };
+    const handleLeave = (): void => {
+      setHoveredId(null);
+    };
+    canvas.addEventListener('mousemove', handleMove);
+    canvas.addEventListener('mouseleave', handleLeave);
+    return () => {
+      canvas.removeEventListener('mousemove', handleMove);
+      canvas.removeEventListener('mouseleave', handleLeave);
+    };
+  }, []);
+
+  // The entity the hover label describes: whichever is being dragged, else
+  // whichever is under the idle mouse pointer. Resolved to a label via
+  // format.ts's sceneEntityLabel against the CURRENT store state (read at
+  // render time — this component already re-renders on every entities/
+  // drag/hover change, so this is never stale).
+  const activeLabelEntity = useMemo(() => {
+    const activeId = dragState?.draggedId ?? hoveredId;
+    if (activeId === null) return null;
+    return entities.find((entity) => entity.id === activeId) ?? null;
+  }, [entities, dragState, hoveredId]);
+  const activeLabelText = activeLabelEntity ? sceneEntityLabel(store.getState(), activeLabelEntity) : null;
+
   return (
     <div class="vg-room-scene" style={{ position: 'relative', width: `${String(bounds.width)}px`, height: `${String(bounds.height)}px` }}>
       <canvas ref={canvasRef} data-testid="room-scene-canvas" />
       <div class="vg-room-scene-overlay" data-testid="room-scene-overlay" style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
         {entities.map((entity) => (
+          // A silent hit-region per entity, positioned exactly over its
+          // scene box — NOT a visible label (design §6.2: "no wrapped-ID
+          // boxes"). No text content, ever: the one human-readable label
+          // is the single hover-tracking element rendered below, for
+          // whichever entity is currently hovered/dragged.
           <div
             key={entity.id}
             data-testid={`overlay-${entity.id}`}
-            class="vg-mono vg-room-scene-label"
+            class="vg-room-scene-hit"
             style={{
               position: 'absolute',
               left: `${String(entity.x)}px`,
@@ -122,10 +168,21 @@ export function RoomScene({ roomId }: { roomId: RoomId }) {
               width: `${String(entity.w)}px`,
               height: `${String(entity.h)}px`,
             }}
-          >
-            {entity.id}
-          </div>
+          />
         ))}
+        {activeLabelEntity && activeLabelText !== null && (
+          <div
+            class="vg-mono vg-room-scene-hover-label"
+            data-testid="scene-hover-label"
+            style={{
+              position: 'absolute',
+              left: `${String(activeLabelEntity.x)}px`,
+              top: `${String(activeLabelEntity.y - 20)}px`,
+            }}
+          >
+            {activeLabelText}
+          </div>
+        )}
       </div>
     </div>
   );

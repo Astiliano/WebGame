@@ -93,7 +93,7 @@ export function BudgetPanel() {
       {showReallocationPrompt && (
         <div class="vg-state-warn" data-testid="reallocation-prompt" role="status">
           <span>A new month closed — review your envelope allocation?</span>
-          <button type="button" data-testid="dismiss-reallocation-prompt" onClick={dismissPrompt} onKeyDown={onActivateKey(dismissPrompt)}>
+          <button type="button" class="vg-btn" data-testid="dismiss-reallocation-prompt" onClick={dismissPrompt} onKeyDown={onActivateKey(dismissPrompt)}>
             Dismiss
           </button>
         </div>
@@ -138,7 +138,7 @@ export function BudgetPanel() {
         </tbody>
       </table>
 
-      <button type="button" data-testid="apply-envelopes" disabled={!isValid} onClick={apply} onKeyDown={onActivateKey(apply)}>
+      <button type="button" class="vg-btn vg-btn-primary" data-testid="apply-envelopes" disabled={!isValid} onClick={apply} onKeyDown={onActivateKey(apply)}>
         Apply
       </button>
     </section>

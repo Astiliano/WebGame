@@ -18,6 +18,7 @@ import { selectTier } from '@core/selectors/verdigris';
 import { TICKS_PER_MINUTE } from '@core/sim-time';
 import type { GameState } from '@core/types';
 import { playUiClick } from '@audio/sfx';
+import { moneyFmt } from './format';
 import { onActivateKey } from './keyboardActivation';
 import { useGameSelector, useGameStore } from './store/GameStore';
 
@@ -34,10 +35,6 @@ function formatMMSS(ticks: number): string {
   const minutes = Math.floor(totalSeconds / TICKS_PER_MINUTE);
   const seconds = totalSeconds % TICKS_PER_MINUTE;
   return `${String(minutes)}:${String(seconds).padStart(2, '0')}`;
-}
-
-function formatWholeDollars(cents: number): string {
-  return `$${(cents / 100).toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
 }
 
 interface MonitoringPanelData {
@@ -116,10 +113,10 @@ export function MonitoringPanel({ activeSiteId }: { activeSiteId: SiteId | null 
       </p>
       <div class="vg-monitoring-purchases">
         <button type="button" data-testid="buy-ev2" disabled={!canBuyEv2} onClick={buyEv2} onKeyDown={onActivateKey(buyEv2)}>
-          Buy EV2 — {formatWholeDollars(ev2CostCents)}
+          Buy EV2 — {moneyFmt(ev2CostCents, { decimals: false })}
         </button>
         <button type="button" data-testid="buy-signals" disabled={!canBuySignals} onClick={buySignals} onKeyDown={onActivateKey(buySignals)}>
-          Buy Signals — {formatWholeDollars(signalsCostCents)}
+          Buy Signals — {moneyFmt(signalsCostCents, { decimals: false })}
         </button>
         {/* No Orchestration button — alpha-unreachable (arch §6): nothing
             in alpha's scope has Orchestration's real feature surface
