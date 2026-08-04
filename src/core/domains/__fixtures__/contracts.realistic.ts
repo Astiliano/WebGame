@@ -1,17 +1,23 @@
 // Realistic ContractsState fixture (task-T4.1-brief.md). 4 board offers (2
 // cpu-inference, 1 gpu-batch, 1 gpu-inference), 3 active contracts placed on
 // racks matching the `topology.realistic` / `assets.realistic` fixture ids
-// (`rack-ac1-1`, `rack-ac1-2`, `rack-g1-1`, site `PDX-1`), 1 closed
+// (`rack-ac1-1`, `rack-ac1-2`, `rack-g1-1`, site `site-pdx-1`), 1 closed
 // non-exempt outage interval, repPoints 23 (below the 55-point 3★
 // threshold — no anchor is eligible yet), anchorSlot null. Domain-file
 // import allow-list (global-constraints.md): only `../../ids` and the
 // domain's own relative types here — the full GameState composition (this
 // fixture + stubOnlyState + a chosen "now" tick) is assembled by consuming
 // test files under src/core/selectors/, which carry no such restriction.
+//
+// Site id reconciled to 'site-pdx-1' (task-T5.4-brief.md / contract-deltas.md
+// "FIXTURE ID DIVERGENCE" — topology is the structural source; this fixture
+// previously used 'PDX-1', which never matched topology/assets/incidents/
+// verdigris's 'site-pdx-1'). Every consumer imports CONTRACTS_FIXTURE_SITE_ID
+// rather than hardcoding the literal, so this is a value-only change.
 import { contractId, offerId, placementId, rackId, siteId } from '../../ids';
 import type { ActiveContract, ContractsState, Offer, OutageInterval, Placement } from '../contracts';
 
-export const CONTRACTS_FIXTURE_SITE_ID = siteId('PDX-1');
+export const CONTRACTS_FIXTURE_SITE_ID = siteId('site-pdx-1');
 export const CONTRACTS_FIXTURE_RACK_AC1_1 = rackId('rack-ac1-1');
 export const CONTRACTS_FIXTURE_RACK_AC1_2 = rackId('rack-ac1-2');
 export const CONTRACTS_FIXTURE_RACK_G1_1 = rackId('rack-g1-1');
