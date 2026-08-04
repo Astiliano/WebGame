@@ -147,6 +147,10 @@ function makeState(
     anchorSlot: {},
     history: [],
     lifetime: { completed: 0, cancelled: 0, breached: 0 },
+    // Additive contracts fields (task-T4.2-brief.md) — no board refresh/rep
+    // accrual has happened against this synthetic fixture.
+    nextBoardRefreshTick: {},
+    nextRepAccrualTick: null,
   };
 
   const power: PowerState = { ...initialPowerState(), ...overrides.power };

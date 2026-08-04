@@ -242,6 +242,8 @@ describe('selectRevenueMultiplier (§5.1 revenue formula)', () => {
       preventedFailureCount: 0,
       unlockedTiers: ['AC1', 'G1'],
       lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+      overTempRooms: {},
+      nextAssetSeq: 0,
     };
     const state: GameState = { ...fixtureState, assets: placedOnG1 };
 

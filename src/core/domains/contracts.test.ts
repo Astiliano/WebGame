@@ -59,7 +59,7 @@ function baseTopology(): GameState['topology'] {
   return {
     sites: { [SITE_A]: { id: SITE_A, name: 'Site A', feedCapacityMW: 30, feedUpgradesPurchased: 0 } },
     rooms: {
-      [ROOM_A]: { id: ROOM_A, siteId: SITE_A, acquisition: 'leased', leasePerDayCents: 15_000, floorPositions: 10, status: 'active', openedAtTick: 0, isStarterRoom: true },
+      [ROOM_A]: { id: ROOM_A, siteId: SITE_A, acquisition: 'leased', leasePerDayCents: 15_000, floorPositions: 10, status: 'active', openedAtTick: 0, isStarterRoom: true, facilityFeedCapacityMW: 5 },
     },
     rows: { [ROW_A]: { id: ROW_A, roomId: ROOM_A, floorPosition: 1, breakerLimitMW: 13, breakerUpgrade: 'none', energized: true } },
     // selectSiteOfRack (used by anchor.sign/anchor.renew's site resolution)
@@ -106,6 +106,8 @@ function baseAssets(): GameState['assets'] {
     preventedFailureCount: 0,
     unlockedTiers: ['AC1', 'G1'],
     lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+    overTempRooms: {},
+    nextAssetSeq: 0,
   };
 }
 
@@ -115,7 +117,7 @@ function basePower(tripped = false): GameState['power'] {
     facilityDraw: {},
     siteBrownoutUntilTick: {},
     surges: [],
-    energyBilledWhCents: 0,
+    energyBilledCents: 0,
     drCurtailment: [],
   };
 }
