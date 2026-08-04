@@ -1,27 +1,70 @@
-// Rack/CoolingUnit/Tool entity registry (arch §1.2). Minimal-but-real
-// starting shape for F6 — refined additively by Track 1 as the real
-// reducer lands.
-import type { CoolingUnitId, RackId, ToolId } from '../ids';
+// Rack/AssetEvent/CoolingUnit/Tool entity registry (arch §1.2,
+// task-T1.3-brief.md). Real interfaces — Track 1's rack/cooling/tool state
+// and the rack.purchase/rack.resell/rack.move/cooling.purchase action
+// union. T1.4 implements the reducer that interprets these; this file only
+// defines the shapes, state, and action union.
+import type { HardwareTier } from '../domain-types';
+import type { CoolingUnitId, RackId, RoomId, SiteId, SlotId, ToolId } from '../ids';
+
+export interface AssetEvent {
+  atTick: number;
+  kind: 'installed' | 'failed' | 'repaired' | 'maintained' | 'moved' | 'resold';
+}
+
+export interface Rack {
+  id: RackId;
+  tier: HardwareTier;
+  condition: number; // 0..100
+  ageTicks: number;
+  purchaseCents: number;
+  purchasedAtTick: number;
+  location: { kind: 'slot'; slotId: SlotId } | { kind: 'storage'; siteId: SiteId };
+  online: boolean; // false while failed / being moved / uninstalled
+  scheduledFailure: { dueTick: number; warnAtTick: number } | null; // §3.8 Signals warning window
+  history: AssetEvent[]; // rolling 50 (retentionPolicy)
+}
+
+// cooling fails like any asset (design §3.5/§3.8)
+export interface CoolingUnit {
+  id: CoolingUnitId;
+  roomId: RoomId;
+  floorPosition: number;
+  ratingMW: number;
+  condition: number;
+  online: boolean;
+  scheduledFailure: { dueTick: number; warnAtTick: number } | null;
+  history: AssetEvent[];
+}
+
+export interface Tool {
+  id: ToolId;
+  siteId: SiteId;
+  name: string;
+  speedMultiplier: number;
+}
 
 export interface AssetsState {
-  racks: Record<RackId, never>;
-  coolingUnits: Record<CoolingUnitId, never>;
-  tools: Record<ToolId, never>;
+  racks: Record<RackId, Rack>;
+  coolingUnits: Record<CoolingUnitId, CoolingUnit>;
+  tools: Record<ToolId, Tool>;
+  preventedFailureCount: number; // arch §1.2 — sole owner
+  unlockedTiers: HardwareTier[]; // ['AC1'] at start; G1 unlock is a purchase-gate flag
+  lifetimeAggregates: { failures: number; repairs: number; maintenances: number };
 }
 
 export function initialAssetsState(): AssetsState {
-  return { racks: {}, coolingUnits: {}, tools: {} };
+  return {
+    racks: {},
+    coolingUnits: {},
+    tools: {},
+    preventedFailureCount: 0,
+    unlockedTiers: ['AC1'],
+    lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+  };
 }
 
-// No day-1 action kinds in F6 — Track 1 appends real variants (e.g. 'rack.purchase',
-// 'rack.move', arch §2.4) alongside its real reducer.
-export type AssetsAction = never;
-
-// Placeholder shape (task-F9-brief.md) — src/core/selectors/assets.ts's
-// frozen signatures need a concrete named type without inventing the real
-// shape ahead of Track 1's reducer. Track 1 replaces (additive) this with
-// the plan's real interface; the selector signatures that reference it do
-// not change.
-export interface Rack {
-  readonly __pending?: never;
-}
+export type AssetsAction =
+  | { kind: 'rack.purchase'; tier: HardwareTier; siteId: SiteId }
+  | { kind: 'rack.resell'; rackId: RackId }
+  | { kind: 'rack.move'; rackId: RackId; toSlotId: SlotId } // enqueue is workforce's; this validates + marks pending
+  | { kind: 'cooling.purchase'; roomId: RoomId };

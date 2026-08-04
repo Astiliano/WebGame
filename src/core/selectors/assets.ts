@@ -1,34 +1,83 @@
-// Frozen selector signatures for assets (task-F9-brief.md, arch §4).
-// Trivial bodies only — Track 1 replaces them in place; signatures never
-// change (a signature change is a review-blocking diff).
+// Frozen selector signatures for assets (task-F9-brief.md, arch §4). Real
+// bodies (task-T1.3-brief.md) — Track 1 replaces them in place; signatures
+// never change (a signature change is a review-blocking diff).
+import { BALANCE } from '../balance';
 import type { RackId, RoomId, SiteId } from '../ids';
 import type { Rack } from '../domains/assets';
 import type { GameState } from '../types';
 
-export function selectRack(_s: Readonly<GameState>, _rackId: RackId): Rack | null {
-  return null;
+export function selectRack(s: Readonly<GameState>, rackId: RackId): Rack | null {
+  return s.assets.racks[rackId] ?? null;
 }
 
-export function selectHazardousRacks(_s: Readonly<GameState>): RackId[] {
-  return [];
+// Shared by selectHazardousRacks/selectOnlineRacksInRoom: walks a slotted
+// rack's location up through topology to the room it's installed in.
+function roomIdForRack(s: Readonly<GameState>, rack: Rack): RoomId | null {
+  if (rack.location.kind !== 'slot') return null;
+  const slot = s.topology.slots[rack.location.slotId];
+  const row = slot ? s.topology.rows[slot.rowId] : undefined;
+  return row?.roomId ?? null;
 }
 
-export function selectPreventedFailureCount(_s: Readonly<GameState>, _siteId: SiteId): number {
-  return 0;
+// Hazardous: condition below the hazard knee, or installed in a room the
+// thermal domain has flagged over-temp (design §5.4 / arch §1.2). thermal.ts
+// is still F6's minimal placeholder shape (`overTemp: Record<RoomId, never>`
+// — Track 2 replaces it with real `boolean` values); reading a `never`
+// property value here is type-safe (never is bottom-typed, so it satisfies
+// any boolean check) and stays correct once T2 lands real booleans.
+export function selectHazardousRacks(s: Readonly<GameState>): RackId[] {
+  const hazardous: RackId[] = [];
+  for (const rack of Object.values(s.assets.racks)) {
+    const conditionHazard = rack.condition < BALANCE.hazard.conditionKnee;
+    const roomId = roomIdForRack(s, rack);
+    const overTempHazard = roomId !== null && Boolean(s.thermal.overTemp[roomId]);
+
+    if (conditionHazard || overTempHazard) hazardous.push(rack.id);
+  }
+  return hazardous.sort();
 }
 
-export function selectHighestTopTierRepairCostCents(_s: Readonly<GameState>): number {
-  return 0;
+// siteId is a frozen-signature param (task-F9-brief.md); alpha is
+// single-site (global-constraints.md) so preventedFailureCount is not yet
+// partitioned per-site in state — every site reads the same domain-wide
+// counter until a later multi-site milestone splits it.
+export function selectPreventedFailureCount(s: Readonly<GameState>, _siteId: SiteId): number {
+  return s.assets.preventedFailureCount;
 }
 
-export function selectBookValueCents(_s: Readonly<GameState>, _rackId: RackId): number {
-  return 0;
+// §5.4 indexed floor input: the most expensive repair cost among tiers the
+// player currently owns at least one rack of.
+export function selectHighestTopTierRepairCostCents(s: Readonly<GameState>): number {
+  let highest = 0;
+  for (const rack of Object.values(s.assets.racks)) {
+    const repairCostCents = BALANCE.tiers[rack.tier].repairCostCents;
+    if (repairCostCents > highest) highest = repairCostCents;
+  }
+  return highest;
 }
 
-export function selectCoolingCapacityMW(_s: Readonly<GameState>, _roomId: RoomId): number {
-  return 0;
+// Alpha: always current-gen (50%) — no superseded-tier discount yet
+// (task-T1.3-brief.md).
+export function selectBookValueCents(s: Readonly<GameState>, rackId: RackId): number {
+  const rack = s.assets.racks[rackId];
+  if (!rack) return 0;
+  return Math.round(rack.purchaseCents * BALANCE.bookValue.currentGen);
 }
 
-export function selectOnlineRacksInRoom(_s: Readonly<GameState>, _roomId: RoomId): RackId[] {
-  return [];
+export function selectCoolingCapacityMW(s: Readonly<GameState>, roomId: RoomId): number {
+  let totalMW = 0;
+  for (const unit of Object.values(s.assets.coolingUnits)) {
+    if (unit.roomId !== roomId || !unit.online) continue;
+    totalMW += unit.ratingMW;
+  }
+  return totalMW;
+}
+
+export function selectOnlineRacksInRoom(s: Readonly<GameState>, roomId: RoomId): RackId[] {
+  const online: RackId[] = [];
+  for (const rack of Object.values(s.assets.racks)) {
+    if (!rack.online) continue;
+    if (roomIdForRack(s, rack) === roomId) online.push(rack.id);
+  }
+  return online.sort();
 }

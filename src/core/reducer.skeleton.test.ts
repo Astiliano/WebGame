@@ -135,7 +135,14 @@ describe('ACTION_OWNER (arch §2.4)', () => {
 
   test('power region routes its 1 real kind to power (T2.1)', () => {
     expect(ACTION_OWNER['breaker.reset']).toBe('power');
-    expect(Object.keys(ACTION_OWNER)).toHaveLength(16);
+  });
+
+  test('assets region routes all 4 real kinds to assets (T1.3)', () => {
+    expect(ACTION_OWNER['rack.purchase']).toBe('assets');
+    expect(ACTION_OWNER['rack.resell']).toBe('assets');
+    expect(ACTION_OWNER['rack.move']).toBe('assets');
+    expect(ACTION_OWNER['cooling.purchase']).toBe('assets');
+    expect(Object.keys(ACTION_OWNER)).toHaveLength(20);
   });
 });
 
