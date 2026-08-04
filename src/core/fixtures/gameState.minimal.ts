@@ -27,6 +27,7 @@ import type { Room, Row, Site, Slot } from '../domains/topology';
 import { initialThermalState } from '../domains/thermal';
 import type { VerdigrisState } from '../domains/verdigris';
 import type { StaffMember, WorkforceState } from '../domains/workforce';
+import { CURRENT_VERSION } from '../save';
 import type { GameState } from '../types';
 
 export const MINIMAL_SITE_ID = siteId('site-pdx-1');
@@ -159,7 +160,7 @@ const verdigrisState: VerdigrisState = {
 };
 
 export const gameStateMinimal: GameState = {
-  meta: { seed: 'minimal-alpha', saveVersion: 1, tick: 0 },
+  meta: { seed: 'minimal-alpha', saveVersion: CURRENT_VERSION, tick: 0 },
   topology: {
     sites: { [MINIMAL_SITE_ID]: site },
     rooms: { [MINIMAL_ROOM_ID]: starterRoom },

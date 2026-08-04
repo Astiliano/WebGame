@@ -111,6 +111,7 @@ describe('BudgetPanel monthly re-allocation prompt', () => {
       freightCents: 0,
       contractorCents: 0,
       depreciationCents: 0,
+      drPaymentsCents: 0,
     };
     const grown: GameState = {
       ...stateWithEconomy(),

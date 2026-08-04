@@ -277,6 +277,142 @@ describe('§3.2 catch-up', () => {
   });
 });
 
+describe('Beta B0.2 balance constants', () => {
+  test('tod', () => {
+    expect(BALANCE.tod).toEqual({
+      peakMultiplier: 1.35,
+      peakStartHour: 14,
+      peakEndHour: 20,
+      offPeakMultiplier: 0.8,
+      offPeakStartHour: 0,
+      offPeakEndHour: 6,
+    });
+  });
+
+  test('dr', () => {
+    expect(BALANCE.dr).toEqual({
+      meanIntervalTicks: 302_400,
+      minLeadTicks: 3600,
+      durationTicks: { min: 1800, max: 7200 },
+      curtailFraction: 0.5,
+      paymentCentsPerMWhAvoided: 12_000,
+    });
+  });
+
+  test('parts', () => {
+    expect(BALANCE.parts).toEqual({
+      unitCostCents: 40_000,
+      freightTicks: 14_400,
+      orderBatch: 5,
+      defaultRestockThreshold: 2,
+      freightFeeFraction: 0.1,
+    });
+  });
+
+  test('contractor', () => {
+    expect(BALANCE.contractor).toEqual({
+      costMultiplier: 2.0,
+      speedMultiplier: 0.6,
+    });
+  });
+
+  test('tools catalog', () => {
+    expect(BALANCE.tools).toEqual({
+      serverLift: { costCents: 350_000, multiplier: 1.25, appliesTo: ['install', 'move'] },
+      palletJack: { costCents: 150_000, multiplier: 1.15, appliesTo: ['move'] },
+      diagnosticKit: { costCents: 250_000, multiplier: 1.25, appliesTo: ['repair', 'maintenance'] },
+      electricalToolset: { costCents: 300_000, multiplier: 1.3, appliesTo: ['electricalFitOut'] },
+    });
+  });
+
+  test('skills', () => {
+    expect(BALANCE.skills).toEqual({
+      jobsPerLevel: 12,
+      rateByLevel: { 1: 1.0, 2: 1.25, 3: 1.5 },
+    });
+  });
+
+  test('pm', () => {
+    expect(BALANCE.pm).toEqual({
+      extraConcurrentJobs: 1,
+      siteSpeedBonus: 1.1,
+      salaryPerDayCents: 70_000,
+      hireCents: 350_000,
+    });
+  });
+
+  test('electrician', () => {
+    expect(BALANCE.electrician).toEqual({
+      salaryPerDayCents: 55_000,
+      hireCents: 280_000,
+    });
+  });
+
+  test('generations', () => {
+    expect(BALANCE.generations).toEqual({
+      launches: [
+        { tier: 'G2', atTick: 1_036_800 },
+        { tier: 'L1', atTick: 2_160_000 },
+      ],
+    });
+  });
+
+  test('crewScalingExponent (flat, joins crewScalingFloor/roomBuildBaselineTicks)', () => {
+    expect(BALANCE.crewScalingExponent).toBe(0.6);
+  });
+
+  test('site1.g2RowBreakerMW / site1.l1RowBreakerMW (join existing site1 keys)', () => {
+    expect(BALANCE.site1.g2RowBreakerMW).toBe(20);
+    expect(BALANCE.site1.l1RowBreakerMW).toBe(30);
+  });
+
+  test('move', () => {
+    expect(BALANCE.move).toEqual({
+      crossSiteDurationMultiplier: 3,
+      crossSiteFreightCentsPerRack: 120_000,
+    });
+  });
+
+  test('autoMaintenance', () => {
+    expect(BALANCE.autoMaintenance).toEqual({ conditionThreshold: 70 });
+  });
+
+  test('anchorBoard', () => {
+    expect(BALANCE.anchorBoard).toEqual({
+      offerLagTicks: 259_200,
+      offerTtlTicks: 172_800,
+    });
+  });
+
+  test('buyout', () => {
+    expect(BALANCE.buyout).toEqual({
+      costMultipleOfDailyRevenue: 3,
+      repPointsLost: 3,
+    });
+  });
+
+  test('patterns.training: length 60, sawtooth formula to 3dp, peaks at 1.0 within each 20-step ramp', () => {
+    expect(BALANCE.patterns.training).toHaveLength(60);
+    for (let i = 0; i < 60; i++) {
+      const expected = Math.round((0.25 + 0.75 * ((i % 20) / 19)) * 1000) / 1000;
+      expect(BALANCE.patterns.training[i]).toBe(expected);
+    }
+    expect(BALANCE.patterns.training[19]).toBe(1.0);
+    expect(BALANCE.patterns.training[39]).toBe(1.0);
+    expect(BALANCE.patterns.training[59]).toBe(1.0);
+  });
+
+  test('patterns.researchCpu: length 60, near-flat formula to 3dp, stays within [0.65, 0.75]', () => {
+    expect(BALANCE.patterns.researchCpu).toHaveLength(60);
+    for (let i = 0; i < 60; i++) {
+      const expected = Math.round((0.7 + 0.05 * Math.sin((2 * Math.PI * i) / 60)) * 1000) / 1000;
+      expect(BALANCE.patterns.researchCpu[i]).toBe(expected);
+      expect(BALANCE.patterns.researchCpu[i]).toBeGreaterThanOrEqual(0.65);
+      expect(BALANCE.patterns.researchCpu[i]).toBeLessThanOrEqual(0.75);
+    }
+  });
+});
+
 describe('frozen', () => {
   test('BALANCE is deep-frozen', () => {
     expect(Object.isFrozen(BALANCE)).toBe(true);

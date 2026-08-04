@@ -44,12 +44,13 @@ import { verdigrisRealisticFixture } from '../domains/__fixtures__/verdigris.rea
 import { workforceRealisticFixture } from '../domains/__fixtures__/workforce.realistic';
 import { initialEventsState } from '../domains/events';
 import { initialNetworkState } from '../domains/network';
+import { CURRENT_VERSION } from '../save';
 import type { GameState } from '../types';
 
 export const MIDGAME_NOW_TICK = FIXTURE_NOW_TICK;
 
 export const gameStateMidgame: GameState = {
-  meta: { seed: 'midgame', saveVersion: 1, tick: MIDGAME_NOW_TICK },
+  meta: { seed: 'midgame', saveVersion: CURRENT_VERSION, tick: MIDGAME_NOW_TICK },
   topology: realisticTopologyFixture,
   verdigris: verdigrisRealisticFixture,
   assets: assetsRealisticFixture,

@@ -82,6 +82,7 @@ describe('selectMonthlyPL', () => {
       freightCents: 0,
       contractorCents: 0,
       depreciationCents: 0,
+      drPaymentsCents: 0,
     });
     expect(fixtureState.economy.plHistory).toHaveLength(2);
   });

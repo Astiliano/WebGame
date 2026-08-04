@@ -31,6 +31,28 @@ const patternsBatch: readonly number[] = [
   0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25,
 ];
 
+// Beta B0.2 §3.4: 60-step sawtooth, i => 0.25 + 0.75 * ((i % 20) / 19), 3dp —
+// three repeated 20-step ramps, each bursting to 1.0 on its final step.
+const patternsTraining: readonly number[] = [
+  0.25, 0.289, 0.329, 0.368, 0.408, 0.447, 0.487, 0.526, 0.566, 0.605,
+  0.645, 0.684, 0.724, 0.763, 0.803, 0.842, 0.882, 0.921, 0.961, 1.0,
+  0.25, 0.289, 0.329, 0.368, 0.408, 0.447, 0.487, 0.526, 0.566, 0.605,
+  0.645, 0.684, 0.724, 0.763, 0.803, 0.842, 0.882, 0.921, 0.961, 1.0,
+  0.25, 0.289, 0.329, 0.368, 0.408, 0.447, 0.487, 0.526, 0.566, 0.605,
+  0.645, 0.684, 0.724, 0.763, 0.803, 0.842, 0.882, 0.921, 0.961, 1.0,
+];
+
+// Beta B0.2 §3.4: 60-step near-flat, i => 0.7 + 0.05 * sin(2π·i/60), 3dp —
+// steady CPU research load, oscillating within [0.65, 0.75].
+const patternsResearchCpu: readonly number[] = [
+  0.7, 0.705, 0.71, 0.715, 0.72, 0.725, 0.729, 0.733, 0.737, 0.74,
+  0.743, 0.746, 0.748, 0.749, 0.75, 0.75, 0.75, 0.749, 0.748, 0.746,
+  0.743, 0.74, 0.737, 0.733, 0.729, 0.725, 0.72, 0.715, 0.71, 0.705,
+  0.7, 0.695, 0.69, 0.685, 0.68, 0.675, 0.671, 0.667, 0.663, 0.66,
+  0.657, 0.654, 0.652, 0.651, 0.65, 0.65, 0.65, 0.651, 0.652, 0.654,
+  0.657, 0.66, 0.663, 0.667, 0.671, 0.675, 0.68, 0.685, 0.69, 0.695,
+];
+
 const BALANCE_UNFROZEN = {
   startingCashCents: 4_500_000,
   powerRateCentsPerMWh: 8_000,
@@ -112,6 +134,9 @@ const BALANCE_UNFROZEN = {
     // equipment) power pool, separate from IT row breakers — review round
     // 1 fix. Tunable; flagged for I6 balance pass.
     roomFacilityFeedMW: 6,
+    // Beta B0.2 §3.5.1: sized so 5×G2 = 20MW / 5×L1 = 30MW fit exactly.
+    g2RowBreakerMW: 20,
+    l1RowBreakerMW: 30,
   },
 
   rowSlots: 5,
@@ -173,6 +198,8 @@ const BALANCE_UNFROZEN = {
   crewScalingFloor: 0.25,
   roomBuildBaselineTicks: 14_400,
   siteBuildBaselineTicks: 86_400,
+  // Beta B0.2 §4.5: duration = baseline ÷ min(crew^exponent × toolMult × pmBonus, 1/crewScalingFloor).
+  crewScalingExponent: 0.6,
 
   // Base labor-hours per work-order kind; duration = hours / crew rate / tool multipliers (§4).
   laborHours: {
@@ -197,6 +224,8 @@ const BALANCE_UNFROZEN = {
   patterns: {
     inference: patternsInference,
     batch: patternsBatch,
+    training: patternsTraining,
+    researchCpu: patternsResearchCpu,
   },
 
   contractJitter: 0.05,
@@ -224,6 +253,105 @@ const BALANCE_UNFROZEN = {
   catchup: {
     fineResolutionSeconds: 3600,
     perfBudgetMsFor72h: 2000,
+  },
+
+  // --- Beta B0.2 additions (task-B0.2-brief.md's balance-constants table) ---
+
+  // §3.4 time-of-day power-rate multiplier; baseline 1.0 outside both windows.
+  tod: {
+    peakMultiplier: 1.35,
+    peakStartHour: 14,
+    peakEndHour: 20,
+    offPeakMultiplier: 0.8,
+    offPeakStartHour: 0,
+    offPeakEndHour: 6,
+  },
+
+  // §3.4 demand-response events: ~2/week/site, hashed-scheduled.
+  dr: {
+    meanIntervalTicks: 302_400,
+    minLeadTicks: 3600,
+    durationTicks: { min: 1800, max: 7200 },
+    curtailFraction: 0.5,
+    paymentCentsPerMWhAvoided: 12_000,
+  },
+
+  // §4.4: 1 part per repair; freight leg = 10% of order value; freight time
+  // = 4h reusing the §3.3 freight model.
+  parts: {
+    unitCostCents: 40_000,
+    freightTicks: 14_400,
+    orderBatch: 5,
+    defaultRestockThreshold: 2,
+    freightFeeFraction: 0.1,
+  },
+
+  // §4.1: "expensive, slower, always available".
+  contractor: {
+    costMultiplier: 2.0,
+    speedMultiplier: 0.6,
+  },
+
+  // §4.1 tool catalog.
+  tools: {
+    serverLift: { costCents: 350_000, multiplier: 1.25, appliesTo: ['install', 'move'] },
+    palletJack: { costCents: 150_000, multiplier: 1.15, appliesTo: ['move'] },
+    diagnosticKit: { costCents: 250_000, multiplier: 1.25, appliesTo: ['repair', 'maintenance'] },
+    electricalToolset: { costCents: 300_000, multiplier: 1.3, appliesTo: ['electricalFitOut'] },
+  },
+
+  // §4.1: rateByLevel relocates today's SKILL_RATE module constant from
+  // workforce.ts (B3.2).
+  skills: {
+    jobsPerLevel: 12,
+    rateByLevel: { 1: 1.0, 2: 1.25, 3: 1.5 },
+  },
+
+  // §4.1 project manager.
+  pm: {
+    extraConcurrentJobs: 1,
+    siteSpeedBonus: 1.1,
+    salaryPerDayCents: 70_000,
+    hireCents: 350_000,
+  },
+
+  // §4.1: electricalFitOut/breaker jobs need an electrician OR the founder.
+  electrician: {
+    salaryPerDayCents: 55_000,
+    hireCents: 280_000,
+  },
+
+  // §3.6 hardware-generation launch cadence — G2 launch day 12, L1 day 25;
+  // purchasability is NOT gated on launch (B1.1's recorded decision).
+  generations: {
+    launches: [
+      { tier: 'G2', atTick: 1_036_800 },
+      { tier: 'L1', atTick: 2_160_000 },
+    ],
+  },
+
+  // §3.3 cross-site rack moves.
+  move: {
+    crossSiteDurationMultiplier: 3,
+    crossSiteFreightCentsPerRack: 120_000,
+  },
+
+  // §3.10.
+  autoMaintenance: {
+    conditionThreshold: 70,
+  },
+
+  // §2/§8.4 round-7 anchor board offer cadence.
+  anchorBoard: {
+    offerLagTicks: 259_200,
+    offerTtlTicks: 172_800,
+  },
+
+  // §3.7: relocates T4.2's module constants from contracts.ts into balance
+  // (wired by B4.1).
+  buyout: {
+    costMultipleOfDailyRevenue: 3,
+    repPointsLost: 3,
   },
 } as const;
 

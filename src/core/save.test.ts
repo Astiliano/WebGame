@@ -19,6 +19,7 @@ import { powerRealisticFixture } from '@core/domains/__fixtures__/power.realisti
 import { realisticTopologyFixture } from '@core/domains/__fixtures__/topology.realistic';
 import { verdigrisRealisticFixture } from '@core/domains/__fixtures__/verdigris.realistic';
 import { workforceRealisticFixture } from '@core/domains/__fixtures__/workforce.realistic';
+import saveV1MinimalFixture from '@core/save/__fixtures__/save-v1-minimal.json';
 import type { AssetsState } from '@core/domains/assets';
 import type { ContractsState } from '@core/domains/contracts';
 import type { IncidentsState } from '@core/domains/incidents';
@@ -107,6 +108,25 @@ describe('migrate() — version handling', () => {
     const state = migrated.state as { economy: unknown; meta: { saveVersion: number } };
     expect(state.economy).toEqual({ cashCents: 500, migratedMarker: true });
     expect(state.meta.saveVersion).toBe(CURRENT_VERSION);
+  });
+});
+
+describe('save-v1-minimal.json fixture (task-B0.2-brief.md Step 2 — NEVER changes again)', () => {
+  test('genuinely version-1-shaped as checked in', () => {
+    expect(saveV1MinimalFixture.version).toBe(1);
+  });
+
+  test('migrates + deserializes cleanly under CURRENT_VERSION, with meta.saveVersion updated to CURRENT_VERSION', () => {
+    // Loud-failure canary (global-constraints.md): any later task that adds
+    // a required persisted field without a domain migrations[1] filler
+    // breaks this test, since this fixture is a real v1 save and is never
+    // regenerated.
+    const migrated = migrate(saveV1MinimalFixture);
+    expect(migrated.version).toBe(CURRENT_VERSION);
+
+    const state = deserialize(migrated);
+    expect(state.meta.saveVersion).toBe(CURRENT_VERSION);
+    expect(state.economy.plHistory.every((month) => typeof month.drPaymentsCents === 'number')).toBe(true);
   });
 });
 

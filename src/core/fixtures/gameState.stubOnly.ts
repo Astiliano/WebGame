@@ -16,10 +16,11 @@ import { thermalStubModule } from '../domains/thermal.stub';
 import { topologyStubModule } from '../domains/topology.stub';
 import { verdigrisStubModule } from '../domains/verdigris.stub';
 import { workforceStubModule } from '../domains/workforce.stub';
+import { CURRENT_VERSION } from '../save';
 import type { GameState } from '../types';
 
 export const stubOnlyState: GameState = {
-  meta: { seed: 'fixture', saveVersion: 1, tick: 0 },
+  meta: { seed: 'fixture', saveVersion: CURRENT_VERSION, tick: 0 },
   topology: topologyStubModule.initial(),
   assets: assetsStubModule.initial(),
   power: powerStubModule.initial(),

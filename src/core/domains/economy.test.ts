@@ -136,7 +136,7 @@ describe('EconomyState', () => {
     expect(state.trailing30dRevenueCents).toBe(0);
     expect(state.negativeCashSinceTick).toBeNull();
     expect(state.plHistory).toEqual([
-      { monthIndex: 0, revenueCents: 0, powerCents: 0, leasesCents: 0, salariesCents: 0, maintenanceCents: 0, repairsCents: 0, freightCents: 0, contractorCents: 0, depreciationCents: 0 },
+      { monthIndex: 0, revenueCents: 0, powerCents: 0, leasesCents: 0, salariesCents: 0, maintenanceCents: 0, repairsCents: 0, freightCents: 0, contractorCents: 0, depreciationCents: 0, drPaymentsCents: 0 },
     ]);
     expect(state.spendThisMonthCents).toEqual(ZEROED_SPEND);
   });
@@ -562,7 +562,7 @@ describe('monthly P&L rollup + envelope recompute', () => {
     const seeded: EconomyState = {
       ...initialEconomyState(),
       spendThisMonthCents: { repairs: 1000, maintenance: 2000, freight: 3000, contractors: 4000, capex: 5000, salaries: 6000 },
-      plHistory: [{ monthIndex: 0, revenueCents: 500_000, powerCents: 80_000, leasesCents: 450_000, salariesCents: 0, maintenanceCents: 0, repairsCents: 0, freightCents: 0, contractorCents: 0, depreciationCents: 0 }],
+      plHistory: [{ monthIndex: 0, revenueCents: 500_000, powerCents: 80_000, leasesCents: 450_000, salariesCents: 0, maintenanceCents: 0, repairsCents: 0, freightCents: 0, contractorCents: 0, depreciationCents: 0, drPaymentsCents: 0 }],
     };
 
     const { state: next } = economyRealModule.tick(seeded, makeCtx(stubOnlyState, { tick: TICKS_PER_MONTH }));
@@ -579,8 +579,9 @@ describe('monthly P&L rollup + envelope recompute', () => {
       freightCents: 3000,
       contractorCents: 4000,
       depreciationCents: 0,
+      drPaymentsCents: 0,
     });
-    expect(next.plHistory[1]).toEqual({ monthIndex: 1, revenueCents: 0, powerCents: 0, leasesCents: 0, salariesCents: 0, maintenanceCents: 0, repairsCents: 0, freightCents: 0, contractorCents: 0, depreciationCents: 0 });
+    expect(next.plHistory[1]).toEqual({ monthIndex: 1, revenueCents: 0, powerCents: 0, leasesCents: 0, salariesCents: 0, maintenanceCents: 0, repairsCents: 0, freightCents: 0, contractorCents: 0, depreciationCents: 0, drPaymentsCents: 0 });
     expect(next.trailing30dRevenueCents).toBe(500_000);
     expect(next.spendThisMonthCents).toEqual(ZEROED_SPEND);
   });
@@ -589,6 +590,55 @@ describe('monthly P&L rollup + envelope recompute', () => {
     const state = initialEconomyState();
     const { state: next } = economyRealModule.tick(state, makeCtx(stubOnlyState, { tick: TICKS_PER_MONTH - 1 }));
     expect(next.plHistory).toHaveLength(1);
+  });
+});
+
+describe('economy.drPaymentEarned (Beta B0.2 DR-payment scaffold)', () => {
+  test('credits cash exactly by amountCents and posts the drPaymentsCents P&L line on the live (open) month', () => {
+    const state = initialEconomyState();
+    const event: DomainEvent = { kind: 'economy.drPaymentEarned', siteId: SITE_A, amountCents: 45_000 };
+
+    const { state: next, events } = economyRealModule.applyEvent(state, event, makeCtx(stubOnlyState));
+
+    expect(next.cashCents).toBe(state.cashCents + 45_000);
+    expect(next.plHistory[0]?.drPaymentsCents).toBe(45_000);
+    expect(events).toEqual([]);
+  });
+
+  test('accumulates across multiple drPaymentEarned events within the same open month', () => {
+    const state = initialEconomyState();
+    const ctx = makeCtx(stubOnlyState);
+    const first = economyRealModule.applyEvent(state, { kind: 'economy.drPaymentEarned', siteId: SITE_A, amountCents: 10_000 }, ctx);
+    const second = economyRealModule.applyEvent(first.state, { kind: 'economy.drPaymentEarned', siteId: SITE_A, amountCents: 25_000 }, ctx);
+
+    expect(second.state.cashCents).toBe(state.cashCents + 35_000);
+    expect(second.state.plHistory[0]?.drPaymentsCents).toBe(35_000);
+  });
+});
+
+describe('economy migrations[1] (v1 -> v2, Beta B0.2)', () => {
+  test('fills drPaymentsCents: 0 on every plHistory entry (closed months and the live month) of a v1 slice', () => {
+    const migration = economyRealModule.migrations?.[1];
+    expect(migration).toBeDefined();
+    if (!migration) return;
+
+    const v1Slice = {
+      ...initialEconomyState(),
+      plHistory: [
+        { monthIndex: 0, revenueCents: 100, powerCents: 10, leasesCents: 5, salariesCents: 0, maintenanceCents: 0, repairsCents: 0, freightCents: 0, contractorCents: 0, depreciationCents: 0 },
+        { monthIndex: 1, revenueCents: 200, powerCents: 20, leasesCents: 10, salariesCents: 0, maintenanceCents: 0, repairsCents: 0, freightCents: 0, contractorCents: 0, depreciationCents: 0 },
+      ],
+    };
+
+    const migrated = migration(v1Slice) as EconomyState;
+
+    expect(migrated.plHistory).toHaveLength(2);
+    expect(migrated.plHistory[0]?.drPaymentsCents).toBe(0);
+    expect(migrated.plHistory[1]?.drPaymentsCents).toBe(0);
+    // Every other field survives untouched.
+    expect(migrated.plHistory[0]?.revenueCents).toBe(100);
+    expect(migrated.plHistory[1]?.revenueCents).toBe(200);
+    expect(migrated.cashCents).toBe(v1Slice.cashCents);
   });
 });
 
@@ -743,6 +793,7 @@ describe('nextScheduledEventTick', () => {
       freightCents: 0,
       contractorCents: 0,
       depreciationCents: 0,
+      drPaymentsCents: 0,
     });
     const state: EconomyState = {
       ...initialEconomyState(),

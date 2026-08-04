@@ -175,6 +175,15 @@ export interface EconomySpendRequestedEvent {
   readonly refId: string;
 }
 
+// Beta B0.2 DR-payment scaffold (§3.4): owner-declared here so Track 2 can
+// emit it without touching the economy region — economy.applyEvent credits
+// cash and posts the MonthlyPL.drPaymentsCents line.
+export interface EconomyDrPaymentEarnedEvent {
+  readonly kind: 'economy.drPaymentEarned';
+  readonly siteId: SiteId;
+  readonly amountCents: number;
+}
+
 // === network region — owner: network — append-only ===
 export interface NetworkFiberLinkActivatedEvent {
   readonly kind: 'network.fiberLinkActivated';
@@ -232,6 +241,7 @@ export type DomainEvent =
   | ContractSlaBreachedEvent
   | ContractsPlacementResumedEvent
   | EconomySpendRequestedEvent
+  | EconomyDrPaymentEarnedEvent
   | EconomySpendAuthorizedEvent
   | EconomySpendRejectedEvent
   | NetworkFiberLinkActivatedEvent
@@ -272,6 +282,7 @@ export const KNOWN_EVENT_KINDS = [
   'contracts.placementResumed',
   // economy
   'economy.spendRequested',
+  'economy.drPaymentEarned',
   // network
   'network.fiberLinkActivated',
   // events

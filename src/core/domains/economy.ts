@@ -91,6 +91,7 @@ export interface MonthlyPL {
   freightCents: number;
   contractorCents: number;
   depreciationCents: number;
+  drPaymentsCents: number; // Beta B0.2: §3.4 demand-response payment income
 }
 
 export interface EconomyState {
@@ -182,6 +183,7 @@ function zeroedMonth(monthIndex: number): MonthlyPL {
     freightCents: 0,
     contractorCents: 0,
     depreciationCents: 0,
+    drPaymentsCents: 0,
   };
 }
 
@@ -273,6 +275,7 @@ interface MonthDelta {
   revenueCents?: number;
   powerCents?: number;
   leasesCents?: number;
+  drPaymentsCents?: number;
 }
 
 // Adds to the open (last) plHistory entry — see note 1 (file header).
@@ -289,6 +292,7 @@ function creditLiveMonth(state: EconomyState, delta: MonthDelta): EconomyState {
     revenueCents: current.revenueCents + (delta.revenueCents ?? 0),
     powerCents: current.powerCents + (delta.powerCents ?? 0),
     leasesCents: current.leasesCents + (delta.leasesCents ?? 0),
+    drPaymentsCents: current.drPaymentsCents + (delta.drPaymentsCents ?? 0),
   };
   const plHistory = [...state.plHistory];
   plHistory[idx] = updated;
@@ -434,6 +438,15 @@ export const economyRealModule: DomainModule<EconomyState> = {
   },
 
   applyEvent(state, event, ctx) {
+    // Beta B0.2 DR-payment scaffold (§3.4): pure income, always authorized —
+    // same creditLiveMonth pattern tick()'s revenue posting uses, but on its
+    // own dedicated MonthlyPL.drPaymentsCents line rather than revenueCents,
+    // and with no envelope/cap semantics (this isn't a spend request).
+    if (event.kind === 'economy.drPaymentEarned') {
+      const next = creditLiveMonth(state, { drPaymentsCents: event.amountCents });
+      return { state: { ...next, cashCents: next.cashCents + event.amountCents }, events: [] };
+    }
+
     if (event.kind !== 'economy.spendRequested') return { state, events: [] };
     const { category, amountCents, refId } = event;
 
@@ -564,6 +577,22 @@ export const economyRealModule: DomainModule<EconomyState> = {
       candidates.push(state.negativeCashSinceTick + BALANCE.abandonment.negativeCashSeconds + 1);
     }
     return Math.min(...candidates);
+  },
+
+  // global-constraints.md save-migration mechanism: v1 -> v2 (Beta B0.2)
+  // fills the new required MonthlyPL.drPaymentsCents field with 0 on every
+  // plHistory entry — both already-closed months and the still-open live
+  // month (plHistory's last entry doubles as that accumulator, see file
+  // header note 1), since a v1 save predates the DR-payment scaffold and
+  // never posted anything to that line.
+  migrations: {
+    1: (prev: unknown): EconomyState => {
+      const v1 = prev as Omit<EconomyState, 'plHistory'> & { plHistory: Omit<MonthlyPL, 'drPaymentsCents'>[] };
+      return {
+        ...v1,
+        plHistory: v1.plHistory.map((month) => ({ ...month, drPaymentsCents: 0 })),
+      };
+    },
   },
 };
 

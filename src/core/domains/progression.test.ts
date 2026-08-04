@@ -116,6 +116,7 @@ describe('milestone detection', () => {
       freightCents: 0,
       contractorCents: 0,
       depreciationCents: 0,
+      drPaymentsCents: 0,
     };
     const gs: GameState = { ...stubOnlyState, economy: { ...stubOnlyState.economy, plHistory: [openMonthWithRevenue] } };
     const { state, events } = progressionRealModule.tick(initialProgressionState(), makeCtx(gs, { tick: 3 }));
@@ -143,6 +144,7 @@ describe('milestone detection', () => {
       freightCents: 0,
       contractorCents: 0,
       depreciationCents: 0,
+      drPaymentsCents: 0,
     };
     const gs: GameState = { ...stubOnlyState, economy: { ...stubOnlyState.economy, plHistory: [millionMonth] } };
     const { state, events } = progressionRealModule.tick(initialProgressionState(), makeCtx(gs, { tick: 5 }));

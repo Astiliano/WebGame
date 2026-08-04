@@ -13,7 +13,7 @@ export interface SaveFile<V extends number = number> {
   state: unknown;
 }
 
-export const CURRENT_VERSION = 1;
+export const CURRENT_VERSION = 2;
 
 export class SaveMigrationError extends Error {
   constructor(message: string) {
@@ -65,11 +65,12 @@ function domainMigration(registry: Registry, key: DomainKey, fromVersion: number
 
 // arch §2.7: "save.ts itself only orchestrates: run each domain's
 // applicable migration functions in DOMAIN_ORDER, then its
-// retentionPolicy." No domain has shipped a `migrations` entry yet
-// (CURRENT_VERSION is still 1) — on a fresh save this loop runs zero
-// iterations and is a pure passthrough; `registry` is test-injectable so
-// the chaining mechanism itself can be exercised with a synthetic
-// migration before any domain ships a real one (task-T5.3-brief.md step 1).
+// retentionPolicy." economy.ts ships the first real `migrations[1]` entry
+// (task-B0.2-brief.md, CURRENT_VERSION 1 -> 2); a fresh (already-current)
+// save still runs this loop zero iterations and is a pure passthrough.
+// `registry` is test-injectable so the chaining mechanism itself can also
+// be exercised with a synthetic migration independent of any real domain's
+// (task-T5.3-brief.md step 1).
 export function migrate(save: SaveFile, registry: Registry = modules): SaveFile<typeof CURRENT_VERSION> {
   if (save.version > CURRENT_VERSION) {
     throw new SaveMigrationError(

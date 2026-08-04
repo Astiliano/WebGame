@@ -30,6 +30,7 @@ export const economyRealisticFixture: EconomyState = {
       freightCents: 0,
       contractorCents: 0,
       depreciationCents: 0,
+      drPaymentsCents: 0,
     },
     {
       // Month 1: still open/in-progress (the live accumulator) — smaller
@@ -45,6 +46,7 @@ export const economyRealisticFixture: EconomyState = {
       freightCents: 0,
       contractorCents: 0,
       depreciationCents: 0,
+      drPaymentsCents: 0,
     },
   ],
   negativeCashSinceTick: null,
