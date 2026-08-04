@@ -19,7 +19,8 @@ import type { DomainEvent } from '../domain-events';
 import type { TickContext } from '../domain-module';
 import type { EnvelopeCategory } from '../domain-types';
 import { stubOnlyState } from '../fixtures/gameState.stubOnly';
-import { placementId, rackId, roomId, siteId } from '../ids';
+import { placementId, rackId, roomId, siteId, staffId } from '../ids';
+import type { StaffId } from '../ids';
 import { makeRng } from '../prng';
 import { selectorBag } from '../selectors';
 import { selectEffectiveEnvelopeCap } from '../selectors/economy';
@@ -277,7 +278,12 @@ describe('daily lease + salary opex postings (day boundaries)', () => {
     expect(next).toBe(state);
   });
 
-  test('salary posting reads through selectFounder but is 0 in alpha (founder salary is 0 by design) without throwing on a founder-less state', () => {
+  // FIXED (task-B4.4-brief.md): dailySalaryCents now sums selectAllStaff's
+  // full roster rather than reading only selectFounder — this proves the
+  // switch didn't reintroduce a throw on an empty (founder-less) roster,
+  // and that alpha's founder-only roster still posts 0 (founder salary is 0
+  // by design).
+  test('salary posting sums the full roster (selectAllStaff) — 0 in alpha (founder salary is 0 by design), no throw on a founder-less state', () => {
     const state = initialEconomyState();
     expect(() => economyRealModule.tick(state, makeCtx(gameStateWithStarterRoom, { tick: TICKS_PER_DAY }))).not.toThrow();
   });
@@ -289,6 +295,109 @@ describe('daily lease + salary opex postings (day boundaries)', () => {
     const { state: next } = economyRealModule.tick(state, makeCtx(gameStateWithTwoLeasedRooms, { tick: TICKS_PER_DAY }));
     expect(next.cashCents).toBe(state.cashCents - 15_000 - 22_000);
     expect(next.plHistory[0]?.leasesCents).toBe(15_000 + 22_000);
+  });
+});
+
+// Coordinator-assigned scope addendum (task-B4.4-brief.md): B3.2's hiring
+// confirmed the file-header-flagged gap — dailySalaryCents used to sum ONLY
+// selectFounder, so hired staff (technician/electrician/pm, each carrying a
+// real, non-zero salaryPerDayCents) never actually cost anything. Fixed to
+// sum selectAllStaff's full fleet-wide roster instead. Staff records are
+// hand-built plain object literals typed via GameState['workforce'] (same
+// cross-domain-fixture-as-plain-literal convention this file's own header
+// established for topology/assets), not imported from workforce.ts's own
+// __fixtures__ or type exports — this file only takes the domain import
+// allow-list's imports.
+describe('dailySalaryCents sums the full staff roster (task-B4.4-brief.md, coordinator-assigned scope addendum)', () => {
+  const FOUNDER_SALARY = 0; // real alpha value — founder is always free labor
+  const TECHNICIAN_SALARY = 40_000;
+  const ELECTRICIAN_SALARY = 45_000;
+  const PM_SALARY = 50_000;
+
+  type StaffMemberLike = GameState['workforce']['staff'][StaffId];
+
+  function workforceWithRoster(members: StaffMemberLike[]): GameState['workforce'] {
+    const staff: GameState['workforce']['staff'] = {};
+    for (const member of members) staff[member.id] = member;
+    return { staff, queue: [], history: {}, blueprints: [] };
+  }
+
+  const founder: StaffMemberLike = {
+    id: staffId('staff-founder'),
+    name: 'Founder',
+    role: 'founder',
+    skill: 3,
+    siteId: SITE_A,
+    salaryPerDayCents: FOUNDER_SALARY,
+  };
+  const technician: StaffMemberLike = {
+    id: staffId('staff-tech-1'),
+    name: 'Technician',
+    role: 'technician',
+    skill: 1,
+    siteId: SITE_A,
+    salaryPerDayCents: TECHNICIAN_SALARY,
+  };
+  const electrician: StaffMemberLike = {
+    id: staffId('staff-electrician-1'),
+    name: 'Electrician',
+    role: 'electrician',
+    skill: 1,
+    siteId: SITE_A,
+    salaryPerDayCents: ELECTRICIAN_SALARY,
+  };
+  const pm: StaffMemberLike = {
+    id: staffId('staff-pm-1'),
+    name: 'PM',
+    role: 'pm',
+    skill: 1,
+    siteId: SITE_A,
+    salaryPerDayCents: PM_SALARY,
+  };
+
+  test('a founder-only roster posts exactly the founder salary (unchanged behavior from the pre-fix selectFounder-only read)', () => {
+    const gs: GameState = { ...gameStateWithStarterRoom, workforce: workforceWithRoster([founder]) };
+    const state = initialEconomyState();
+    const { state: next } = economyRealModule.tick(state, makeCtx(gs, { tick: TICKS_PER_DAY }));
+    expect(next.cashCents).toBe(state.cashCents - 15_000 - FOUNDER_SALARY);
+  });
+
+  test('founder + technician + electrician + pm posts the exact sum of all four roles\' rates', () => {
+    const gs: GameState = { ...gameStateWithStarterRoom, workforce: workforceWithRoster([founder, technician, electrician, pm]) };
+    const state = initialEconomyState();
+    const expectedSalary = FOUNDER_SALARY + TECHNICIAN_SALARY + ELECTRICIAN_SALARY + PM_SALARY;
+
+    const { state: next } = economyRealModule.tick(state, makeCtx(gs, { tick: TICKS_PER_DAY }));
+
+    expect(next.cashCents).toBe(state.cashCents - 15_000 - expectedSalary);
+  });
+
+  test('salariesCents P&L line and cash agree with the full-roster sum, through closeMonth', () => {
+    const gs: GameState = { ...gameStateWithStarterRoom, workforce: workforceWithRoster([founder, technician, electrician, pm]) };
+    const expectedSalary = FOUNDER_SALARY + TECHNICIAN_SALARY + ELECTRICIAN_SALARY + PM_SALARY;
+
+    let state = initialEconomyState();
+    ({ state } = economyRealModule.tick(state, makeCtx(gs, { tick: TICKS_PER_DAY })));
+    expect(state.spendThisMonthCents.salaries).toBe(expectedSalary);
+
+    // TICKS_PER_MONTH (30 * TICKS_PER_DAY) is ITSELF a day boundary, so this
+    // second tick() call posts one MORE day's salary before closeMonth reads
+    // spendThisMonthCents.salaries — same reason the existing "closes the
+    // open month" test above seeds spendThisMonthCents directly rather than
+    // ticking twice. Expect exactly 2 days' worth on the closed line.
+    const { state: closed } = economyRealModule.tick(state, makeCtx(gs, { tick: TICKS_PER_MONTH }));
+    expect(closed.plHistory[0]?.salariesCents).toBe(2 * expectedSalary);
+  });
+
+  test('advanceContinuous sums the full roster too, across a multi-day jump', () => {
+    const gs: GameState = { ...gameStateWithStarterRoom, workforce: workforceWithRoster([founder, technician, electrician, pm]) };
+    const expectedSalary = FOUNDER_SALARY + TECHNICIAN_SALARY + ELECTRICIAN_SALARY + PM_SALARY;
+    const state = initialEconomyState();
+
+    const jumped = economyRealModule.advanceContinuous(state, 0, 3 * TICKS_PER_DAY, makeCtx(gs));
+
+    expect(state.cashCents - jumped.cashCents).toBe(3 * (15_000 + expectedSalary));
+    expect(jumped.spendThisMonthCents.salaries).toBe(3 * expectedSalary);
   });
 });
 
@@ -615,6 +724,73 @@ describe('economy.drPaymentEarned (Beta B0.2 DR-payment scaffold)', () => {
 
     expect(second.state.cashCents).toBe(state.cashCents + 35_000);
     expect(second.state.plHistory[0]?.drPaymentsCents).toBe(35_000);
+  });
+});
+
+// task-B4.4-brief.md Part 1 — "verification with teeth": synthetic
+// authorized spends proving category 'contractors' -> contractorCents,
+// 'freight' -> freightCents, 'repairs' -> repairsCents at authorization
+// (spendThisMonthCents, the live per-category accumulator), and that the
+// month-close rollup (closeMonth) carries each category's accumulator
+// through to its OWN named MonthlyPL field with no cross-contamination and
+// no silent drop. applyEvent's economy.spendRequested handler is written
+// generically over `category` (no per-category branching at all — see
+// economy.ts's own applyEvent) — these tests are the actual proof that
+// genericity doesn't hide a per-category gap, not just an inference from
+// reading the code.
+describe('category -> P&L line crediting verification (task-B4.4-brief.md, Part 1)', () => {
+  function authorize(state: EconomyState, category: EnvelopeCategory, amountCents: number, refId: string): EconomyState {
+    const event: DomainEvent = { kind: 'economy.spendRequested', category, amountCents, refId };
+    return economyRealModule.applyEvent(state, event, makeCtx(stubOnlyState, { isCatchUp: false })).state;
+  }
+
+  test("'contractors' spend authorizes into spendThisMonthCents.contractors and carries through closeMonth into contractorCents, exactly", () => {
+    const authorized = authorize(initialEconomyState(), 'contractors', 37_500, 'wo-contractors-1');
+    expect(authorized.spendThisMonthCents.contractors).toBe(37_500);
+    // every OTHER category's accumulator stays untouched — proves this
+    // isn't accidentally crediting a sibling field too.
+    expect(authorized.spendThisMonthCents.freight).toBe(0);
+    expect(authorized.spendThisMonthCents.repairs).toBe(0);
+
+    const { state: closed } = economyRealModule.tick(authorized, makeCtx(stubOnlyState, { tick: TICKS_PER_MONTH }));
+    expect(closed.plHistory[0]?.contractorCents).toBe(37_500);
+    expect(closed.plHistory[0]?.freightCents).toBe(0);
+    expect(closed.plHistory[0]?.repairsCents).toBe(0);
+  });
+
+  test("'freight' spend authorizes into spendThisMonthCents.freight and carries through closeMonth into freightCents, exactly", () => {
+    const authorized = authorize(initialEconomyState(), 'freight', 21_000, 'wo-freight-1');
+    expect(authorized.spendThisMonthCents.freight).toBe(21_000);
+
+    const { state: closed } = economyRealModule.tick(authorized, makeCtx(stubOnlyState, { tick: TICKS_PER_MONTH }));
+    expect(closed.plHistory[0]?.freightCents).toBe(21_000);
+  });
+
+  test("'repairs' spend authorizes into spendThisMonthCents.repairs and carries through closeMonth into repairsCents, exactly", () => {
+    const authorized = authorize(initialEconomyState(), 'repairs', 64_200, 'wo-repairs-1');
+    expect(authorized.spendThisMonthCents.repairs).toBe(64_200);
+
+    const { state: closed } = economyRealModule.tick(authorized, makeCtx(stubOnlyState, { tick: TICKS_PER_MONTH }));
+    expect(closed.plHistory[0]?.repairsCents).toBe(64_200);
+  });
+
+  test('all three categories authorized together in the same month each land on their OWN P&L line, spendThisMonthCents agreeing with the line per category', () => {
+    let state = initialEconomyState();
+    state = authorize(state, 'contractors', 12_000, 'wo-c');
+    state = authorize(state, 'freight', 8_000, 'wo-f');
+    state = authorize(state, 'repairs', 55_000, 'wo-r');
+    // A second authorization on the SAME category accumulates rather than
+    // overwriting.
+    state = authorize(state, 'contractors', 3_000, 'wo-c2');
+
+    expect(state.spendThisMonthCents.contractors).toBe(15_000);
+    expect(state.spendThisMonthCents.freight).toBe(8_000);
+    expect(state.spendThisMonthCents.repairs).toBe(55_000);
+
+    const { state: closed } = economyRealModule.tick(state, makeCtx(stubOnlyState, { tick: TICKS_PER_MONTH }));
+    expect(closed.plHistory[0]?.contractorCents).toBe(state.spendThisMonthCents.contractors);
+    expect(closed.plHistory[0]?.freightCents).toBe(state.spendThisMonthCents.freight);
+    expect(closed.plHistory[0]?.repairsCents).toBe(state.spendThisMonthCents.repairs);
   });
 });
 

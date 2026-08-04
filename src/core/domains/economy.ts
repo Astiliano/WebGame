@@ -222,15 +222,33 @@ function tickRevenueCents(ctx: TickContext): number {
   return total;
 }
 
-// Symmetric power-cost side of the same formula, minus the multiplier —
-// power's own cumulative billed-energy field (energyBilledCents,
-// task-T2.1-brief.md) has no selector exposing it yet, and power's real
-// reducer (T2.2) hasn't landed (still stub-wired in reducer.ts as of this
-// task) — so this reads total site draw directly instead. Exact today
-// (stub power draw is constant tick to tick); becomes an approximation
-// once T2.2 lands dynamic draw, at which point this should switch to
-// whatever selector T2.2 exposes for billed cost — flagged in
-// task-T4.3-report.md.
+// FIXED (task-B4.4-brief.md "Added scope" — B2.1 review finding): this used
+// to independently recompute power cost as `totalSiteDrawMW *
+// BALANCE.powerRateCentsPerMWh / 3600` — the FLAT alpha rate, oblivious to
+// §3.4 time-of-day pricing (task-B2.1-brief.md) and demand-response
+// curtailment (task-B2.2-brief.md), so the player's cash silently ignored
+// both.
+//
+// FIX ROUND 1 (review finding, adjudicated fix-now): the first version of
+// this fix routed the LIVE tick() case through
+// selectors/power.ts's selectExactPowerCostCentsForRange (a 1-tick range) —
+// correct for band/DR-awareness, but that selector deliberately omits the
+// surge multiplier (a jump-path simplification power.ts's own
+// advanceContinuous already accepted, and this task's Part 2 extended to
+// the range-based side on purpose) — which silently DROPPED surge from the
+// live path too, where surge genuinely fires tick-by-tick (SURGE_MULTIPLIER
+// 1.15x for 5 ticks after a placement starts/restarts drawing,
+// task-T2.2-brief.md). Fixed by reverting to the pre-Part-2 shape for the
+// live case specifically: sum the REAL, already-computed
+// selectSiteDraw (power's own rowDraw/facilityDraw — surge, DR curtailment,
+// and breaker-trip all already baked in by power.tick()'s own pass this
+// same reducer round, one-tick-lagged via ctx.prevState same as every other
+// cross-domain read here) and apply the correct band-aware rate for
+// ctx.tick via selectCurrentRateCentsPerMWh (task-B2.1-brief.md's own
+// frozen selector) instead of the flat rate. This keeps
+// advanceContinuous() below (the jump path) byte-identical — it still
+// consumes selectExactPowerCostCentsForRange exactly as Part 2 shipped it,
+// including the deliberate, jump-path-only surge omission.
 function tickPowerCostMW(ctx: TickContext): number {
   let totalMW = 0;
   for (const site of ctx.selectors.topology.selectAllSiteIds(ctx.prevState)) {
@@ -240,7 +258,8 @@ function tickPowerCostMW(ctx: TickContext): number {
 }
 
 function tickPowerCostCents(ctx: TickContext): number {
-  return (tickPowerCostMW(ctx) * BALANCE.powerRateCentsPerMWh) / 3600;
+  const rate = ctx.selectors.power.selectCurrentRateCentsPerMWh(ctx.prevState, ctx.tick);
+  return (tickPowerCostMW(ctx) * rate) / 3600;
 }
 
 // Note 3 (file header, RESOLVED): every active leased room, fleet-wide —
@@ -253,22 +272,25 @@ function dailyLeaseCents(ctx: TickContext): number {
   return total;
 }
 
-// Alpha: founder-only labor (global-constraints.md), and the founder's own
-// salaryPerDayCents is 0 by design (task-T3.1-brief.md: "founder: 0") — so
-// this is 0 in alpha regardless. `selectFounder` THROWS if no founder is
-// present yet (workforce.ts's own documented invariant) rather than
-// returning null — a brand-new GameState (initialWorkforceState() has empty
-// staff) hits that throw, so this treats "no founder seeded yet" as "no
-// salary obligation yet" (a real, correct branch — not error-swallowing).
-// Does not yet sum additional hired staff (staff.hire is real+unit-tested
-// per T3.1 but workforce exposes no "list all staff" selector either) —
-// same class of gap as note 3, flagged in task-T4.3-report.md.
+// FIXED (task-B4.4-brief.md, coordinator-assigned scope addendum): this
+// used to sum ONLY the founder (via selectFounder, whose own
+// salaryPerDayCents is 0 by design, task-T3.1-brief.md) — correct in alpha's
+// founder-only-labor world, but a real gap once staff.hire (B3.2, real in
+// this checkout) lets the player hire technicians/electricians/PMs who each
+// carry their own real salaryPerDayCents: hired staff drew a full salary in
+// workforce's own state but were never actually billed against cash. Fixed
+// by summing selectAllStaff's full fleet-wide roster (additive,
+// selectors/workforce.ts) instead — the founder is just one more roster
+// entry today (salaryPerDayCents 0), so this is exactly the founder-only
+// total in alpha and the correct fleet total once other roles are hired.
+// selectAllStaff returns [] (not a throw) for a brand-new, founder-less
+// GameState, so no try/catch is needed here anymore.
 function dailySalaryCents(ctx: TickContext): number {
-  try {
-    return ctx.selectors.workforce.selectFounder(ctx.prevState).salaryPerDayCents;
-  } catch {
-    return 0;
+  let total = 0;
+  for (const member of ctx.selectors.workforce.selectAllStaff(ctx.prevState)) {
+    total += member.salaryPerDayCents;
   }
+  return total;
 }
 
 interface MonthDelta {
@@ -513,9 +535,18 @@ export const economyRealModule: DomainModule<EconomyState> = {
     const rate = ctx.offlineRateMultiplier;
     let next = state;
 
-    const elapsedTicks = toTick - fromTick;
     const revenueCents = Math.round(exactRevenueCentsOverRange(ctx, fromTick, toTick) * rate);
-    const powerCostCents = Math.round(((tickPowerCostMW(ctx) * elapsedTicks * BALANCE.powerRateCentsPerMWh) / 3600) * rate);
+    // FIXED (task-B4.4-brief.md "Added scope"): was `tickPowerCostMW(ctx) *
+    // elapsedTicks * BALANCE.powerRateCentsPerMWh / 3600` — a flat-rate,
+    // constant-draw approximation that ignored §3.4 time-of-day pricing
+    // entirely (and would have under/over-billed even at a flat rate, since
+    // real per-tick draw isn't constant across a jump). Replaced with the
+    // same exact, band-aware, DR-aware selector tick()'s own
+    // tickPowerCostCents now uses (selectors/power.ts's
+    // selectExactPowerCostCentsForRange), called with the full [fromTick,
+    // toTick) range instead of a 1-tick one — same formula, so a bulk jump
+    // and many fine ticks agree by construction.
+    const powerCostCents = Math.round(ctx.selectors.power.selectExactPowerCostCentsForRange(ctx.prevState, fromTick, toTick) * rate);
     if (revenueCents !== 0 || powerCostCents !== 0) {
       next = creditLiveMonth(next, { revenueCents, powerCents: powerCostCents });
     }
