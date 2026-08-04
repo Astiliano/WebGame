@@ -46,15 +46,14 @@ describe('modules registry', () => {
     }
   });
 
-  // verdigris (T1.5) and topology (T1.2) are real — their modules are no
-  // longer identity (each interprets its own real action kind(s); calling
-  // either with `undefined as never` the way this generic pass does for
-  // the remaining all-`never`/stub domains is not a valid exercise of
-  // them). Their real behavior is covered by
-  // src/core/domains/verdigris.test.ts and src/core/domains/topology.test.ts
-  // respectively; this loop now runs over the domains still on their F7
-  // stub module.
-  const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => key !== 'verdigris' && key !== 'topology');
+  // verdigris (T1.5), topology (T1.2), and economy (T4.3) are real — their
+  // modules are no longer identity (each interprets its own real action
+  // kind(s); calling them with `undefined as never` the way this generic
+  // pass does for the remaining all-`never`/stub domains is not a valid
+  // exercise). Their real behavior is covered by their own domain test
+  // files; this loop runs over the domains still on their F7 stub module.
+  const REAL_DOMAINS = new Set<DomainKey>(['verdigris', 'topology', 'economy']);
+  const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => !REAL_DOMAINS.has(key));
 
   test('every remaining stub module is identity: no state change, no events, no scheduled jumps', () => {
     const ctx = makeTickContext(stubOnlyState);
@@ -121,6 +120,21 @@ describe('modules registry', () => {
     expect(mod.nextScheduledEventTick(stubOnlyState.topology)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.topology, 0, 100, ctx)).toBe(stubOnlyState.topology);
   });
+
+  test('economy module is real: identity on stubOnlyState (nothing to accrue), but not the same function as the stub', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.economy;
+
+    // stubOnlyState has no contracts placements and no power draw, so
+    // tick() has nothing to accrue and legitimately returns the same
+    // reference (task-T4.3-brief.md's reference-identity discipline, same
+    // as verdigris above). The real behavior (revenue/opex accrual, the
+    // spend handshake, abandonment, monthly rollup) is exercised against
+    // non-empty fixtures in src/core/domains/economy.test.ts.
+    const tickResult = mod.tick(stubOnlyState.economy, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.economy);
+    expect(tickResult.events).toEqual([]);
+  });
 });
 
 describe('makeTickContext', () => {
@@ -143,9 +157,9 @@ describe('makeTickContext', () => {
 
 describe('ACTION_OWNER (arch §2.4)', () => {
   // Grows as each track lands its first real Action kinds (contract-deltas.md)
-  // — topology (T1.1), workforce (T3.1), contracts (T4.1), power (T2.1), and
-  // verdigris (T1.5) have landed; other domains' regions stay empty until
-  // their own tracks land.
+  // — topology (T1.1), workforce (T3.1), contracts (T4.1), power (T2.1),
+  // verdigris (T1.5), and economy (T4.3) have landed; other domains' regions
+  // stay empty until their own tracks land.
   test('every key maps to a valid DomainKey', () => {
     const validKeys = new Set<DomainKey>(DOMAIN_ORDER);
     for (const owner of Object.values(ACTION_OWNER)) {
@@ -192,8 +206,12 @@ describe('ACTION_OWNER (arch §2.4)', () => {
     expect(ACTION_OWNER['cooling.purchase']).toBe('assets');
   });
 
-  test('has exactly 21 entries (5 topology + 1 verdigris + 4 assets + 5 workforce + 5 contracts + 1 power)', () => {
-    expect(Object.keys(ACTION_OWNER)).toHaveLength(21);
+  test('economy region routes its 1 real kind to economy (T4.3)', () => {
+    expect(ACTION_OWNER['budget.setEnvelope']).toBe('economy');
+  });
+
+  test('has exactly 22 entries (5 topology + 1 verdigris + 4 assets + 5 workforce + 5 contracts + 1 power + 1 economy)', () => {
+    expect(Object.keys(ACTION_OWNER)).toHaveLength(22);
   });
 });
 

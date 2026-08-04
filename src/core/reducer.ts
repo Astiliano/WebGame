@@ -8,7 +8,7 @@
 import { assetsStubModule } from './domains/assets.stub';
 import { constructionStubModule } from './domains/construction.stub';
 import { contractsStubModule } from './domains/contracts.stub';
-import { economyStubModule } from './domains/economy.stub';
+import { economyRealModule } from './domains/economy';
 import { eventsStubModule } from './domains/events.stub';
 import { incidentsStubModule } from './domains/incidents.stub';
 import { networkStubModule } from './domains/network.stub';
@@ -61,7 +61,7 @@ export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
   // === contracts region — append-only ===
   contracts: contractsStubModule,
   // === economy region — append-only ===
-  economy: economyStubModule,
+  economy: economyRealModule,
   // === network region — append-only ===
   network: networkStubModule,
   // === events region — append-only ===
@@ -108,6 +108,7 @@ export const ACTION_OWNER: Record<Action['kind'], DomainKey> = {
   'anchor.sign': 'contracts',
   'anchor.renew': 'contracts',
   // === economy region — append-only ===
+  'budget.setEnvelope': 'economy',
   // === network region — append-only ===
   // === events region — append-only ===
   // === progression region — append-only ===
