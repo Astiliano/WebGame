@@ -166,8 +166,15 @@ describe('ACTION_OWNER (arch §2.4)', () => {
     expect(ACTION_OWNER['breaker.reset']).toBe('power');
   });
 
-  test('has exactly 17 entries (5 topology + 1 verdigris + 5 workforce + 5 contracts + 1 power)', () => {
-    expect(Object.keys(ACTION_OWNER)).toHaveLength(17);
+  test('assets region routes all 4 real kinds to assets (T1.3)', () => {
+    expect(ACTION_OWNER['rack.purchase']).toBe('assets');
+    expect(ACTION_OWNER['rack.resell']).toBe('assets');
+    expect(ACTION_OWNER['rack.move']).toBe('assets');
+    expect(ACTION_OWNER['cooling.purchase']).toBe('assets');
+  });
+
+  test('has exactly 21 entries (5 topology + 1 verdigris + 4 assets + 5 workforce + 5 contracts + 1 power)', () => {
+    expect(Object.keys(ACTION_OWNER)).toHaveLength(21);
   });
 });
 

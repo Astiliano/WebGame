@@ -87,6 +87,10 @@ export const ACTION_OWNER: Record<Action['kind'], DomainKey> = {
   // === verdigris region — append-only ===
   'verdigris.purchaseTier': 'verdigris',
   // === assets region — append-only ===
+  'rack.purchase': 'assets',
+  'rack.resell': 'assets',
+  'rack.move': 'assets',
+  'cooling.purchase': 'assets',
   // === power region — append-only ===
   'breaker.reset': 'power',
   // === thermal region — append-only ===
