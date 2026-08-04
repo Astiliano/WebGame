@@ -6,7 +6,7 @@
 import { BALANCE } from '../balance';
 import type { Archetype } from '../domain-types';
 import type { ContractId, PlacementId, RackId, SiteId } from '../ids';
-import { archetypeRateMultiplier, computeRepStars, computeUptimePct } from '../domains/contracts';
+import { anchorOfferId, archetypeRateMultiplier, computeRepStars, computeUptimePct } from '../domains/contracts';
 import type { ActiveContract, ContractHistoryEntry, Offer, Placement } from '../domains/contracts';
 import type { GameState } from '../types';
 
@@ -109,6 +109,20 @@ export function selectRevenueMultiplier(s: Readonly<GameState>, contractId: Cont
 
 export function selectBoardOffers(s: Readonly<GameState>): Offer[] {
   return Object.values(s.contracts.board).sort((a, b) => a.expiresAtTick - b.expiresAtTick);
+}
+
+// Beta B4.2 (task-B4.2-brief.md's explicit selector addition): the site's
+// currently-surfaced (pending, unsigned) anchor board offer, or null when
+// none has surfaced yet, it already expired, or an anchor is already
+// signed there (updateAnchorOfferForSite, domains/contracts.ts, clears the
+// board entry the same tick anchorSlot gets filled). Reconstructs the
+// offer's id from the stored (siteId, offeredAtTick) pair via
+// anchorOfferId — same shared-helper precedent as this file's other
+// domains/contracts.ts imports; AnchorOfferState carries no id field.
+export function selectAnchorOffer(s: Readonly<GameState>, siteId: SiteId): Offer | null {
+  const offeredAtTick = s.contracts.anchorOfferState[siteId]?.offeredAtTick;
+  if (offeredAtTick === undefined || offeredAtTick === null) return null;
+  return s.contracts.board[anchorOfferId(siteId, offeredAtTick)] ?? null;
 }
 
 // Routes each archetype to its own BALANCE.patterns curve (task-B4.1 wires

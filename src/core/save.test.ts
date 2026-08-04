@@ -132,6 +132,9 @@ describe('save-v1-minimal.json fixture (task-B0.2-brief.md Step 2 — NEVER chan
     // unlockedTiers of just ['AC1','G1'] (pre-Beta shape).
     expect(state.assets.generationLaunches).toEqual({ fired: [] });
     expect(state.assets.unlockedTiers).toEqual(['AC1', 'G1', 'G2', 'L1']);
+    // Beta B4.2: same loud-failure canary for contracts' own migrations[1] —
+    // the fixture's raw JSON has no anchorOfferState field at all.
+    expect(state.contracts.anchorOfferState).toEqual({});
   });
 });
 
@@ -198,6 +201,7 @@ describe('retention pruning on deserialize', () => {
       nextBoardRefreshTick: {},
       nextRepAccrualTick: null,
       pendingBreachEvaluation: [],
+      anchorOfferState: {},
     };
     // incidents.ts (still F7's stub, IncidentsState = { items: Record<IncidentId, never> })
     // has no array field yet to meaningfully prune — synthetic `feed` array

@@ -10,6 +10,7 @@
 // domain's __fixtures__/types — same precedent as domains/economy.test.ts.
 import { describe, expect, test } from 'vitest';
 import { BALANCE } from '../balance';
+import { catchUp } from '../catchup';
 import type { DomainEvent } from '../domain-events';
 import type { TickContext } from '../domain-module';
 import { stubOnlyState } from '../fixtures/gameState.stubOnly';
@@ -27,6 +28,7 @@ import {
   type Placement,
   computeUptimePct,
   contractsRealModule,
+  generateAnchorOffer,
   initialContractsState,
   trainingTierCeiling,
 } from './contracts';
@@ -1270,6 +1272,266 @@ describe('nextScheduledEventTick', () => {
     };
     const state: ContractsState = { ...initialContractsState(), active: { [contract.id]: contract } };
     expect(contractsRealModule.nextScheduledEventTick(state)).toBeNull();
+  });
+});
+
+describe('anchor board offer generation (Beta B4.2, §5.1/§2 round-7, task-B4.2-brief.md)', () => {
+  function twoFreeG1RacksGs(): GameState {
+    return baseGameState({
+      assets: {
+        ...baseAssets(),
+        racks: {
+          [RACK_G1]: makeRack(RACK_G1, 'G1', SLOT_G1),
+          [RACK_G1_B]: makeRack(RACK_G1_B, 'G1', SLOT_G1_B),
+        },
+      },
+    });
+  }
+
+  function oneFreeG1RackGs(): GameState {
+    return baseGameState({
+      assets: { ...baseAssets(), racks: { [RACK_G1]: makeRack(RACK_G1, 'G1', SLOT_G1) } },
+    });
+  }
+
+  describe('eligibility boundary: rep 3★ (repPoints 55) x 2 qualifying racks', () => {
+    test('repPoints 54 (just below the 55-point 3★ threshold) with 2 free G1 racks: not eligible', () => {
+      const state: ContractsState = { ...initialContractsState(), repPoints: { [SITE_A]: 54 } };
+      const { state: next } = contractsRealModule.tick(state, makeCtx(twoFreeG1RacksGs(), { tick: 1000 }));
+      expect(next.anchorOfferState[SITE_A]?.eligibleSinceTick ?? null).toBeNull();
+    });
+
+    test('repPoints 55 (exactly the 3★ threshold, BALANCE.reputation.starThresholds[3]) with 2 free G1 racks: eligible, stamped this tick', () => {
+      const state: ContractsState = { ...initialContractsState(), repPoints: { [SITE_A]: BALANCE.reputation.starThresholds[3] } };
+      const { state: next } = contractsRealModule.tick(state, makeCtx(twoFreeG1RacksGs(), { tick: 1000 }));
+      expect(next.anchorOfferState[SITE_A]?.eligibleSinceTick).toBe(1000);
+    });
+
+    test('only 1 qualifying rack at 3★+ rep: not eligible (2 are required)', () => {
+      const state: ContractsState = { ...initialContractsState(), repPoints: { [SITE_A]: 55 } };
+      const { state: next } = contractsRealModule.tick(state, makeCtx(oneFreeG1RackGs(), { tick: 1000 }));
+      expect(next.anchorOfferState[SITE_A]?.eligibleSinceTick ?? null).toBeNull();
+    });
+
+    test('2 qualifying racks at 3★+ rep: eligible', () => {
+      const state: ContractsState = { ...initialContractsState(), repPoints: { [SITE_A]: 55 } };
+      const { state: next } = contractsRealModule.tick(state, makeCtx(twoFreeG1RacksGs(), { tick: 1000 }));
+      expect(next.anchorOfferState[SITE_A]?.eligibleSinceTick).toBe(1000);
+    });
+
+    test('a fleet topping out at AC1 (below G1) is never eligible, however many AC1 racks it owns', () => {
+      // baseGameState()'s own default fixture fleet (1 AC1 + 1 G1) already has
+      // a G1 rack, so this overrides to AC1-only, 2 of them (otherwise
+      // trivially "capable" AC1 racks would need their own dedicated proof
+      // that AC1 never qualifies regardless of count).
+      const gs = baseGameState({
+        assets: { ...baseAssets(), racks: { [RACK_AC1]: makeRack(RACK_AC1, 'AC1', SLOT_AC1), [rackId('rack-ac1-b')]: makeRack(rackId('rack-ac1-b'), 'AC1', null) } },
+      });
+      const state: ContractsState = { ...initialContractsState(), repPoints: { [SITE_A]: 55 } };
+      const { state: next } = contractsRealModule.tick(state, makeCtx(gs, { tick: 1000 }));
+      expect(next.anchorOfferState[SITE_A]?.eligibleSinceTick ?? null).toBeNull();
+    });
+  });
+
+  describe('losing eligibility before the offer surfaces resets the lag; regaining it re-stamps fresh', () => {
+    test('rep drop below 3★ before the lag elapses clears eligibleSinceTick back to null', () => {
+      const gs = twoFreeG1RacksGs();
+      const stamped: ContractsState = {
+        ...initialContractsState(),
+        repPoints: { [SITE_A]: 40 }, // now below 3★ — was presumably 55+ when stamped
+        anchorOfferState: { [SITE_A]: { eligibleSinceTick: 1000, offeredAtTick: null } },
+      };
+      const { state: next } = contractsRealModule.tick(stamped, makeCtx(gs, { tick: 1500 }));
+      expect(next.anchorOfferState[SITE_A]?.eligibleSinceTick ?? null).toBeNull();
+    });
+
+    test('regaining eligibility later re-stamps eligibleSinceTick to the CURRENT tick, not the original one', () => {
+      const gs = twoFreeG1RacksGs();
+      let state: ContractsState = { ...initialContractsState(), repPoints: { [SITE_A]: 40 } };
+      state = contractsRealModule.tick(state, makeCtx(gs, { tick: 1000 })).state;
+      expect(state.anchorOfferState[SITE_A]?.eligibleSinceTick ?? null).toBeNull(); // below 3★ — never stamped
+
+      state = { ...state, repPoints: { [SITE_A]: 55 } }; // rep climbs back to 3★
+      const { state: restamped } = contractsRealModule.tick(state, makeCtx(gs, { tick: 2000 }));
+      expect(restamped.anchorOfferState[SITE_A]?.eligibleSinceTick).toBe(2000);
+    });
+  });
+
+  describe('offer surfacing: exactly offerLagTicks after eligibility, flagged anchor: true, sized 2 racks at the top owned tier', () => {
+    test('one tick before the lag elapses: nothing surfaces yet', () => {
+      const gs = twoFreeG1RacksGs();
+      const eligibleSince = 1000;
+      const state: ContractsState = {
+        ...initialContractsState(),
+        repPoints: { [SITE_A]: 55 },
+        anchorOfferState: { [SITE_A]: { eligibleSinceTick: eligibleSince, offeredAtTick: null } },
+      };
+      const { state: next } = contractsRealModule.tick(state, makeCtx(gs, { tick: eligibleSince + BALANCE.anchorBoard.offerLagTicks - 1 }));
+      expect(next.anchorOfferState[SITE_A]?.offeredAtTick).toBeNull();
+      expect(Object.values(next.board).some((o) => o.anchor)).toBe(false);
+    });
+
+    test('exactly at eligibleSinceTick + offerLagTicks: the one anchor offer surfaces, anchor: true, sized 2 racks at the top owned (G1) tier', () => {
+      const gs = twoFreeG1RacksGs();
+      const eligibleSince = 1000;
+      const state: ContractsState = {
+        ...initialContractsState(),
+        repPoints: { [SITE_A]: 55 },
+        anchorOfferState: { [SITE_A]: { eligibleSinceTick: eligibleSince, offeredAtTick: null } },
+      };
+      const surfaceTick = eligibleSince + BALANCE.anchorBoard.offerLagTicks;
+      const { state: next } = contractsRealModule.tick(state, makeCtx(gs, { tick: surfaceTick }));
+
+      expect(next.anchorOfferState[SITE_A]?.offeredAtTick).toBe(surfaceTick);
+      const anchorOffers = Object.values(next.board).filter((o) => o.anchor);
+      expect(anchorOffers).toHaveLength(1);
+      const offer = anchorOffers[0];
+      expect(offer?.requiredTier).toBe('G1');
+      expect(offer?.workloadClass).toBe('gpu');
+      expect(offer?.computeSlots).toBe(BALANCE.tiers.G1.computeSlots * 2);
+      expect(offer?.maxDrawMW).toBeCloseTo(BALANCE.tiers.G1.maxDrawMW * 2);
+      expect(offer?.expiresAtTick).toBe(surfaceTick + BALANCE.anchorBoard.offerTtlTicks);
+    });
+  });
+
+  describe('single-slot rule: no offer while an anchor is already signed at the site', () => {
+    test('an otherwise-due, still-eligible site with anchorSlot filled never surfaces, and its pending state is cleared', () => {
+      const gs = twoFreeG1RacksGs();
+      const eligibleSince = 0;
+      const state: ContractsState = {
+        ...initialContractsState(),
+        repPoints: { [SITE_A]: 55 },
+        anchorSlot: { [SITE_A]: contractId('existing-anchor') },
+        anchorOfferState: { [SITE_A]: { eligibleSinceTick: eligibleSince, offeredAtTick: null } },
+      };
+      const { state: next } = contractsRealModule.tick(state, makeCtx(gs, { tick: eligibleSince + BALANCE.anchorBoard.offerLagTicks + 500 }));
+
+      expect(next.anchorOfferState[SITE_A]).toEqual({ eligibleSinceTick: null, offeredAtTick: null });
+      expect(Object.values(next.board).some((o) => o.anchor)).toBe(false);
+    });
+
+    test('clears a stray already-surfaced offer from the board the instant anchorSlot fills', () => {
+      const gs = twoFreeG1RacksGs();
+      const offeredAt = 100;
+      const anchorOffer = generateAnchorOffer(SITE_A, 'G1', offeredAt);
+      const state: ContractsState = {
+        ...initialContractsState(),
+        board: { [anchorOffer.id]: anchorOffer },
+        repPoints: { [SITE_A]: 55 },
+        anchorSlot: { [SITE_A]: contractId('existing-anchor') },
+        anchorOfferState: { [SITE_A]: { eligibleSinceTick: null, offeredAtTick: offeredAt } },
+      };
+      const { state: next } = contractsRealModule.tick(state, makeCtx(gs, { tick: offeredAt + 10 }));
+
+      expect(next.board[anchorOffer.id]).toBeUndefined();
+      expect(next.anchorOfferState[SITE_A]).toEqual({ eligibleSinceTick: null, offeredAtTick: null });
+    });
+  });
+
+  describe('expiry regenerates after another full lag (still eligible)', () => {
+    test('an unsigned anchor offer that expires re-stamps eligibleSinceTick immediately and surfaces a NEW offer one full lag later', () => {
+      const gs = twoFreeG1RacksGs();
+      const firstOfferedAt = 1000;
+      const firstOffer = generateAnchorOffer(SITE_A, 'G1', firstOfferedAt);
+      const state: ContractsState = {
+        ...initialContractsState(),
+        board: { [firstOffer.id]: firstOffer },
+        repPoints: { [SITE_A]: 55 },
+        anchorOfferState: { [SITE_A]: { eligibleSinceTick: firstOfferedAt, offeredAtTick: firstOfferedAt } },
+      };
+
+      // Advance to exactly the offer's own expiry — step 2's generic board
+      // expiry removes it from the board; this SAME tick() call detects the
+      // removal and re-stamps eligibleSinceTick fresh (still eligible).
+      const expiryTick = firstOffer.expiresAtTick;
+      const afterExpiry = contractsRealModule.tick(state, makeCtx(gs, { tick: expiryTick })).state;
+      expect(afterExpiry.board[firstOffer.id]).toBeUndefined();
+      expect(afterExpiry.anchorOfferState[SITE_A]).toEqual({ eligibleSinceTick: expiryTick, offeredAtTick: null });
+
+      // One tick short of the new full lag: still nothing.
+      const stillWaiting = contractsRealModule.tick(afterExpiry, makeCtx(gs, { tick: expiryTick + BALANCE.anchorBoard.offerLagTicks - 1 })).state;
+      expect(stillWaiting.anchorOfferState[SITE_A]?.offeredAtTick).toBeNull();
+
+      // Exactly another full lag later: a brand new anchor offer surfaces.
+      const regenerated = contractsRealModule.tick(stillWaiting, makeCtx(gs, { tick: expiryTick + BALANCE.anchorBoard.offerLagTicks })).state;
+      expect(regenerated.anchorOfferState[SITE_A]?.offeredAtTick).toBe(expiryTick + BALANCE.anchorBoard.offerLagTicks);
+      const anchorOffers = Object.values(regenerated.board).filter((o) => o.anchor);
+      expect(anchorOffers).toHaveLength(1);
+      expect(anchorOffers[0]?.id).not.toBe(firstOffer.id);
+    });
+  });
+
+  describe('applyAction contract.accept rejects anchor-flagged board offers (advertisement-only)', () => {
+    test('an anchor offer sitting on the board cannot be accepted via contract.accept', () => {
+      const anchorOffer = generateAnchorOffer(SITE_A, 'G1', 100);
+      const state: ContractsState = { ...initialContractsState(), board: { [anchorOffer.id]: anchorOffer } };
+      const { state: next } = contractsRealModule.applyAction(state, { kind: 'contract.accept', offerId: anchorOffer.id }, makeCtx(baseGameState(), { tick: 200 }));
+      expect(next).toBe(state);
+    });
+  });
+
+  describe('nextScheduledEventTick includes the pending offer-surface tick', () => {
+    test('a stamped-but-not-yet-surfaced eligibility episode contributes eligibleSinceTick + offerLagTicks (+1) as a candidate', () => {
+      const state: ContractsState = {
+        ...initialContractsState(),
+        anchorOfferState: { [SITE_A]: { eligibleSinceTick: 5000, offeredAtTick: null } },
+      };
+      expect(contractsRealModule.nextScheduledEventTick(state)).toBe(5000 + BALANCE.anchorBoard.offerLagTicks + 1);
+    });
+
+    test('a site whose offer has already surfaced contributes no separate candidate here (the offer\'s own board expiresAtTick already covers it)', () => {
+      const offeredAt = 1000;
+      const anchorOffer = generateAnchorOffer(SITE_A, 'G1', offeredAt);
+      const state: ContractsState = {
+        ...initialContractsState(),
+        board: { [anchorOffer.id]: anchorOffer },
+        anchorOfferState: { [SITE_A]: { eligibleSinceTick: offeredAt, offeredAtTick: offeredAt } },
+      };
+      expect(contractsRealModule.nextScheduledEventTick(state)).toBe(anchorOffer.expiresAtTick + 1);
+    });
+  });
+
+  describe('migration (Beta B4.2, global-constraints.md migration table)', () => {
+    test('migrations[1] fills anchorOfferState with {} on a pre-Beta (v1-shaped) contracts slice', () => {
+      const migration = contractsRealModule.migrations?.[1];
+      expect(migration).toBeTypeOf('function');
+      const v1Shaped = { ...initialContractsState() } as Partial<ContractsState>;
+      delete v1Shaped.anchorOfferState;
+      const migrated = migration?.(v1Shaped) as ContractsState;
+      expect(migrated.anchorOfferState).toEqual({});
+    });
+  });
+
+  describe('real catchUp() across the lag (task-B4.2-brief.md Step 1)', () => {
+    test('a real catchUp() spanning well past eligibleSinceTick + offerLagTicks surfaces the anchor offer via the actual event-jump scheduler', () => {
+      const departureTick = 500_000;
+      const eligibleSince = departureTick - 100_000; // eligibility began mid-game, well before this away-period
+      const surfaceTick = eligibleSince + BALANCE.anchorBoard.offerLagTicks; // 659_200 — comfortably inside the 72h-from-departure cap (departureTick + 259_200 = 759_200)
+
+      const state: GameState = {
+        ...baseGameState({
+          assets: {
+            ...baseAssets(),
+            racks: { [RACK_G1]: makeRack(RACK_G1, 'G1', SLOT_G1), [RACK_G1_B]: makeRack(RACK_G1_B, 'G1', SLOT_G1_B) },
+          },
+        }),
+        contracts: {
+          ...initialContractsState(),
+          repPoints: { [SITE_A]: 55 },
+          anchorOfferState: { [SITE_A]: { eligibleSinceTick: eligibleSince, offeredAtTick: null } },
+        },
+        meta: { ...stubOnlyState.meta, tick: departureTick },
+      };
+
+      const awaySeconds = surfaceTick - departureTick + 10_000; // comfortably past the surface tick
+      const { state: after } = catchUp(state, awaySeconds);
+
+      expect(after.meta.tick).toBe(departureTick + awaySeconds); // sanity: the full span was actually simulated
+      expect(after.contracts.anchorOfferState[SITE_A]?.offeredAtTick).toBe(surfaceTick);
+      const anchorOffers = Object.values(after.contracts.board).filter((o) => o.anchor);
+      expect(anchorOffers).toHaveLength(1);
+      expect(anchorOffers[0]?.requiredTier).toBe('G1');
+    });
   });
 });
 

@@ -153,6 +153,7 @@ function makeState(
     nextBoardRefreshTick: {},
     nextRepAccrualTick: null,
     pendingBreachEvaluation: [],
+    anchorOfferState: {},
   };
 
   const power: PowerState = { ...initialPowerState(), ...overrides.power };
