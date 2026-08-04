@@ -8,7 +8,7 @@
 
 **Architecture:** Everything extends the shipped 13-domain pure-reducer sim (main @ 58e7f08). No new domains: Beta makes `construction` real and deepens the existing ten. All alpha conventions are BINDING and enforced by existing tooling/tests: append-only ACTION_OWNER/EVENT_OWNER regions (a region is written ONLY by its owning domain's track — arch §2.4, no exceptions; cross-track needs are sequenced with dispatch gates), consumer-owned events, settle depth ≤2 with next-tick polls, absolute `nextScheduledEventTick` with the +1 fire-tick convention, `isCatchUp`-keyed offline behavior, selectors `(s, ...ownParams)`, integer cents, no `any`/`!`. Save schema bumps to **v2** with real migrations (arch §8.3: migration tests land with the feature).
 
-**Tech Stack (unchanged, locked):** Vite + TypeScript strict + Preact + uPlot + canvas2d + pointer events + Web Audio; Vitest (+`PW_CHANNEL=chrome` for local Playwright); deploy = build → force-push `gh-pages` (GitHub Actions dormant per user directive; Railway later).
+**Tech Stack (unchanged, locked):** Vite + TypeScript strict + Preact + uPlot + canvas2d + pointer events + Web Audio; Vitest (+`PW_CHANNEL=chrome` for local Playwright). **Hosting (owner decision 2026-08-04):** the public URL (astiliano.github.io/WebGame/) hosts the ORIGINAL v1 game ONLY; Hyperscale alpha/beta run exclusively on the owner's local machine (`npm run build && npx vite preview`) until the eventual Railway move. No task deploys Hyperscale publicly.
 
 **Binding references:** design spec `docs/superpowers/specs/2026-08-03-datacenter-v2-design.md` (§9.2 is the scope list), architecture `docs/superpowers/specs/2026-08-03-hyperscale-architecture.md`, review resolutions in `docs/superpowers/reviews/`, alpha carry-forwards in `docs/superpowers/ALPHA-FOLLOWUPS.md`. Exemplar conventions live in the code itself — every task lists its exemplar files.
 
@@ -101,6 +101,7 @@ Closes the three testing items in `docs/superpowers/ALPHA-FOLLOWUPS.md` §Testin
 - B3.2 → B6.1
 - B3.3, B3.4, B4.2, B4.3 → B6.4
 - B2.1, B2.2, B3.4 → B6.5
+- B6.0 → B6.1, B6.2, B6.3, B6.4, B6.5 (design system first — every UI task builds on its tokens, naming layer, and styled primitives)
 - all B-tracks → BI1 → BI2 → BI3
 
 (No other cross-track edges. `economy.drPaymentEarned` needs no gate — B0.2 declared it. B4.4 tests P&L crediting with synthetic authorized spends; the real parts/DR paths are BI1's.)
@@ -378,10 +379,34 @@ export interface PartsDepot { stock: number; pending: { qty: number; arrivesAtTi
 
 **Semantics:** verification task with teeth — proves (with synthetic authorized spends, no cross-track dependency) that category 'contractors' posts to contractorCents, 'freight' to freightCents, 'repairs' to repairsCents at authorization, and that drPaymentEarned (B0.2) credits during catch-up too. Any silent-drop found (a category authorized but never credited to its P&L line) is fixed here.
 
+**Added scope (B2.1 finding, orchestrator-assigned):** economy.ts's `tickPowerCostCents` independently reimplements power cost at the FLAT rate (pre-existing duplication documented in the alpha's task-T4.3 report), so player cash charges ignore B2.1's time-of-day pricing. Fix here: economy consumes power's band-aware billed aggregate (via ctx.selectors.power / the billed-cents delta — study how power exposes it) instead of recomputing; add a coarse≡fine CASH test across all three rate bands proving the player's wallet actually pays peak prices. This is the difference between time-of-day pricing existing and mattering.
+
 - [ ] **Step 1 (failing-or-green tests):** one test per category → P&L line mapping with exact amounts; drPaymentEarned during real catchUp() credits cash + line; spendThisMonthCents and the P&L line agree per category.
 - [ ] **Step 2:** Fix any gap the tests expose. Full gates. Commit `test(economy): P&L category crediting verified (+fixes)`.
 
 ## Track 6 — Presentation
+
+### Task B6.0: Design system + human-facing naming layer (added after owner review of the live alpha UI — gates every other B6 task)
+
+**Files:**
+- Create: `src/ui/format.ts` (display-copy layer), `src/ui/tokens.css` (design tokens)
+- Modify: `src/ui/App.css` (layout/list/control styling on the tokens), `src/ui/AlertFeed.tsx` (event copy via format.ts), `src/ui/ContractBoard.tsx` (offer cards, no raw IDs), `src/ui/NowPanel.tsx` (fix the bare-`0` conditional-render leak; empty states), `src/scene/renderer.ts` + `src/ui/RoomScene.tsx` (scene art pass), `src/ui/AssetLedger.tsx`/`src/ui/WorkOrderPanel.tsx`/`src/ui/StatsBar.tsx`/`src/ui/MonitoringPanel.tsx`/`src/ui/SitePanel.tsx` (apply tokens + display copy)
+- Test: `src/ui/format.test.ts`, extend every touched panel's test file
+- Exemplars: the verdigris brand tokens in the design spec (§6 visual identity); existing `vg-mono` convention
+
+**Why (recorded):** the shipped alpha UI renders machine IDs (`site-pdx-1-room-1-row-1-slot-2`, `contract-offer-site-pdx-1-12-0`), raw event-kind strings in the alert feed, DOM label boxes instead of scene art, default browser controls, and a stray `0` — because the alpha plan specified behavior contracts only. This task is the visual/copy foundation; the owner reviewed the live page and rejected it.
+
+**Semantics:**
+- `tokens.css`: verdigris palette, type scale (Inter/Lato/JetBrains Mono roles per the design spec), spacing/radius/elevation scale, status colors (ok/warn/critical/info) as CSS custom properties. All panel CSS consumes tokens — no ad-hoc hex values.
+- `format.ts`: pure functions, selector-style signatures, covering every entity and event the UI renders: `rackLabel` ("Rack A1"), `slotLabel` ("Row 1 · Slot 2"), `roomLabel` ("Starter Room"), `offerLabel` ("Inference — 2 racks · 14 days"), `contractLabel`, `incidentCopy`, `eventCopy` ("Room 1 over temperature"), `moneyFmt`, `durationFmt`. UI components render ONLY these, never raw IDs.
+- **The no-machine-IDs gate (enforceable):** a new test renders every panel against the midgame fixture and asserts the document text matches no machine-ID pattern (`/site-pdx|contract-offer|rack-ac1|-row-\d|-slot-\d|\w+\.\w+Entered/`). This test is the reason the regression can't return.
+- Scene art pass: racks drawn as status-colored canvas shapes (condition/assignment/incident states) in a room outline with hover/selected affordances; DOM overlay used only for the hover label (human copy). No wrapped-ID boxes.
+- Bare-`0` fix: the NowPanel numeric `&&` leak becomes a proper conditional; add the regression assertion.
+- Empty states for every list (board, alerts, work orders, ledger) with quiet helper copy; styled select/button primitives shared across panels.
+
+- [ ] **Step 1 (failing tests):** format.ts unit tests (each label fn, exact copy); the no-machine-IDs gate test (red against current UI); NowPanel bare-0 regression; per-panel copy assertions replacing any test that asserted raw IDs as display text (testids stay stable — behavior tests untouched).
+- [ ] **Step 2:** Implement tokens → format layer → panel restyle → scene pass. Full gates + all existing UI behavior tests still green.
+- [ ] **Step 3:** Visual acceptance: screenshot the running local preview at 1440/1024/768 widths (Playwright screenshots are fine); attach to the task report for orchestrator review against the tokens. Commit `feat(ui): design system, naming layer, scene art pass`.
 
 ### Task B6.1: Hiring UI + tools shop (StaffPanel live)
 
@@ -470,9 +495,9 @@ The alpha's parked Finding 3 becomes this task's exit criterion. Policies extend
 
 - [ ] **Step 1:** New e2e: fresh boot → hire a technician → open the room dialog → start a Build with 2 crew → rewind lastSeen 5h (v1.html trick) → reload → away report shows → the built room is ACTIVE (§2's flagship offline-construction beat, real browser). Run all 3 spec files green (`PW_CHANNEL=chrome`): boot-assign-revenue, save-reload-catchup (now 3 cases incl. B0.1's), hire-build-return.
 - [ ] **Step 2:** Full local gate ladder (typecheck, lint, full vitest, balance-sim, build, size-limit, catchup-perf).
-- [ ] **Step 3:** Deploy: build → force-push `gh-pages` → verify the served bundle hash.
-- [ ] **Step 4:** Browser verification (claude-in-chrome) on the deployed URL: hire flow; G2 purchase; room build + leave-and-return completion; DR banner + rate chip; parts order + stockout block; Orchestration purchase + a toggle; anchor offer at an eligible state (crafted save via debug/localStorage); refresh queue after G2 launch (lastSeen rewind past day 12). File and fix findings (TDD) as the alpha's I7 did.
-- [ ] **Step 5:** Final whole-branch review (most capable model) → fix wave → ship. Definition of done: §9.2 fully playable on the deployed URL, all gates green, manifest rows un-gated and honest, reviewed to zero findings.
+- [ ] **Step 3:** Local production serve: `npm run build && npx vite preview` — Hyperscale is NOT deployed publicly (the public URL hosts v1 only, owner decision; Railway later). Verify the preview serves the production bundle.
+- [ ] **Step 4:** Browser verification (claude-in-chrome) against the local preview URL: hire flow; G2 purchase; room build + leave-and-return completion; DR banner + rate chip; parts order + stockout block; Orchestration purchase + a toggle; anchor offer at an eligible state (crafted save via debug/localStorage); refresh queue after G2 launch (lastSeen rewind past day 12). PLUS the visual gate: screenshots of every primary screen reviewed against B6.0's tokens — machine IDs, unstyled controls, or layout breakage are findings like any other. File and fix findings (TDD) as the alpha's I7 did.
+- [ ] **Step 5:** Final whole-branch review (most capable model) → fix wave → ship. Definition of done: §9.2 fully playable on the local production preview, all gates green, manifest rows un-gated and honest, reviewed to zero findings, visual gate passed.
 
 ---
 
