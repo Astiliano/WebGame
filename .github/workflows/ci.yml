@@ -122,8 +122,17 @@ jobs:
   # hand-rolling that via a raw `git diff` + job-level `if:` is
   # meaningfully more fragile (PR vs push diff against different bases)
   # for no real simplicity win, which is why the brief offers this as the
-  # primary option over a "simple if".
+  # primary option over a "simple if". `base: main` pins a stable diff
+  # target explicitly (dorny/paths-filter's own default push-event
+  # resolution — comparing against the push's `before` SHA — is fine for
+  # an ordinary push but ambiguous on a branch's first push/force-push;
+  # pinning it removes that edge case). Skipped entirely on `schedule`
+  # (`if:` below): there is no push/PR diff to compare on a cron trigger,
+  # and dorny/paths-filter errors without a resolvable base in that case
+  # — see balance-sim's own comment for why a SKIPPED (not failed)
+  # `changes` here is still fine.
   changes:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     outputs:
       balance: ${{ steps.filter.outputs.balance }}
@@ -132,6 +141,7 @@ jobs:
       - uses: dorny/paths-filter@v3
         id: filter
         with:
+          base: main
           filters: |
             balance:
               - 'src/core/domains/**'
@@ -139,15 +149,25 @@ jobs:
 
   # Gate 8 (arch §7): "runs on any PR touching core/domains/** or
   # balance.ts, plus nightly on main; gates the alpha/Beta playtest
-  # milestones specifically, not routine merges." The `if:` below
-  # short-circuits on `schedule` BEFORE ever looking at `needs.changes`'s
-  # output — deliberate: `changes` always runs (cheap: checkout +
-  # paths-filter, no npm install), but its output is meaningless for a
-  # cron trigger (no push/PR diff to compare), so the schedule branch
-  # must never depend on it resolving to anything in particular.
+  # milestones specifically, not routine merges."
+  #
+  # T6.7-review-style fix round 1 finding: an `if:` that doesn't call a
+  # status-check function itself is IMPLICITLY ANDed with `success()` of
+  # every job in `needs` (GitHub Actions' own documented behavior, easy
+  # to miss). `changes` now SKIPS itself on `schedule` (its own `if:`
+  # above) rather than running and erroring — but a skipped `needs` job
+  # is not a `success()` either, so the OLD `if:` here
+  # (`github.event_name == 'schedule' || needs.changes.outputs.balance
+  # == 'true'`) was STILL silently gated by that implicit success()
+  # check and would never actually run on the nightly cron, even though
+  # the visible boolean expression looks like it should. `always()`
+  # below neutralizes ONLY that implicit gate — it does not bypass the
+  # explicit condition that follows: on push/PR, `changes` runs for
+  # real, and if it were to genuinely fail, `needs.changes.outputs.balance`
+  # would be empty (not 'true'), so this still correctly does not run.
   balance-sim:
-    needs: changes
-    if: github.event_name == 'schedule' || needs.changes.outputs.balance == 'true'
+    needs: [changes]
+    if: always() && (github.event_name == 'schedule' || needs.changes.outputs.balance == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
