@@ -119,8 +119,15 @@ describe('NowPanel', () => {
     render(<NowPanel siteId={SITE} />);
     const dispatchSpy = vi.spyOn(store, 'dispatch');
 
+    // Human copy (task-B6.0-brief.md), never the raw `rack.failed` kind
+    // string: incidentCopy/alertSubjectLabel compose "<subject> rack
+    // failure" — this fixture's topology/assets are stub-only (this
+    // file's own fixtures deliberately sidestep the topology-vs-contracts
+    // id divergence, see header comment), so the subject falls back to a
+    // graceful "Unknown rack" rather than resolving a real row/slot.
     const row = screen.getByTestId(`incident-${INCIDENT_RACK_FAILED_ACTIVE}`);
-    expect(row.textContent).toContain('rack.failed');
+    expect(row.textContent).toContain('rack failure');
+    expect(row.textContent).not.toContain('rack.failed');
 
     const findIncident = () => store.getState().incidents.feed.find((i) => i.id === INCIDENT_RACK_FAILED_ACTIVE);
     expect(findIncident()?.status).toBe('active'); // precondition, from incidentsRealisticFixture
@@ -160,5 +167,28 @@ describe('NowPanel', () => {
   it('renders nothing crash-worthy against an empty (stubOnly) state', () => {
     createStore(buildTestState());
     expect(() => render(<NowPanel siteId={SITE} />)).not.toThrow();
+  });
+
+  // Regression (task-B6.0-brief.md): the unacknowledged-incidents chip
+  // used to render the bare number with no surrounding words — at zero,
+  // that painted a stray, unexplained literal "0" below the Now Panel (a
+  // classic `{count && <X/>}`-shaped leak in spirit: a falsy-but-visible
+  // numeric render with no copy around it). It must always read as a full
+  // sentence, in both the zero and non-zero cases.
+  it('never renders a bare/stray "0" — the unacknowledged-incidents chip is always a full sentence', () => {
+    createStore(buildTestState());
+    render(<NowPanel siteId={SITE} />);
+    const chip = screen.getByTestId('unacknowledged-count');
+    expect(chip.textContent).toBe('No unacknowledged incidents');
+    expect(chip.textContent).not.toBe('0');
+    expect(chip.textContent.trim()).not.toMatch(/^\d+$/);
+  });
+
+  it('the unacknowledged-incidents chip reads as a full sentence when the count is non-zero too', () => {
+    const state = buildTestState({ incidents: incidentsRealisticFixture });
+    createStore({ ...state, meta: { ...state.meta, tick: FIXTURE_NOW_TICK } });
+    render(<NowPanel siteId={SITE} />);
+    const chip = screen.getByTestId('unacknowledged-count');
+    expect(chip.textContent).toMatch(/^\d+ unacknowledged incidents?$/);
   });
 });

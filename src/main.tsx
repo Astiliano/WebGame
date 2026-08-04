@@ -32,7 +32,7 @@ import { AppRoot, showAwayReport } from '@ui/App';
 import { createStore } from '@ui/store/GameStore';
 import type { GameStore } from '@ui/store/GameStore';
 import { startLoop } from '@ui/store/loop';
-import '@ui/theme.css';
+import '@ui/tokens.css';
 
 // design §6.5 / boot brief: "AwayReportModal if awaySeconds > 60".
 const AWAY_REPORT_THRESHOLD_SECONDS = 60;

@@ -1,0 +1,192 @@
+// Unit tests for the display-copy layer (task-B6.0-brief.md). Exercised
+// against the midgame fixture (real cross-referenced topology/assets) so
+// rackLabel/slotLabel's row+slot joins have something real to resolve.
+import { describe, expect, it } from 'vitest';
+import { COOLING_UNIT_1, RACK_AC1_1, RACK_AC1_2 } from '@core/domains/__fixtures__/assets.realistic';
+import { CONTRACT_ID_CPU_INFERENCE_1, contractsRealisticState } from '@core/domains/__fixtures__/contracts.realistic';
+import { ROOM_PDX_1_STARTER, ROW_PDX_1_1, ROW_PDX_1_3 } from '@core/domains/__fixtures__/topology.realistic';
+import { rackId, roomId, slotId } from '@core/ids';
+import { gameStateMidgame } from '@core/fixtures/gameState.midgame';
+import type { GameState } from '@core/types';
+import {
+  alertSubjectLabel,
+  coolingUnitLabel,
+  contractLabel,
+  durationFmt,
+  eventCopy,
+  incidentCopy,
+  moneyFmt,
+  offerLabel,
+  rackLabel,
+  roomLabel,
+  slotLabel,
+  spendAuthLabel,
+  unacknowledgedIncidentsCopy,
+  workOrderCopy,
+  workOrderKindLabel,
+} from './format';
+
+const state: GameState = gameStateMidgame;
+
+describe('moneyFmt', () => {
+  it('formats whole-dollar cents with no decimals by default', () => {
+    expect(moneyFmt(150_000)).toBe('$1,500');
+  });
+
+  it('shows cents when the value is not a whole dollar', () => {
+    expect(moneyFmt(432_050)).toBe('$4,320.50');
+  });
+});
+
+describe('durationFmt', () => {
+  it('renders days and hours', () => {
+    expect(durationFmt(2 * 86_400 + 3 * 3600)).toBe('2d 3h');
+  });
+
+  it('always includes the day count, even at zero', () => {
+    expect(durationFmt(5 * 3600)).toBe('0d 5h');
+  });
+
+  it('renders Expired at or below zero', () => {
+    expect(durationFmt(0)).toBe('Expired');
+    expect(durationFmt(-100)).toBe('Expired');
+  });
+});
+
+describe('rackLabel', () => {
+  it('labels a rack by row-letter + 1-indexed slot position, never the raw id', () => {
+    const label = rackLabel(state, RACK_AC1_1);
+    expect(label).toBe('Rack A1');
+    expect(label).not.toMatch(/rack-ac1/);
+  });
+
+  it('gives the second slot in the same row the next number', () => {
+    expect(rackLabel(state, RACK_AC1_2)).toBe('Rack A2');
+  });
+
+  it('falls back gracefully for an unknown rack id, without leaking it', () => {
+    const label = rackLabel(state, rackId('rack-does-not-exist'));
+    expect(label).toBe('Unknown rack');
+  });
+});
+
+describe('slotLabel', () => {
+  it('labels an empty slot by row + position', () => {
+    // row 2's slots are all empty in the topology fixture.
+    const label = slotLabel(state, slotId('slot-row-pdx-1-2-1'));
+    expect(label).toBe('Row 2 · Slot 1');
+    expect(label).not.toMatch(/-slot-\d/);
+  });
+});
+
+describe('coolingUnitLabel', () => {
+  it('labels a cooling unit by its floor position, never the raw id', () => {
+    const label = coolingUnitLabel(state, COOLING_UNIT_1);
+    expect(label).toBe('Cooling 1');
+    expect(label).not.toMatch(/cooling-pdx/);
+  });
+});
+
+describe('roomLabel', () => {
+  it('names the starter room "Starter Room" regardless of raw id', () => {
+    const room = state.topology.rooms[ROOM_PDX_1_STARTER];
+    if (!room) throw new Error('fixture missing starter room');
+    expect(roomLabel(room)).toBe('Starter Room — Active');
+  });
+
+  it('names a leased non-starter room by acquisition', () => {
+    expect(roomLabel({ isStarterRoom: false, acquisition: 'leased', status: 'active' })).toBe('Leased Room — Active');
+  });
+});
+
+describe('offerLabel', () => {
+  it('renders archetype, rack count, duration, and rate — never a raw offer id', () => {
+    const label = offerLabel({ archetype: 'inference', computeSlots: 2, durationTicks: null, ratePerHourCents: 43_200 });
+    expect(label).toBe('Inference — 2 racks · Ongoing · $432/hr');
+  });
+
+  it('pluralizes a single rack correctly and renders a fixed duration', () => {
+    const label = offerLabel({ archetype: 'batch', computeSlots: 1, durationTicks: 3600, ratePerHourCents: 100_00 });
+    expect(label).toBe('Batch — 1 rack · 0d 1h · $100/hr');
+  });
+
+  it('shows cents when the rate is not a whole dollar', () => {
+    const label = offerLabel({ archetype: 'inference', computeSlots: 1, durationTicks: null, ratePerHourCents: 7_250 });
+    expect(label).toContain('$72.50/hr');
+  });
+});
+
+describe('contractLabel', () => {
+  it('includes an ordinal, offer copy, and placement status — never the raw contract id', () => {
+    const contract = contractsRealisticState.active[CONTRACT_ID_CPU_INFERENCE_1];
+    if (!contract) throw new Error('fixture missing contract');
+    const label = contractLabel(contract, 1);
+    expect(label).toContain('Contract #1');
+    expect(label).toContain('Placed');
+    expect(label).not.toMatch(/contract-cpu-inf/);
+  });
+});
+
+describe('eventCopy / incidentCopy', () => {
+  it('composes a subject + phrase into a full human sentence', () => {
+    expect(eventCopy('thermal.overTemp', 'Room 1')).toBe('Room 1 over temperature');
+    expect(eventCopy('power.breakerTripped', 'Row 1')).toBe('Row 1 breaker tripped');
+  });
+
+  it('falls back to a generic phrase for an unrecognized kind, still human', () => {
+    expect(eventCopy('made.upKind', 'Something')).toBe('Something issue');
+  });
+
+  it('incidentCopy defers to eventCopy using the incident kind', () => {
+    expect(incidentCopy({ kind: 'rack.failed' }, 'Rack A1')).toBe('Rack A1 rack failure');
+  });
+});
+
+describe('alertSubjectLabel', () => {
+  it('resolves a room refId to its name for thermal.overTemp', () => {
+    expect(alertSubjectLabel(state, 'thermal.overTemp', ROOM_PDX_1_STARTER)).toBe('Starter Room');
+  });
+
+  it('resolves a row refId to its row label for breaker conditions', () => {
+    expect(alertSubjectLabel(state, 'power.breakerTripped', ROW_PDX_1_1)).toBe('Row 1');
+    expect(alertSubjectLabel(state, 'breaker.tripped', ROW_PDX_1_3)).toBe('Row 3');
+  });
+
+  it('resolves a rack refId to its rack label for rack.failed', () => {
+    expect(alertSubjectLabel(state, 'rack.failed', RACK_AC1_1)).toBe('Rack A1');
+  });
+
+  it('never leaks the raw refId for an unresolvable id', () => {
+    const label = alertSubjectLabel(state, 'thermal.overTemp', roomId('room-does-not-exist'));
+    expect(label).not.toMatch(/room-does-not-exist/);
+  });
+});
+
+describe('workOrder copy', () => {
+  it('labels every payload kind with title-case human copy', () => {
+    expect(workOrderKindLabel('repair')).toBe('Repair');
+    expect(workOrderKindLabel('electricalFitOut')).toBe('Electrical fit-out');
+  });
+
+  it('labels spendAuth states in plain language', () => {
+    expect(spendAuthLabel('pending')).toBe('Awaiting authorization');
+    expect(spendAuthLabel('rejected')).toBe('Rejected — over budget');
+  });
+
+  it('composes a full work-order copy line', () => {
+    expect(workOrderCopy({ payload: { kind: 'repair', targetAssetId: RACK_AC1_1, costCents: 80_000 }, spendAuth: 'pending' })).toBe(
+      'Repair — Awaiting authorization',
+    );
+  });
+});
+
+describe('unacknowledgedIncidentsCopy', () => {
+  it('reads as a quiet empty state at zero, never a bare "0"', () => {
+    expect(unacknowledgedIncidentsCopy(0)).toBe('No unacknowledged incidents');
+  });
+
+  it('pluralizes correctly', () => {
+    expect(unacknowledgedIncidentsCopy(1)).toBe('1 unacknowledged incident');
+    expect(unacknowledgedIncidentsCopy(3)).toBe('3 unacknowledged incidents');
+  });
+});

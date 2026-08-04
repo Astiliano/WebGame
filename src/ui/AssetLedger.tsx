@@ -24,11 +24,12 @@ import { useState } from 'preact/hooks';
 import { BALANCE } from '@core/balance';
 import { COOLING_REPAIR_COST_CENTS } from '@core/domains/assets';
 import type { Rack } from '@core/domains/assets';
-import type { CoolingUnitId, RackId, ToolId } from '@core/ids';
+import type { CoolingUnitId, RackId, RoomId, SiteId, ToolId } from '@core/ids';
 import { selectBookValueCents } from '@core/selectors/assets';
 import { selectSiteForRoom, selectSiteOfRack } from '@core/selectors/topology';
 import type { GameState } from '@core/types';
 import { assetVisualState } from '@scene/renderer';
+import { coolingUnitLabel, rackLabel, roomName, slotLabel } from './format';
 import { onActivateKey } from './keyboardActivation';
 import { useGameSelector, useGameStore } from './store/GameStore';
 
@@ -46,6 +47,10 @@ type SelectableAssetId = RackId | CoolingUnitId;
 interface LedgerRow {
   id: LedgerAssetId;
   type: LedgerRowType;
+  // Human identity (format.ts's rackLabel/coolingUnitLabel, or the tool's
+  // own `name` field) — rendered in place of the raw id (task-B6.0-brief.md:
+  // no raw ids in visible copy).
+  displayLabel: string;
   // Tier for racks, rating for cooling, speed multiplier for tools — the
   // one "capability" fact each asset kind actually has, shown in the
   // same column since no row has more than one of these.
@@ -69,18 +74,33 @@ function byId(a: LedgerRow, b: LedgerRow): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-function rackLocationText(location: Rack['location']): string {
-  return location.kind === 'slot' ? location.slotId : `storage (${location.siteId})`;
+// Human copy for a rack's location — its "Row N · Slot M" code when
+// installed, or the site's own name when in storage (never a raw
+// slot/site id).
+function rackLocationText(s: GameState, location: Rack['location']): string {
+  if (location.kind === 'slot') return slotLabel(s, location.slotId);
+  const site = s.topology.sites[location.siteId];
+  return site ? `Storage (${site.name})` : 'Storage';
+}
+
+function coolingLocationText(s: GameState, roomId: RoomId): string {
+  const room = s.topology.rooms[roomId];
+  return room ? roomName(room) : 'Unknown room';
+}
+
+function siteNameOrFallback(s: GameState, siteId: SiteId): string {
+  return s.topology.sites[siteId]?.name ?? 'Unknown site';
 }
 
 function selectAllRows(s: GameState): LedgerRow[] {
   const rackRows: LedgerRow[] = Object.values(s.assets.racks).map((rack) => ({
     id: rack.id,
     type: 'rack',
+    displayLabel: rackLabel(s, rack.id),
     label: rack.tier,
     condition: rack.condition,
     ageTicks: rack.ageTicks,
-    location: rackLocationText(rack.location),
+    location: rackLocationText(s, rack.location),
     bookValueCents: selectBookValueCents(s, rack.id),
     visualState: assetVisualState(rack),
     repairCostCents: BALANCE.tiers[rack.tier].repairCostCents,
@@ -88,10 +108,11 @@ function selectAllRows(s: GameState): LedgerRow[] {
   const coolingRows: LedgerRow[] = Object.values(s.assets.coolingUnits).map((unit) => ({
     id: unit.id,
     type: 'cooling',
+    displayLabel: coolingUnitLabel(s, unit.id),
     label: `${String(unit.ratingMW)}MW`,
     condition: unit.condition,
     ageTicks: null,
-    location: `room ${unit.roomId}`,
+    location: coolingLocationText(s, unit.roomId),
     bookValueCents: null,
     visualState: assetVisualState(unit),
     repairCostCents: COOLING_REPAIR_COST_CENTS,
@@ -99,10 +120,11 @@ function selectAllRows(s: GameState): LedgerRow[] {
   const toolRows: LedgerRow[] = Object.values(s.assets.tools).map((tool) => ({
     id: tool.id,
     type: 'tool',
+    displayLabel: tool.name,
     label: `${String(tool.speedMultiplier)}x`,
     condition: null,
     ageTicks: null,
-    location: tool.siteId,
+    location: siteNameOrFallback(s, tool.siteId),
     bookValueCents: null,
     visualState: null,
     repairCostCents: null,
@@ -275,6 +297,8 @@ export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: num
         </button>
       </div>
 
+      {filteredRows.length === 0 && <p class="vg-empty-state">No assets in this view yet.</p>}
+
       <div
         class="vg-asset-ledger-scroll"
         data-testid="asset-ledger-scroll"
@@ -301,7 +325,7 @@ export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: num
                     )}
                   </td>
                   <td data-testid={`asset-type-${row.id}`}>{TYPE_LABEL[row.type]}</td>
-                  <td>{row.id}</td>
+                  <td>{row.displayLabel}</td>
                   <td>{row.label}</td>
                   <td class={row.visualState ? `vg-state-${row.visualState}` : undefined} data-testid={`asset-condition-${row.id}`}>
                     {row.condition === null ? '—' : `${row.condition.toFixed(1)}%`}

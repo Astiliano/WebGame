@@ -47,13 +47,13 @@ describe('WorkOrderPanel', () => {
     expect(progress.className).toContain('vg-mono');
   });
 
-  it('shows a spendAuth badge for every order', () => {
+  it('shows a spendAuth badge for every order, in human copy (task-B6.0-brief.md)', () => {
     createStore(buildTestState({ workforce: workforceRealisticFixture }));
     render(<WorkOrderPanel siteId={FIXTURE_SITE_ID} />);
 
-    expect(screen.getByTestId(`work-order-spendauth-${FIXTURE_JOB_REPAIR_PENDING_ID}`).textContent).toBe('pending');
-    expect(screen.getByTestId(`work-order-spendauth-${FIXTURE_JOB_REPAIR_ANCHOR_ID}`).textContent).toBe('authorized');
-    expect(screen.getByTestId(`work-order-spendauth-${FIXTURE_JOB_INSTALL_ID}`).textContent).toBe('notRequired');
+    expect(screen.getByTestId(`work-order-spendauth-${FIXTURE_JOB_REPAIR_PENDING_ID}`).textContent).toBe('Awaiting authorization');
+    expect(screen.getByTestId(`work-order-spendauth-${FIXTURE_JOB_REPAIR_ANCHOR_ID}`).textContent).toBe('Authorized');
+    expect(screen.getByTestId(`work-order-spendauth-${FIXTURE_JOB_INSTALL_ID}`).textContent).toBe('No authorization needed');
   });
 
   it('renders nothing for a site with an empty queue, without crashing', () => {

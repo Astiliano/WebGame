@@ -28,6 +28,7 @@ import { selectWarningsEnabled } from '@core/selectors/verdigris';
 import { selectQueueForSite } from '@core/selectors/workforce';
 import type { GameState } from '@core/types';
 import { assetVisualState } from '@scene/renderer';
+import { coolingUnitLabel, rackLabel, slotLabel, workOrderKindLabel } from './format';
 import { onActivateKey } from './keyboardActivation';
 import { useGameSelector, useGameStore } from './store/GameStore';
 
@@ -41,13 +42,21 @@ interface RowData {
   row: Row;
   itDrawMW: number;
   breakerTripped: boolean;
-  slots: { slot: Slot; rack: Rack | null }[];
+  // label: rackLabel(s, rack.id) when occupied, slotLabel(s, slot.id) when
+  // empty — precomputed here (selection time, full GameState in scope) so
+  // the render below never touches a raw rack/slot id.
+  slots: { slot: Slot; rack: Rack | null; label: string }[];
+}
+
+interface CoolingRow {
+  unit: CoolingUnit;
+  label: string;
 }
 
 interface RoomTableData {
   siteId: SiteId | null;
   rows: RowData[];
-  coolingUnits: CoolingUnit[];
+  coolingUnits: CoolingRow[];
   storageRacks: Rack[];
   workOrders: WorkOrder[];
   signalsEnabled: boolean;
@@ -65,15 +74,16 @@ function selectRoomTableData(s: GameState, roomId: RoomId): RoomTableData {
     row,
     itDrawMW: selectRowITDraw(s, row.id),
     breakerTripped: selectBreakerTripped(s, row.id),
-    slots: selectSlotsForRow(s, row.id).map((slot) => ({
-      slot,
-      rack: slot.rackId !== null ? selectRack(s, slot.rackId) : null,
-    })),
+    slots: selectSlotsForRow(s, row.id).map((slot) => {
+      const rack = slot.rackId !== null ? selectRack(s, slot.rackId) : null;
+      return { slot, rack, label: rack ? rackLabel(s, rack.id) : slotLabel(s, slot.id) };
+    }),
   }));
 
   const coolingUnits = Object.values(s.assets.coolingUnits)
     .filter((unit) => unit.roomId === roomId)
-    .sort(byId);
+    .sort(byId)
+    .map((unit) => ({ unit, label: coolingUnitLabel(s, unit.id) }));
 
   const storageRacks =
     siteId === null
@@ -189,12 +199,12 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
                 )}
               </td>
             </tr>
-            {slots.map(({ slot, rack }) =>
+            {slots.map(({ slot, rack, label }) =>
               rack ? (
                 <tr key={`rack-${rack.id}`} data-testid={`table-rack-${rack.id}`}>
                   <th scope="row">Rack</th>
                   <td>
-                    {rack.tier} ({rack.id})
+                    {label} ({rack.tier})
                   </td>
                   <td class={`vg-state-${assetVisualState(rack)}`}>{rack.online ? 'Online' : 'Offline'}</td>
                   <td class="vg-mono">{rack.condition.toFixed(1)}%</td>
@@ -247,7 +257,7 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
               ) : (
                 <tr key={`slot-${slot.id}`} data-testid={`table-slot-${slot.id}`}>
                   <th scope="row">Slot</th>
-                  <td>{slot.id}</td>
+                  <td>{label}</td>
                   <td class="vg-state-offline">Empty</td>
                   <td />
                   <td>
@@ -269,10 +279,10 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
             )}
           </Fragment>
         ))}
-        {data.coolingUnits.map((unit) => (
+        {data.coolingUnits.map(({ unit, label }) => (
           <tr key={`cooling-${unit.id}`} data-testid={`table-cooling-${unit.id}`}>
             <th scope="row">Cooling</th>
-            <td>{unit.id}</td>
+            <td>{label}</td>
             <td class={`vg-state-${assetVisualState(unit)}`}>{unit.online ? 'Online' : 'Offline'}</td>
             <td class="vg-mono">{unit.condition.toFixed(1)}%</td>
             <td>
@@ -304,7 +314,7 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
         {data.workOrders.map((order) => (
           <tr key={`wo-${order.id}`} data-testid={`table-workorder-${order.id}`}>
             <th scope="row">Work Order</th>
-            <td>{order.payload.kind}</td>
+            <td>{workOrderKindLabel(order.payload.kind)}</td>
             <td>{order.spendAuth}</td>
             <td class="vg-mono">
               {order.progressTicks} / {order.requiredTicks}
