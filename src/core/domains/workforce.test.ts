@@ -84,6 +84,7 @@ function makeOrder(overrides: Partial<WorkOrder> & { id: WorkOrder['id']; payloa
     progressTicks: 0,
     requiredTicks: 3_600,
     spendAuth: 'notRequired',
+    dueAtTick: null,
     ...overrides,
   };
 }
@@ -691,53 +692,62 @@ describe('staff.hire', () => {
   });
 });
 
-describe('salary accrual (task-T3.2-brief.md)', () => {
-  test('emits daily economy.spendRequested for non-founder staff at the day boundary; founder emits nothing', () => {
+describe('salary accrual (contract-deltas.md: economy owns this, not workforce)', () => {
+  test('tick() never emits an economy.spendRequested for salaries, even at a day boundary', () => {
     const founder = makeStaff({ id: staffId('founder'), role: 'founder', salaryPerDayCents: 0 });
     const tech = makeStaff({ id: staffId('tech'), role: 'technician', salaryPerDayCents: 40_000 });
     const state: WorkforceState = { staff: { [founder.id]: founder, [tech.id]: tech }, queue: [], history: {}, blueprints: [] };
 
-    const dayBoundaryTick = TICKS_PER_DAY - 1; // ctx.tick + 1 === TICKS_PER_DAY
+    const dayBoundaryTick = TICKS_PER_DAY - 1; // ctx.tick + 1 === TICKS_PER_DAY — would have been the boundary tick
     const { events } = workforceRealModule.tick(state, makeCtx({ tick: dayBoundaryTick }));
-    expect(events).toEqual([{ kind: 'economy.spendRequested', category: 'salaries', amountCents: 40_000, refId: String(tech.id) }]);
-  });
-
-  test('emits nothing on a non-boundary tick', () => {
-    const tech = makeStaff({ id: staffId('tech'), role: 'technician', salaryPerDayCents: 40_000 });
-    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [], history: {}, blueprints: [] };
-    const { events } = workforceRealModule.tick(state, makeCtx({ tick: 5 }));
+    expect(events.some((e) => e.kind === 'economy.spendRequested' && e.category === 'salaries')).toBe(false);
     expect(events).toEqual([]);
   });
 });
 
-describe('nextScheduledEventTick / advanceContinuous (catch-up hooks, arch §3.2)', () => {
-  test('nextScheduledEventTick returns the smallest remaining-ticks among claimed, unblocked jobs', () => {
+describe('nextScheduledEventTick / advanceContinuous — ABSOLUTE dueAtTick (contract-deltas.md, arch §2.6)', () => {
+  test('tick() computes an ABSOLUTE dueAtTick for a claimed job that progresses but does not complete', () => {
+    const tech = makeStaff({ id: staffId('tech') }); // skill 1, rate 1 (non-founder, not fatigued)
+    const order = makeOrder({
+      id: jobId('job-1'),
+      payload: { kind: 'maintenance', targetAssetId: rackId('r1') },
+      claimedBy: tech.id,
+      progressTicks: 90,
+      requiredTicks: 100,
+    });
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [] };
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx({ tick: 0 }));
+    // progressTicks -> 91, remaining 9, rate 1 -> dueAtTick = (tick 0 + 1) + ceil(9/1) = 10
+    expect(next.queue[0]?.progressTicks).toBe(91);
+    expect(next.queue[0]?.dueAtTick).toBe(10);
+  });
+
+  test('nextScheduledEventTick returns the minimum ABSOLUTE dueAtTick among claimed, unblocked jobs', () => {
     const staffMember = makeStaff({ id: staffId('tech') });
     const soon = makeOrder({
       id: jobId('job-soon'),
       payload: { kind: 'maintenance', targetAssetId: rackId('r1') },
       claimedBy: staffMember.id,
-      progressTicks: 90,
-      requiredTicks: 100,
+      dueAtTick: 10,
     });
     const later = makeOrder({
       id: jobId('job-later'),
       payload: { kind: 'maintenance', targetAssetId: rackId('r2') },
       claimedBy: staffMember.id,
-      progressTicks: 0,
-      requiredTicks: 500,
+      dueAtTick: 500,
     });
     const state: WorkforceState = { staff: { [staffMember.id]: staffMember }, queue: [soon, later], history: {}, blueprints: [] };
     expect(workforceRealModule.nextScheduledEventTick(state)).toBe(10);
   });
 
-  test('nextScheduledEventTick ignores unclaimed and blocked jobs', () => {
+  test('nextScheduledEventTick ignores jobs with no dueAtTick yet (unclaimed/blocked)', () => {
     const unclaimed = makeOrder({ id: jobId('job-1'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') } });
     const state: WorkforceState = { staff: {}, queue: [unclaimed], history: {}, blueprints: [] };
     expect(workforceRealModule.nextScheduledEventTick(state)).toBeNull();
   });
 
-  test('advanceContinuous progresses claimed jobs by exactly the elapsed ticks (no events)', () => {
+  test('advanceContinuous progresses claimed jobs by exactly the elapsed ticks (no events) and refreshes dueAtTick', () => {
     const staffMember = makeStaff({ id: staffId('tech') });
     const order = makeOrder({
       id: jobId('job-1'),
@@ -750,9 +760,11 @@ describe('nextScheduledEventTick / advanceContinuous (catch-up hooks, arch §3.2
     const next = workforceRealModule.advanceContinuous(state, 0, 100, makeCtx());
     expect(next.queue[0]?.progressTicks).toBe(110); // 10 + (100 - 0) elapsed ticks, rate 1
     expect(next.queue[0]).not.toBe(order); // completion is deferred to the next tick() call — no events from advanceContinuous
+    // remaining 890 at rate 1, "now" = toTick (100) -> dueAtTick = 100 + 890 = 990
+    expect(next.queue[0]?.dueAtTick).toBe(990);
   });
 
-  test('advanceContinuous applies founder-fatigue during catch-up, same as tick()', () => {
+  test('advanceContinuous applies founder-fatigue during catch-up, same as tick(), and refreshes dueAtTick accordingly', () => {
     const founder = makeStaff({ id: staffId('founder'), role: 'founder', salaryPerDayCents: 0 });
     const order = makeOrder({
       id: jobId('job-1'),
@@ -764,6 +776,8 @@ describe('nextScheduledEventTick / advanceContinuous (catch-up hooks, arch §3.2
     const state: WorkforceState = { staff: { [founder.id]: founder }, queue: [order], history: {}, blueprints: [] };
     const next = workforceRealModule.advanceContinuous(state, 0, 100, makeCtx({ isCatchUp: true }));
     expect(next.queue[0]?.progressTicks).toBe(50); // 100 elapsed ticks * 0.5 founder fatigue
+    // remaining 950 at rate 0.5, "now" = toTick (100) -> dueAtTick = 100 + ceil(950/0.5) = 2000
+    expect(next.queue[0]?.dueAtTick).toBe(2_000);
   });
 });
 

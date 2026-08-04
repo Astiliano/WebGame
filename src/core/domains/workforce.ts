@@ -30,7 +30,7 @@ import { BALANCE } from '../balance';
 import type { DomainEvent } from '../domain-events';
 import type { DomainModule, TickContext } from '../domain-module';
 import { logger } from '../log';
-import { TICKS_PER_DAY, TICKS_PER_HOUR } from '../sim-time';
+import { TICKS_PER_HOUR } from '../sim-time';
 
 export type WorkOrderPayload =
   | { kind: 'repair'; targetAssetId: RackId | CoolingUnitId; costCents: number }
@@ -56,6 +56,16 @@ export interface WorkOrder {
   // Plan-level extension (task-T3.1-brief.md): costed jobs block while
   // pending/rejected — the T3.2 authorization handshake's state.
   spendAuth: 'notRequired' | 'pending' | 'authorized' | 'rejected';
+  // Plan-level extension (T3.2 fix round, contract-deltas.md): ABSOLUTE tick
+  // this job is next due to complete at its current progress rate — null
+  // until claimed. arch §2.6's catch-up contract needs nextScheduledEventTick
+  // to return an absolute tick (it's Math.min'd against other domains'
+  // absolute due-ticks), not a relative delta — dueAtTick is what makes that
+  // possible without needing "now" passed into nextScheduledEventTick's
+  // signature. Recomputed every tick()/advanceContinuous call a claimed job
+  // progresses (rate can change tick-to-tick on isCatchUp transitions), so
+  // it's always accurate as of the state's own meta.tick.
+  dueAtTick: number | null;
 }
 
 // BlueprintTemplate.rowSpec references this; arch §2.9 leaves it undefined.
@@ -182,6 +192,7 @@ function enqueueOrder(
     progressTicks: 0,
     requiredTicks,
     spendAuth: payload.kind === 'repair' ? 'pending' : 'notRequired',
+    dueAtTick: null, // unclaimed — set once a staff member claims it (tick()'s progression step)
   };
 
   const events: DomainEvent[] = [];
@@ -410,7 +421,12 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
     const progressTicks = order.progressTicks + rate;
 
     if (progressTicks < order.requiredTicks) {
-      stillQueued.push({ ...order, progressTicks });
+      // ABSOLUTE due tick (contract-deltas.md/arch §2.6) — recomputed every
+      // tick a job progresses, since `rate` can change tick-to-tick on
+      // isCatchUp transitions (founder fatigue). "Now" for this computation
+      // is ctx.tick + 1, matching completedAtTick's own convention below.
+      const dueAtTick = ctx.tick + 1 + Math.ceil((order.requiredTicks - progressTicks) / rate);
+      stillQueued.push({ ...order, progressTicks, dueAtTick });
       queueChanged = true;
       continue;
     }
@@ -449,15 +465,11 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
     nextState = { ...nextState, history: { ...nextState.history, ...historyBySite } };
   }
 
-  // 3. Salary accrual — daily, at the tick this call lands the sim clock on
-  // a day boundary (§5). Founder salary is always 0 in alpha (founder-only
-  // labor, global-constraints.md) — emit nothing for the founder specifically.
-  if ((ctx.tick + 1) % TICKS_PER_DAY === 0) {
-    for (const member of Object.values(nextState.staff).sort(byId)) {
-      if (member.role === 'founder') continue;
-      events.push({ kind: 'economy.spendRequested', category: 'salaries', amountCents: member.salaryPerDayCents, refId: String(member.id) });
-    }
-  }
+  // Salary accrual is NOT emitted here (contract-deltas.md, T3.2 fix round):
+  // economy posts lease + salary opex directly at day boundaries, reading
+  // the staff roster via ctx.selectors.workforce — a plan double-count this
+  // resolves. The 'salaries' envelope category stays informational (no
+  // authorization path for salaries).
 
   return { state: nextState, events };
 }
@@ -523,19 +535,18 @@ function applyEventImpl(state: WorkforceState, event: DomainEvent, ctx: TickCont
   }
 }
 
-// "Earliest job-completion tick" (task-T3.2-brief.md) as a RELATIVE tick
-// count, not an absolute tick: this hook's signature (domain-module.ts)
-// takes only `state`, with no ctx/"current tick" parameter to add an
-// absolute offset to — recorded interpretation (task-T3.2-report.md):
-// returns the smallest `requiredTicks - progressTicks` across every claimed,
-// unblocked job, and the (not-yet-built) catch-up scheduler is expected to
-// add this to its own cursor tick to get an absolute tick to jump to.
+// "Earliest job-completion tick" (task-T3.2-brief.md) as an ABSOLUTE tick
+// (contract-deltas.md / T3.2 fix round, arch §2.6): the catch-up scheduler
+// Math.min's every domain's nextScheduledEventTick against s.meta.tick +
+// remaining, which only works if every domain returns the same (absolute)
+// unit. WorkOrder.dueAtTick carries that absolute value, recomputed every
+// tick a job progresses (see tickImpl/advanceContinuousImpl) — this hook
+// just takes the minimum across claimed, unblocked jobs.
 function nextScheduledEventTickImpl(state: WorkforceState): number | null {
   let min: number | null = null;
   for (const order of state.queue) {
-    if (order.claimedBy === null || order.spendAuth === 'pending' || order.spendAuth === 'rejected') continue;
-    const remaining = order.requiredTicks - order.progressTicks;
-    if (min === null || remaining < min) min = remaining;
+    if (order.dueAtTick === null) continue;
+    if (min === null || order.dueAtTick < min) min = order.dueAtTick;
   }
   return min;
 }
@@ -563,7 +574,11 @@ function advanceContinuousImpl(state: WorkforceState, fromTick: number, toTick: 
     if (!isProgressable(order) || order.claimedBy === null) return order;
     const claimant = state.staff[order.claimedBy];
     const rate = claimant?.role === 'founder' && ctx.isCatchUp ? ctx.balance.founderOfflineEffectiveness : 1;
-    return { ...order, progressTicks: order.progressTicks + elapsed * rate };
+    const progressTicks = order.progressTicks + elapsed * rate;
+    // Same ABSOLUTE dueAtTick refresh as tickImpl's progression step
+    // (contract-deltas.md) — "now" here is toTick, this call's end point.
+    const dueAtTick = toTick + Math.ceil(Math.max(0, order.requiredTicks - progressTicks) / rate);
+    return { ...order, progressTicks, dueAtTick };
   });
 
   return { ...state, queue };
