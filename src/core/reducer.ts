@@ -6,7 +6,7 @@
 // events via EVENT_OWNER up to MAX_SETTLE_DEPTH, and route actions via
 // ACTION_OWNER through the identical settle pass.
 import { assetsRealModule } from './domains/assets';
-import { constructionStubModule } from './domains/construction.stub';
+import { constructionRealModule } from './domains/construction';
 import { contractsRealModule } from './domains/contracts';
 import { economyRealModule } from './domains/economy';
 import { eventsStubModule } from './domains/events.stub';
@@ -57,7 +57,7 @@ export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
   // === workforce region — append-only ===
   workforce: workforceRealModule,
   // === construction region — append-only ===
-  construction: constructionStubModule,
+  construction: constructionRealModule,
   // === contracts region — append-only ===
   contracts: contractsRealModule,
   // === economy region — append-only ===

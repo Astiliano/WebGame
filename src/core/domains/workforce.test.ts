@@ -563,15 +563,6 @@ describe('completion fan-out — one test per payload kind (arch §2.10)', () =>
     ]);
   });
 
-  test('construction: construction.laborContributed', () => {
-    const room = roomId('room-1');
-    const { state } = claimedToComplete({ kind: 'construction', targetKind: 'room', targetId: room }, { requiredTicks: 0 });
-    const { events } = workforceRealModule.tick(state, makeCtx());
-    expect(events).toEqual([
-      { kind: 'construction.laborContributed', buildId: buildId(`build-room-${String(room)}`), ticks: 0 },
-    ]);
-  });
-
   test('every completion pushes its full sibling set into the SAME tick() return (never split across calls)', () => {
     const rack = rackId('rack-1');
     const overriddenSelectors: SelectorBag = {
@@ -582,6 +573,132 @@ describe('completion fan-out — one test per payload kind (arch §2.10)', () =>
     const { events } = workforceRealModule.tick(state, makeCtx({ selectors: overriddenSelectors }));
     expect(events.length).toBeGreaterThan(0);
     expect(events.map((e) => e.kind)).toEqual(['assets.rackRepaired', 'incident.resolved']);
+  });
+});
+
+// construction jobs are persistent standing crew assignments (task-B3.1-
+// brief.md), not one-shot completions like every other WorkOrderPayload kind
+// above — BALANCE.laborHours.construction is 0 by design (construction's own
+// duration is governed entirely by construction.ts's crew-scaling formula).
+describe('construction jobs — persistent crew signal (task-B3.1-brief.md, arch §2.10)', () => {
+  function claimedConstructionOrder(overrides: Partial<WorkOrder> & Pick<WorkOrder, 'id' | 'claimedBy'>): WorkOrder {
+    return {
+      siteId: SITE,
+      payload: { kind: 'construction', targetKind: 'room', targetId: roomId('room-1') },
+      priorityBand: 1,
+      progressTicks: 0,
+      requiredTicks: 0,
+      spendAuth: 'notRequired',
+      dueAtTick: null,
+      spendRequestedAtTick: null,
+      ...overrides,
+    };
+  }
+
+  test('a single claimed construction order emits construction.laborContributed(ticks:1) and stays in the queue (never completes/removed)', () => {
+    const tech = makeStaff({ id: staffId('tech-1') });
+    const order = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: tech.id });
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [] };
+
+    const { state: next, events } = workforceRealModule.tick(state, makeCtx());
+
+    expect(events).toEqual([{ kind: 'construction.laborContributed', buildId: buildId('build-room-1'), ticks: 1 }]);
+    expect(next.queue).toHaveLength(1);
+    expect(next.queue[0]?.claimedBy).toBe(tech.id);
+  });
+
+  test('2 crew on the SAME build dedupe to exactly ONE event per tick (crew size shrinks the threshold, not the accrual rate)', () => {
+    const tech1 = makeStaff({ id: staffId('tech-1') });
+    const tech2 = makeStaff({ id: staffId('tech-2') });
+    const order1 = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: tech1.id });
+    const order2 = claimedConstructionOrder({ id: jobId('job-construction-2'), claimedBy: tech2.id });
+    const state: WorkforceState = {
+      staff: { [tech1.id]: tech1, [tech2.id]: tech2 },
+      queue: [order1, order2],
+      history: {},
+      blueprints: [],
+    };
+
+    const { events } = workforceRealModule.tick(state, makeCtx());
+
+    expect(events).toEqual([{ kind: 'construction.laborContributed', buildId: buildId('build-room-1'), ticks: 1 }]);
+  });
+
+  test('crew on DIFFERENT builds each get their own event, keyed by target', () => {
+    const tech1 = makeStaff({ id: staffId('tech-1') });
+    const tech2 = makeStaff({ id: staffId('tech-2') });
+    const order1 = claimedConstructionOrder({
+      id: jobId('job-construction-1'),
+      claimedBy: tech1.id,
+      payload: { kind: 'construction', targetKind: 'room', targetId: roomId('room-1') },
+    });
+    const order2 = claimedConstructionOrder({
+      id: jobId('job-construction-2'),
+      claimedBy: tech2.id,
+      payload: { kind: 'construction', targetKind: 'room', targetId: roomId('room-2') },
+    });
+    const state: WorkforceState = {
+      staff: { [tech1.id]: tech1, [tech2.id]: tech2 },
+      queue: [order1, order2],
+      history: {},
+      blueprints: [],
+    };
+
+    const { events } = workforceRealModule.tick(state, makeCtx());
+
+    expect(events).toEqual([
+      { kind: 'construction.laborContributed', buildId: buildId('build-room-1'), ticks: 1 },
+      { kind: 'construction.laborContributed', buildId: buildId('build-room-2'), ticks: 1 },
+    ]);
+  });
+
+  test('a founder-only crew during catch-up signals at founderOfflineEffectiveness, not the full rate', () => {
+    const founder = makeStaff({ id: staffId('founder-1'), role: 'founder' });
+    const order = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: founder.id });
+    const state: WorkforceState = { staff: { [founder.id]: founder }, queue: [order], history: {}, blueprints: [] };
+
+    const { events } = workforceRealModule.tick(state, makeCtx({ isCatchUp: true }));
+
+    expect(events).toEqual([
+      { kind: 'construction.laborContributed', buildId: buildId('build-room-1'), ticks: BALANCE.founderOfflineEffectiveness },
+    ]);
+  });
+
+  test('a mixed founder+technician crew during catch-up signals at the FULL rate (max across crew, not the founder-fatigued minimum)', () => {
+    const founder = makeStaff({ id: staffId('founder-1'), role: 'founder' });
+    const tech = makeStaff({ id: staffId('tech-1') });
+    const order1 = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: founder.id });
+    const order2 = claimedConstructionOrder({ id: jobId('job-construction-2'), claimedBy: tech.id });
+    const state: WorkforceState = {
+      staff: { [founder.id]: founder, [tech.id]: tech },
+      queue: [order1, order2],
+      history: {},
+      blueprints: [],
+    };
+
+    const { events } = workforceRealModule.tick(state, makeCtx({ isCatchUp: true }));
+
+    expect(events).toEqual([{ kind: 'construction.laborContributed', buildId: buildId('build-room-1'), ticks: 1 }]);
+  });
+
+  test('an unclaimed construction order emits nothing and is left queued', () => {
+    const order = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: null });
+    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [] };
+
+    const { state: next, events } = workforceRealModule.tick(state, makeCtx());
+
+    expect(events).toEqual([]);
+    expect(next.queue).toEqual(state.queue);
+  });
+
+  test('advanceContinuous does not touch a construction order\'s progressTicks/dueAtTick (its progress lives entirely in construction.ts)', () => {
+    const tech = makeStaff({ id: staffId('tech-1') });
+    const order = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: tech.id });
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [] };
+
+    const next = workforceRealModule.advanceContinuous(state, 0, 10_000, makeCtx({ isCatchUp: true }));
+
+    expect(next).toBe(state); // no-op — isProgressable excludes 'construction'-kind orders entirely
   });
 });
 

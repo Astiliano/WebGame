@@ -16,6 +16,8 @@ export const constructionRealisticFixture: ConstructionState = {
       laborTicksContributed: 3_600,
       baselineTicks: BALANCE.roomBuildBaselineTicks,
       startedAtTick: 7_200,
+      status: 'inProgress',
+      dueAtTick: 7_200 + BALANCE.roomBuildBaselineTicks + 1, // no crew narrative here — a 1-crew (exponent-neutral) projection is as good a placeholder as any for a fixture that's never ticked
     },
   },
 };
