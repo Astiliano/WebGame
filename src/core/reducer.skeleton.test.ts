@@ -100,8 +100,8 @@ describe('makeTickContext', () => {
 
 describe('ACTION_OWNER (arch §2.4)', () => {
   // Grows as each track lands its first real Action kinds (contract-deltas.md)
-  // — topology (T1.1) and workforce (T3.1) have landed; other domains' regions
-  // stay empty until their own tracks land.
+  // — topology (T1.1), workforce (T3.1), and power (T2.1) have landed; other
+  // domains' regions stay empty until their own tracks land.
   test('every key maps to a valid DomainKey', () => {
     const validKeys = new Set<DomainKey>(DOMAIN_ORDER);
     for (const owner of Object.values(ACTION_OWNER)) {
@@ -123,7 +123,11 @@ describe('ACTION_OWNER (arch §2.4)', () => {
     expect(ACTION_OWNER['staff.hire']).toBe('workforce');
     expect(ACTION_OWNER['blueprint.save']).toBe('workforce');
     expect(ACTION_OWNER['blueprint.stamp']).toBe('workforce');
-    expect(Object.keys(ACTION_OWNER)).toHaveLength(10);
+  });
+
+  test('power region routes its 1 real kind to power (T2.1)', () => {
+    expect(ACTION_OWNER['breaker.reset']).toBe('power');
+    expect(Object.keys(ACTION_OWNER)).toHaveLength(11);
   });
 });
 
