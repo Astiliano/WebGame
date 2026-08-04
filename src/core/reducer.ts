@@ -84,6 +84,8 @@ export const ACTION_OWNER: Record<Action['kind'], DomainKey> = {
   'room.purchase': 'topology',
   'room.build': 'topology',
   'room.abandon': 'topology',
+  'row.upgradeBreaker': 'topology',
+  'site.upgradeFeed': 'topology',
   // === verdigris region — append-only ===
   'verdigris.purchaseTier': 'verdigris',
   // === assets region — append-only ===
@@ -91,6 +93,7 @@ export const ACTION_OWNER: Record<Action['kind'], DomainKey> = {
   'rack.resell': 'assets',
   'rack.move': 'assets',
   'cooling.purchase': 'assets',
+  'tool.purchase': 'assets',
   // === power region — append-only ===
   'breaker.reset': 'power',
   // === thermal region — append-only ===

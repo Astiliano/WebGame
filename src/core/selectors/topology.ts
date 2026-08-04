@@ -5,6 +5,7 @@
 import type { RackId, RoomId, RowId, SiteId, SlotId } from '../ids';
 import type { Room, Row, Slot } from '../domains/topology';
 import type { GameState } from '../types';
+import { BALANCE } from '../balance';
 
 export function selectSlotsForRow(s: Readonly<GameState>, rowId: RowId): Slot[] {
   return Object.values(s.topology.slots)
@@ -80,4 +81,16 @@ export function selectLeasedRooms(s: Readonly<GameState>): Room[] {
   return Object.values(s.topology.rooms)
     .filter((room) => room.acquisition === 'leased' && room.status === 'active')
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+// Beta B1.2 (design §3.5.1): how many of the site's (max 2) feed upgrades
+// have been purchased, and the cost of the next one — null once both are
+// bought (site.upgradeFeed's own reject condition, mirrored here for UI
+// affordability gating). An unknown siteId reads as the same "nothing
+// purchased yet" default site.upgradeFeed itself falls back to.
+export function selectFeedUpgradeState(s: Readonly<GameState>, siteId: SiteId): { purchased: 0 | 1 | 2; nextCostCents: number | null } {
+  const purchased = s.topology.sites[siteId]?.feedUpgradesPurchased ?? 0;
+  const nextCostCents =
+    purchased === 0 ? BALANCE.site1.feedUpgrade1.costCents : purchased === 1 ? BALANCE.site1.feedUpgrade2.costCents : null;
+  return { purchased, nextCostCents };
 }

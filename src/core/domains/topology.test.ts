@@ -11,7 +11,7 @@ import { makeRng } from '../prng';
 import { selectorBag } from '../selectors';
 import { tickToSeconds } from '../sim-time';
 import type { GameState } from '../types';
-import { ROOM_PDX_1_STARTER, SITE_PDX_1, realisticTopologyFixture } from './__fixtures__/topology.realistic';
+import { ROOM_PDX_1_STARTER, ROW_PDX_1_1, ROW_PDX_1_2, SITE_PDX_1, realisticTopologyFixture } from './__fixtures__/topology.realistic';
 import { initialTopologyState, topologyRealModule, type TopologyState } from './topology';
 
 // Hand-assembled rather than reducer.ts's makeTickContext — a domain file
@@ -284,6 +284,124 @@ describe('applyAction row.leaseOpen (design §3.5.1)', () => {
       makeCtx(0),
     );
     expect(next).toBe(abandonedState);
+  });
+});
+
+describe('applyAction row.upgradeBreaker (Beta B1.2, design §3.5.1)', () => {
+  test('g2 on a 13MW row raises breakerLimitMW to site1.g2RowBreakerMW (20) and requests site1.rowBreakerUpgradeCents', () => {
+    const { state: next, events } = topologyRealModule.applyAction(
+      FIXTURE_STATE,
+      { kind: 'row.upgradeBreaker', rowId: ROW_PDX_1_1, level: 'g2' },
+      makeCtx(0),
+    );
+    expect(next.rows[ROW_PDX_1_1]?.breakerLimitMW).toBe(BALANCE.site1.g2RowBreakerMW);
+    expect(next.rows[ROW_PDX_1_1]?.breakerUpgrade).toBe('g2');
+    expect(events).toEqual([
+      { kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.site1.rowBreakerUpgradeCents, refId: ROW_PDX_1_1 },
+    ]);
+  });
+
+  test('l1 on a 13MW row raises breakerLimitMW to site1.l1RowBreakerMW (30) and requests site1.l1RowBreakerUpgradeCents', () => {
+    const { state: next, events } = topologyRealModule.applyAction(
+      FIXTURE_STATE,
+      { kind: 'row.upgradeBreaker', rowId: ROW_PDX_1_2, level: 'l1' },
+      makeCtx(0),
+    );
+    expect(next.rows[ROW_PDX_1_2]?.breakerLimitMW).toBe(BALANCE.site1.l1RowBreakerMW);
+    expect(next.rows[ROW_PDX_1_2]?.breakerUpgrade).toBe('l1');
+    expect(events).toEqual([
+      { kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.site1.l1RowBreakerUpgradeCents, refId: ROW_PDX_1_2 },
+    ]);
+  });
+
+  test('same-level re-upgrade is rejected: unchanged state, zero events', () => {
+    const { state: onceUpgraded } = topologyRealModule.applyAction(
+      FIXTURE_STATE,
+      { kind: 'row.upgradeBreaker', rowId: ROW_PDX_1_1, level: 'g2' },
+      makeCtx(0),
+    );
+    const { state: twiceUpgraded, events } = topologyRealModule.applyAction(
+      onceUpgraded,
+      { kind: 'row.upgradeBreaker', rowId: ROW_PDX_1_1, level: 'g2' },
+      makeCtx(0),
+    );
+    expect(twiceUpgraded).toBe(onceUpgraded);
+    expect(events).toEqual([]);
+  });
+
+  test('is a no-op when the row does not exist', () => {
+    const { state: next, events } = topologyRealModule.applyAction(
+      FIXTURE_STATE,
+      { kind: 'row.upgradeBreaker', rowId: rowId('row-does-not-exist'), level: 'g2' },
+      makeCtx(0),
+    );
+    expect(next).toBe(FIXTURE_STATE);
+    expect(events).toEqual([]);
+  });
+});
+
+describe('applyAction site.upgradeFeed (Beta B1.2, design §3.5.1)', () => {
+  test('1st upgrade: +10MW (30 -> 40) and requests site1.feedUpgrade1.costCents ($25k)', () => {
+    const { state: next, events } = topologyRealModule.applyAction(
+      FIXTURE_STATE,
+      { kind: 'site.upgradeFeed', siteId: SITE_PDX_1 },
+      makeCtx(0),
+    );
+    expect(next.sites[SITE_PDX_1]?.feedCapacityMW).toBe(40);
+    expect(next.sites[SITE_PDX_1]?.feedUpgradesPurchased).toBe(1);
+    expect(events).toEqual([
+      { kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.site1.feedUpgrade1.costCents, refId: SITE_PDX_1 },
+    ]);
+    expect(BALANCE.site1.feedUpgrade1.costCents).toBe(2_500_000); // $25k, in cents
+  });
+
+  test('2nd upgrade: +10MW (40 -> 50) and requests site1.feedUpgrade2.costCents ($35k)', () => {
+    const { state: onceUpgraded } = topologyRealModule.applyAction(
+      FIXTURE_STATE,
+      { kind: 'site.upgradeFeed', siteId: SITE_PDX_1 },
+      makeCtx(0),
+    );
+    const { state: twiceUpgraded, events } = topologyRealModule.applyAction(
+      onceUpgraded,
+      { kind: 'site.upgradeFeed', siteId: SITE_PDX_1 },
+      makeCtx(0),
+    );
+    expect(twiceUpgraded.sites[SITE_PDX_1]?.feedCapacityMW).toBe(50);
+    expect(twiceUpgraded.sites[SITE_PDX_1]?.feedUpgradesPurchased).toBe(2);
+    expect(events).toEqual([
+      { kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.site1.feedUpgrade2.costCents, refId: SITE_PDX_1 },
+    ]);
+    expect(BALANCE.site1.feedUpgrade2.costCents).toBe(3_500_000); // $35k, in cents
+  });
+
+  test('3rd upgrade is rejected: unchanged state, zero events', () => {
+    const { state: onceUpgraded } = topologyRealModule.applyAction(
+      FIXTURE_STATE,
+      { kind: 'site.upgradeFeed', siteId: SITE_PDX_1 },
+      makeCtx(0),
+    );
+    const { state: twiceUpgraded } = topologyRealModule.applyAction(
+      onceUpgraded,
+      { kind: 'site.upgradeFeed', siteId: SITE_PDX_1 },
+      makeCtx(0),
+    );
+    const { state: thriceUpgraded, events } = topologyRealModule.applyAction(
+      twiceUpgraded,
+      { kind: 'site.upgradeFeed', siteId: SITE_PDX_1 },
+      makeCtx(0),
+    );
+    expect(thriceUpgraded).toBe(twiceUpgraded);
+    expect(events).toEqual([]);
+  });
+
+  test('is a no-op when the site does not exist', () => {
+    const { state: next, events } = topologyRealModule.applyAction(
+      FIXTURE_STATE,
+      { kind: 'site.upgradeFeed', siteId: siteId('site-does-not-exist') },
+      makeCtx(0),
+    );
+    expect(next).toBe(FIXTURE_STATE);
+    expect(events).toEqual([]);
   });
 });
 

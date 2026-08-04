@@ -6,6 +6,7 @@ import type { HardwareTier } from '../domain-types';
 import type { RackId, RoomId, SiteId } from '../ids';
 import { ALL_HARDWARE_TIERS } from '../domains/assets';
 import type { Rack } from '../domains/assets';
+import type { WorkOrderPayload } from '../domains/workforce';
 import type { GameState } from '../types';
 
 export function selectRack(s: Readonly<GameState>, rackId: RackId): Rack | null {
@@ -105,4 +106,21 @@ export function selectOnlineRacksInRoom(s: Readonly<GameState>, roomId: RoomId):
     if (roomIdForRack(s, rack) === roomId) online.push(rack.id);
   }
   return online.sort();
+}
+
+// Beta B1.2 (design §4.1): product of every owned tool's multiplier at this
+// site whose catalog entry's appliesTo includes payloadKind — 1.0 baseline
+// (no matching tools owned). B3.2 (workforce's duration formula) consumes
+// this in place of today's TOOL_MULTIPLIER = 1 placeholder constant
+// (domains/workforce.ts).
+export function selectToolMultiplier(s: Readonly<GameState>, siteId: SiteId, payloadKind: WorkOrderPayload['kind']): number {
+  let multiplier = 1;
+  for (const tool of Object.values(s.assets.tools)) {
+    if (tool.siteId !== siteId) continue;
+    const catalogEntry = BALANCE.tools[tool.catalogKey];
+    if ((catalogEntry.appliesTo as readonly string[]).includes(payloadKind)) {
+      multiplier *= catalogEntry.multiplier;
+    }
+  }
+  return multiplier;
 }

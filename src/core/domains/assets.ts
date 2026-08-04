@@ -9,7 +9,7 @@ import type { DomainEvent } from '../domain-events';
 import type { DomainModule, TickContext } from '../domain-module';
 import type { HardwareTier } from '../domain-types';
 import type { CoolingUnitId, RackId, RoomId, SiteId, SlotId, ToolId } from '../ids';
-import { coolingUnitId, rackId } from '../ids';
+import { coolingUnitId, rackId, toolId } from '../ids';
 import { logger } from '../log';
 
 // Beta B1.1 recorded decision (design §3.6, extends alpha's affordability-
@@ -50,11 +50,19 @@ export interface CoolingUnit {
   history: AssetEvent[];
 }
 
+// Beta B1.2 (design §4.1): the catalog key (BALANCE.tools) a purchased Tool
+// was bought as. Additive — needed to (a) reject a second purchase of the
+// same tool at a site and (b) let selectToolMultiplier (selectors/assets.ts)
+// look the tool's appliesTo/multiplier back up in BALANCE.tools without a
+// second, driftable copy of that data on the entity itself.
+export type ToolCatalogKey = keyof typeof BALANCE.tools;
+
 export interface Tool {
   id: ToolId;
   siteId: SiteId;
   name: string;
   speedMultiplier: number;
+  catalogKey: ToolCatalogKey;
 }
 
 export interface AssetsState {
@@ -102,7 +110,10 @@ export type AssetsAction =
   | { kind: 'rack.purchase'; tier: HardwareTier; siteId: SiteId }
   | { kind: 'rack.resell'; rackId: RackId }
   | { kind: 'rack.move'; rackId: RackId; toSlotId: SlotId } // enqueue is workforce's; this validates + marks pending
-  | { kind: 'cooling.purchase'; roomId: RoomId };
+  | { kind: 'cooling.purchase'; roomId: RoomId }
+  // Beta B1.2 (design §4.1): a site owns at most one of each catalog tool —
+  // a duplicate purchase is rejected (unchanged state, zero events).
+  | { kind: 'tool.purchase'; siteId: SiteId; tool: ToolCatalogKey };
 
 // === Tuning constants not (yet) covered by BALANCE (flagged in
 // task-T1.4-report.md for I6/bot-sim balance-table completion) ===
@@ -559,6 +570,39 @@ function applyCoolingPurchase(
   };
 }
 
+// Turns a camelCase catalog key ('diagnosticKit') into a display name
+// ('Diagnostic Kit') — matches the hand-authored fixture
+// (__fixtures__/assets.realistic.ts's diagnosticKit Tool) exactly, so no
+// separate display-name table needs to be kept in sync with BALANCE.tools.
+function toolDisplayName(key: ToolCatalogKey): string {
+  return key.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase());
+}
+
+function applyToolPurchase(
+  state: AssetsState,
+  action: Extract<AssetsAction, { kind: 'tool.purchase' }>,
+): { state: AssetsState; events: DomainEvent[] } {
+  const alreadyOwned = Object.values(state.tools).some(
+    (tool) => tool.siteId === action.siteId && tool.catalogKey === action.tool,
+  );
+  if (alreadyOwned) return { state, events: [] };
+
+  const catalogEntry = BALANCE.tools[action.tool];
+  const id = toolId(`tool-${action.tool.toLowerCase()}-${String(state.nextAssetSeq)}`);
+  const newTool: Tool = {
+    id,
+    siteId: action.siteId,
+    name: toolDisplayName(action.tool),
+    speedMultiplier: catalogEntry.multiplier,
+    catalogKey: action.tool,
+  };
+
+  return {
+    state: { ...state, tools: { ...state.tools, [id]: newTool }, nextAssetSeq: state.nextAssetSeq + 1 },
+    events: [{ kind: 'economy.spendRequested', category: 'capex', amountCents: catalogEntry.costCents, refId: id }],
+  };
+}
+
 // === applyEvent handlers ===
 
 function applyRackRepaired(
@@ -803,6 +847,8 @@ export const assetsRealModule: DomainModule<AssetsState> = {
         return applyRackMove(state, action);
       case 'cooling.purchase':
         return applyCoolingPurchase(state, action);
+      case 'tool.purchase':
+        return applyToolPurchase(state, action);
       default:
         return { state, events: [] };
     }

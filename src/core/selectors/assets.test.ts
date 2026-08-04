@@ -3,7 +3,7 @@
 // hand-authored data, plus a "selectors never mutate" property test against
 // a deep-frozen GameState.
 import { describe, expect, test } from 'vitest';
-import { rackId, roomId } from '../ids';
+import { rackId, roomId, siteId, toolId } from '../ids';
 import { BALANCE } from '../balance';
 import type { AssetsState } from '../domains/assets';
 import {
@@ -34,6 +34,7 @@ import {
   selectRack,
   selectSuperseded,
   selectTierSuperseded,
+  selectToolMultiplier,
 } from './assets';
 
 function deepFreeze<T>(value: T): T {
@@ -248,8 +249,46 @@ describe('selectBookValueCents supersession (Beta B1.1, named test: 50% -> 25% f
   });
 });
 
+describe('selectToolMultiplier (Beta B1.2, design §4.1)', () => {
+  test('an owned diagnosticKit multiplies "repair" but leaves "install" at the 1.0 baseline (named test)', () => {
+    expect(selectToolMultiplier(testState, SITE_PDX_1, 'repair')).toBe(BALANCE.tools.diagnosticKit.multiplier);
+    expect(selectToolMultiplier(testState, SITE_PDX_1, 'install')).toBe(1);
+  });
+
+  test('composes two owned tools that both apply to the same kind, and isolates kinds that only one covers', () => {
+    const serverLiftId = toolId('tool-server-lift-1');
+    const withServerLift: AssetsState = {
+      ...assetsRealisticFixture,
+      tools: {
+        ...assetsRealisticFixture.tools,
+        [serverLiftId]: {
+          id: serverLiftId,
+          siteId: SITE_PDX_1,
+          name: 'Server Lift',
+          speedMultiplier: BALANCE.tools.serverLift.multiplier,
+          catalogKey: 'serverLift',
+        },
+      },
+    };
+    const state = { ...testState, assets: withServerLift };
+    // 'repair' only matches diagnosticKit (serverLift's appliesTo is install/move).
+    expect(selectToolMultiplier(state, SITE_PDX_1, 'repair')).toBe(BALANCE.tools.diagnosticKit.multiplier);
+    // 'move' only matches serverLift.
+    expect(selectToolMultiplier(state, SITE_PDX_1, 'move')).toBe(BALANCE.tools.serverLift.multiplier);
+  });
+
+  test('a tool owned at a DIFFERENT site does not contribute', () => {
+    expect(selectToolMultiplier(testState, siteId('site-other'), 'repair')).toBe(1);
+  });
+
+  test('returns the 1.0 baseline when no tools are owned', () => {
+    const noTools: AssetsState = { ...assetsRealisticFixture, tools: {} };
+    expect(selectToolMultiplier({ ...testState, assets: noTools }, SITE_PDX_1, 'repair')).toBe(1);
+  });
+});
+
 describe('assets selectors never mutate state (freeze test)', () => {
-  test('all 9 assets selectors run clean against a deep-frozen GameState', () => {
+  test('all 10 assets selectors run clean against a deep-frozen GameState', () => {
     const frozenState: GameState = deepFreeze({
       ...stubOnlyState,
       topology: structuredClone(realisticTopologyFixture),
@@ -267,6 +306,7 @@ describe('assets selectors never mutate state (freeze test)', () => {
       selectOnlineRacksInRoom(frozenState, ROOM_PDX_1_STARTER);
       selectTierSuperseded(frozenState, 'G2');
       selectSuperseded(frozenState);
+      selectToolMultiplier(frozenState, SITE_PDX_1, 'repair');
     }).not.toThrow();
 
     expect(JSON.stringify(frozenState)).toBe(before);
