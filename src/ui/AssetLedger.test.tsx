@@ -204,17 +204,35 @@ describe('AssetLedger saved views', () => {
     expect(screen.queryByTestId(`asset-row-${TOOL_DIAGNOSTIC_KIT}`)).toBeNull();
   });
 
-  it('bulk Resell from the refresh-queue view dispatches rack.resell — the domain credits at the superseded (25%) rate', () => {
+  // Fix round 1 (coordinator finding): the original version of this test
+  // only asserted the dispatched ACTION shape, which is identical whether
+  // the domain credits at 25% or 50% — it couldn't actually catch the
+  // applyRackResell bug this task's report flags (the fix is in
+  // core/domains/assets.ts, verified directly by assets.test.ts, but this
+  // is the UI-level regression guard: the refresh-queue bulk Resell button
+  // really does end up crediting the superseded rate end-to-end). vi.spyOn
+  // wraps store.dispatch, it doesn't replace it, so the click below runs
+  // the REAL reducer — asserting the actual post-dispatch cash delta on
+  // store.getState() proves the credit, not just the call shape.
+  it('bulk Resell from the refresh-queue view credits cash at the superseded (25%) rate, not currentGen (50%)', () => {
     const assets = { ...assetsRealisticFixture, generationLaunches: { fired: ['G2' as const] } };
     const store = createStore(buildTestState({ topology: realisticTopologyFixture, assets }));
     render(<AssetLedger viewportHeightPx={480} />);
-    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    const supersededRack = assetsRealisticFixture.racks[RACK_AC1_1];
+    if (!supersededRack) throw new Error('fixture missing RACK_AC1_1');
+    const expectedCreditCents = Math.round(supersededRack.purchaseCents * 0.25);
+    const cashBefore = store.getState().economy.cashCents;
 
     fireEvent.click(screen.getByTestId('asset-ledger-view-refresh-queue'));
     fireEvent.click(screen.getByTestId(`select-${RACK_AC1_1}`));
     fireEvent.click(screen.getByTestId('bulk-resell'));
 
-    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'rack.resell', rackId: RACK_AC1_1 });
+    const cashAfter = store.getState().economy.cashCents;
+    expect(cashAfter - cashBefore).toBe(expectedCreditCents);
+    // Negative control: NOT the 50% currentGen rate a pre-fix domain would
+    // have credited.
+    expect(cashAfter - cashBefore).not.toBe(Math.round(supersededRack.purchaseCents * 0.5));
   });
 
   it('switching back to "All assets" restores every asset kind', () => {
