@@ -84,10 +84,27 @@ const MILESTONE_CHECKS: Record<MilestoneKind, MilestoneCheck> = {
   firstMegawatt: (ctx) =>
     ctx.selectors.topology.selectAllSiteIds(ctx.prevState).some((siteId) => ctx.selectors.power.selectSiteDraw(ctx.prevState, siteId) >= 1),
 
-  // Fleet-wide trailing-30-day revenue > 0 (task-T6.3-brief.md: "use
-  // trailing revenue", not a cash-balance proxy — cash also falls with
-  // opex/capex, so it wouldn't reliably signal "first revenue ever").
-  firstContractRevenue: (ctx) => ctx.selectors.economy.selectTrailing30dRevenueCents(ctx.prevState) > 0,
+  // Real revenue-ever-earned > 0 (task-T6.3-brief.md: "use trailing
+  // revenue", not a cash-balance proxy — cash also falls with opex/capex,
+  // so it wouldn't reliably signal "first revenue ever"). NOT
+  // selectTrailing30dRevenueCents: that field (economy.ts) is a once-a-
+  // month SNAPSHOT — written only by closeMonth(), off the JUST-CLOSED
+  // month's totals — not a continuously-updated rolling window, despite
+  // its name. Reading it here would leave this milestone permanently
+  // `null` for an entire month even after real contract revenue has been
+  // accruing since tick 1 (confirmed: a starter-contract accept+assign at
+  // game start still shows `firstContractRevenue: null` a full in-game
+  // hour later, cash climbing the whole time) — exactly backwards for a
+  // milestone named "FIRST contract revenue". `plHistory`'s own last entry
+  // is the correct live signal (economy.ts note 1: "continuously updated
+  // by creditLiveMonth every tick/day-boundary"), so this reads that
+  // instead — the same fix bot-player.ts's own DayTraceEntry needed for
+  // the identical reason (I5 balance-sim harness, task-I5-brief.md).
+  firstContractRevenue: (ctx) => {
+    const history = ctx.selectors.economy.selectMonthlyPL(ctx.prevState);
+    const openMonth = history[history.length - 1];
+    return openMonth !== undefined && openMonth.revenueCents > 0;
+  },
 
   // Latest (open, in-progress) month's revenue line reaches $1,000,000.
   firstMillionMonth: (ctx) => {

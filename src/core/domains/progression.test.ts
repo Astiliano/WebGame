@@ -104,12 +104,31 @@ describe('milestone detection', () => {
     expect(state.milestones.firstMegawatt).toBeNull();
   });
 
-  test('firstContractRevenue fires once fleet-wide trailing-30d revenue is positive (not a cash-balance proxy)', () => {
-    const gs: GameState = { ...stubOnlyState, economy: { ...stubOnlyState.economy, trailing30dRevenueCents: 1 } };
+  test('firstContractRevenue fires once the CURRENT (still-open) month has positive revenue — not a cash-balance proxy, and NOT trailing30dRevenueCents (a once-a-month snapshot that would leave this milestone null for a full month)', () => {
+    const openMonthWithRevenue: GameState['economy']['plHistory'][number] = {
+      monthIndex: 0,
+      revenueCents: 1,
+      powerCents: 0,
+      leasesCents: 0,
+      salariesCents: 0,
+      maintenanceCents: 0,
+      repairsCents: 0,
+      freightCents: 0,
+      contractorCents: 0,
+      depreciationCents: 0,
+    };
+    const gs: GameState = { ...stubOnlyState, economy: { ...stubOnlyState.economy, plHistory: [openMonthWithRevenue] } };
     const { state, events } = progressionRealModule.tick(initialProgressionState(), makeCtx(gs, { tick: 3 }));
 
     expect(state.milestones.firstContractRevenue).toBe(3);
     expect(events).toContainEqual({ kind: 'milestone.reached', milestone: 'firstContractRevenue' });
+  });
+
+  test('firstContractRevenue does NOT fire off trailing30dRevenueCents alone (the old, wrong signal) when the open month itself still has zero revenue', () => {
+    const gs: GameState = { ...stubOnlyState, economy: { ...stubOnlyState.economy, trailing30dRevenueCents: 1 } };
+    const { state } = progressionRealModule.tick(initialProgressionState(), makeCtx(gs, { tick: 3 }));
+
+    expect(state.milestones.firstContractRevenue).toBeNull();
   });
 
   test('firstMillionMonth fires when the latest (open) month reaches $1,000,000 revenue', () => {
