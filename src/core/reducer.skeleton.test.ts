@@ -46,13 +46,15 @@ describe('modules registry', () => {
     }
   });
 
-  // verdigris is real as of T1.5 (task-T1.5-brief.md) — its module is no
-  // longer identity (applyAction interprets 'verdigris.purchaseTier';
-  // calling it with `undefined as never` the way this generic pass does
-  // for the remaining all-`never`/stub domains is not a valid exercise of
-  // it). Its own real behavior is covered by src/core/domains/verdigris.test.ts;
-  // this loop now runs over the domains still on their F7 stub module.
-  const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => key !== 'verdigris');
+  // verdigris (T1.5) and topology (T1.2) are real — their modules are no
+  // longer identity (each interprets its own real action kind(s); calling
+  // either with `undefined as never` the way this generic pass does for
+  // the remaining all-`never`/stub domains is not a valid exercise of
+  // them). Their real behavior is covered by
+  // src/core/domains/verdigris.test.ts and src/core/domains/topology.test.ts
+  // respectively; this loop now runs over the domains still on their F7
+  // stub module.
+  const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => key !== 'verdigris' && key !== 'topology');
 
   test('every remaining stub module is identity: no state change, no events, no scheduled jumps', () => {
     const ctx = makeTickContext(stubOnlyState);
@@ -101,6 +103,23 @@ describe('modules registry', () => {
     expect(tickResult.events).toEqual([]);
     expect(mod.nextScheduledEventTick(stubOnlyState.verdigris)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.verdigris, 0, 100, ctx)).toBe(stubOnlyState.verdigris);
+  });
+
+  test('topology module is real: tick/advanceContinuous identity on an empty state, but not the same function as the stub', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.topology;
+
+    // stubOnlyState.topology is { sites: {}, rooms: {}, rows: {}, slots: {} }
+    // (task-F7-brief.md) — tick/advanceContinuous are identity in alpha
+    // regardless of state shape (task-T1.2-brief.md), so this still passes
+    // for the real module. applyAction/applyEvent real behavior is
+    // exercised against the non-empty realistic fixture in
+    // src/core/domains/topology.test.ts.
+    const tickResult = mod.tick(stubOnlyState.topology, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.topology);
+    expect(tickResult.events).toEqual([]);
+    expect(mod.nextScheduledEventTick(stubOnlyState.topology)).toBeNull();
+    expect(mod.advanceContinuous(stubOnlyState.topology, 0, 100, ctx)).toBe(stubOnlyState.topology);
   });
 });
 

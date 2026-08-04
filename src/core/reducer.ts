@@ -15,7 +15,7 @@ import { networkStubModule } from './domains/network.stub';
 import { powerStubModule } from './domains/power.stub';
 import { progressionStubModule } from './domains/progression.stub';
 import { thermalStubModule } from './domains/thermal.stub';
-import { topologyStubModule } from './domains/topology.stub';
+import { topologyRealModule } from './domains/topology';
 import { verdigrisRealModule } from './domains/verdigris';
 import { workforceStubModule } from './domains/workforce.stub';
 import type { DomainModule, TickContext } from './domain-module';
@@ -45,7 +45,7 @@ export const DOMAIN_ORDER = [
 
 export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
   // === topology region — append-only ===
-  topology: topologyStubModule,
+  topology: topologyRealModule,
   // === verdigris region — append-only ===
   verdigris: verdigrisRealModule,
   // === assets region — append-only ===
