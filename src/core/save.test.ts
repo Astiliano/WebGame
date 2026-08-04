@@ -146,6 +146,8 @@ describe('retention pruning on deserialize', () => {
       preventedFailureCount: 0,
       unlockedTiers: ['AC1'],
       lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+      overTempRooms: {},
+      nextAssetSeq: 1,
     };
     const oversizedContracts: ContractsState = {
       board: {},
