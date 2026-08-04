@@ -287,7 +287,7 @@ function settle(state: GameState, queue: DomainEvent[], ctx: TickContext, depth:
 | Chain | Depth-1 (tick-emitted) | Depth-2 (settle-emitted) | Depth-3 needed? |
 |---|---|---|---|
 | Rack over-temp → elevated hazard | `thermal.tick` emits `thermal.overTempEntered` | `assets.applyEvent` applies condition-decay; if condition crosses a hazard threshold it updates its own state only (no 3rd event) | **No — next-tick selector poll.** `workforce.tick` discovers elevated-hazard racks itself next tick via `ctx.selectors.assets.selectHazardousRacks(ctx.prevState)`. Same-tick settle would be a 3rd cascade level for no gameplay-visible benefit (a 1-tick/1-second delay is imperceptible) and would risk `MAX_SETTLE_DEPTH` churn as more domains want in on the chain. |
-| Rack fails | `assets.tick` rolls hazard, emits `rack.failed` | `workforce.applyEvent` enqueues a repair work order; `power.applyEvent` zeroes the rack's draw | **No — same-tick settle, depth 2, done.** Both depth-2 consumers act independently on the same depth-1 event; neither needs to see the other's write this tick. |
+| Rack fails | `assets.tick` rolls hazard and emits the sibling set `workforce.repairJobRequested` (owned by `workforce`) + `power.rackDrawZeroed` (owned by `power`) + `incident.recorded` companion — three distinctly-owned depth-1 emissions per §2.10's convention, never one dual-consumed event | `workforce.applyEvent(workforce.repairJobRequested)` enqueues the repair work order; `power.applyEvent(power.rackDrawZeroed)` zeroes the rack's draw — independent depth-2 consumers of their own singly-owned events | **No — same-tick settle, depth 2, done.** Neither consumer needs to see the other's write this tick. |
 | Anchor-rack repair completes | `workforce.tick` detects the repair `WorkOrder` finishing and emits the sibling set `assets.rackRepaired` + `contracts.placementResumed` together (§2.10's fan-out table has the full per-kind convention and corrected ownership) | `assets.applyEvent(assets.rackRepaired)` restores condition; `contracts.applyEvent(contracts.placementResumed)` un-suspends the SLA-suspended placement — two independent depth-1 consumers of the same emission, not a chain | **No — same-tick settle, depth 2, done.** |
 | Incident-worthy event of any kind | The owning domain's `tick`/`applyEvent` returns *two* events: its primary domain event **and** a companion `incident.recorded` (owned by `incidents`) | `incidents.applyEvent(incident.recorded)` appends to the persisted feed | **No — depth 2, and note `incident.recorded` is never itself a depth-1 tick-emission; it only ever rides alongside a primary event, so it can't independently start a new cascade.** |
 
@@ -443,8 +443,8 @@ export interface BlueprintTemplate {
 // blueprint.stamp does NOT add a new WorkOrderPayload variant (kept out of the union above
 // on purpose). It expands a template into a BATCH of the existing 'install'/'coolingInstall'/
 // 'electricalFitOut' payload kinds workforce already enqueues one-at-a-time elsewhere — so
-// topology/assets/construction's job.completed handlers need zero new cases to support
-// Blueprints; they just see more ordinary work orders arrive at once. This is what keeps
+// topology/assets/construction's per-kind completion-event handlers (§2.10) need zero new
+// cases to support Blueprints; they just see more ordinary work orders arrive at once. This is what keeps
 // "single owner, simple contract" true rather than aspirational: the contract the other
 // three domains implement never grows because Blueprints exist.
 export function stampBlueprint(template: BlueprintTemplate, targetRoomId: RoomId, ctx: TickContext): WorkOrder[] {
