@@ -28,6 +28,7 @@ import {
   computeUptimePct,
   contractsRealModule,
   initialContractsState,
+  trainingTierCeiling,
 } from './contracts';
 
 function makeCtx(prevState: GameState, opts: { tick?: number; isCatchUp?: boolean; offlineRateMultiplier?: number } = {}): TickContext {
@@ -295,6 +296,215 @@ describe('tick — deterministic board refresh (§3.7)', () => {
     // one tick before due: board unchanged (same offer ids)
     const beforeDue = contractsRealModule.tick(first.state, makeCtx(gs, { tick: (dueTick ?? 0) - 1 }));
     expect(Object.keys(beforeDue.state.board).sort()).toEqual(Object.keys(first.state.board).sort());
+  });
+});
+
+describe('trainingTierCeiling (§3.7 tier-ceiling rule, pure boundary math, task-B4.1)', () => {
+  test('owning nothing ceils at G1 (its own floor)', () => {
+    expect(trainingTierCeiling(null)).toBe('G1');
+  });
+
+  test('owning up to AC1 ceils at G1', () => {
+    expect(trainingTierCeiling('AC1')).toBe('G1');
+  });
+
+  test('owning up to G1 ceils at G2', () => {
+    expect(trainingTierCeiling('G1')).toBe('G2');
+  });
+
+  test('owning up to G2 ceils at L1', () => {
+    expect(trainingTierCeiling('G2')).toBe('L1');
+  });
+
+  test('owning up to L1 (already the top tier) ceils at L1, not beyond', () => {
+    expect(trainingTierCeiling('L1')).toBe('L1');
+  });
+});
+
+describe('tick — board archetype mix: training + research-cpu (§3.7, task-B4.1)', () => {
+  // Refreshes the board across many distinct periods/sites so the hashed
+  // archetype mix has enough rolls to surface every archetype and every
+  // legal training tier at least once — same statistical-coverage style as
+  // this file's existing "different seed produces a different board" test,
+  // just run repeatedly instead of once.
+  function collectOffersAcrossPeriods(gs: GameState, periods: number): Offer[] {
+    let state = initialContractsState();
+    const offers: Offer[] = [];
+    for (let p = 0; p < periods; p++) {
+      const tick = p * BALANCE.board.refreshTicks;
+      const result = contractsRealModule.tick(state, makeCtx(gs, { tick }));
+      state = result.state;
+      offers.push(...Object.values(state.board));
+    }
+    return offers;
+  }
+
+  test('training offers are always gpu-class with requiredTier G1 or above', () => {
+    const gs = baseGameState(); // fixture fleet: 1 AC1 + 1 G1 rack
+    const offers = collectOffersAcrossPeriods(gs, 200);
+    const trainingOffers = offers.filter((o) => o.archetype === 'training');
+    expect(trainingOffers.length).toBeGreaterThan(0);
+    for (const o of trainingOffers) {
+      expect(o.workloadClass).toBe('gpu');
+      expect(o.requiredTier).not.toBe('AC1');
+    }
+  });
+
+  test('researchCpu offers are always cpu-class with requiredTier AC1', () => {
+    const gs = baseGameState();
+    const offers = collectOffersAcrossPeriods(gs, 200);
+    const researchOffers = offers.filter((o) => o.archetype === 'researchCpu');
+    expect(researchOffers.length).toBeGreaterThan(0);
+    for (const o of researchOffers) {
+      expect(o.workloadClass).toBe('cpu');
+      expect(o.requiredTier).toBe('AC1');
+    }
+  });
+
+  test('training and researchCpu offers are fixed-term (durationTicks set), same as batch', () => {
+    const gs = baseGameState();
+    const offers = collectOffersAcrossPeriods(gs, 200);
+    const training = offers.filter((o) => o.archetype === 'training');
+    const research = offers.filter((o) => o.archetype === 'researchCpu');
+    expect(training.length).toBeGreaterThan(0);
+    expect(research.length).toBeGreaterThan(0);
+    for (const o of [...training, ...research]) {
+      expect(o.durationTicks).not.toBeNull();
+      expect(o.durationTicks ?? 0).toBeGreaterThan(0);
+    }
+  });
+
+  test('tier-ceiling rule: a fleet owning only AC1 racks never sees a training offer above G1', () => {
+    const gs = baseGameState({ assets: { ...baseAssets(), racks: { [RACK_AC1]: makeRack(RACK_AC1, 'AC1', SLOT_AC1) } } });
+    const offers = collectOffersAcrossPeriods(gs, 300);
+    const trainingTiers = new Set(offers.filter((o) => o.archetype === 'training').map((o) => o.requiredTier));
+    expect(trainingTiers.size).toBeGreaterThan(0);
+    expect([...trainingTiers]).toEqual(['G1']);
+  });
+
+  test('tier-ceiling rule: a fleet maxing at G1 sees training offers up to G2, never L1', () => {
+    const gs = baseGameState(); // fixture fleet: AC1 + G1, highest owned = G1
+    const offers = collectOffersAcrossPeriods(gs, 300);
+    const trainingTiers = new Set(offers.filter((o) => o.archetype === 'training').map((o) => o.requiredTier));
+    expect(trainingTiers.has('L1')).toBe(false);
+    expect(trainingTiers.has('G2')).toBe(true); // reaches the ceiling at least once across this many rolls
+    expect([...trainingTiers].every((t) => t === 'G1' || t === 'G2')).toBe(true);
+  });
+
+  test('tier-ceiling rule: a fleet owning a G2 rack can see training offers up to L1', () => {
+    const gs = baseGameState({
+      assets: { ...baseAssets(), racks: { ...baseAssets().racks, [rackId('rack-g2-test')]: makeRack(rackId('rack-g2-test'), 'G2', null) } },
+    });
+    const offers = collectOffersAcrossPeriods(gs, 400);
+    const trainingTiers = new Set(offers.filter((o) => o.archetype === 'training').map((o) => o.requiredTier));
+    expect(trainingTiers.has('L1')).toBe(true);
+  });
+});
+
+describe('tick — fixed-term completion applies to training/researchCpu (§3.7, reuses the pre-existing fixed-term handling, task-B4.1)', () => {
+  test('a training contract completes at acceptedAtTick + durationTicks', () => {
+    const cId = contractId('contract-training-completion-test');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ archetype: 'training', workloadClass: 'gpu', requiredTier: 'G1', durationTicks: 1000 }),
+      acceptedAtTick: 0,
+      placements: [],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const state: ContractsState = { ...initialContractsState(), active: { [cId]: contract } };
+    const { state: next } = contractsRealModule.tick(state, makeCtx(baseGameState(), { tick: 1000 }));
+    expect(next.active[cId]).toBeUndefined();
+    expect(next.history[0]).toMatchObject({ contractId: cId, archetype: 'training', outcome: 'completed' });
+  });
+
+  test('a researchCpu contract completes at acceptedAtTick + durationTicks', () => {
+    const cId = contractId('contract-researchcpu-completion-test');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ archetype: 'researchCpu', workloadClass: 'cpu', requiredTier: 'AC1', durationTicks: 500 }),
+      acceptedAtTick: 0,
+      placements: [],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const state: ContractsState = { ...initialContractsState(), active: { [cId]: contract } };
+    const { state: next } = contractsRealModule.tick(state, makeCtx(baseGameState(), { tick: 500 }));
+    expect(next.active[cId]).toBeUndefined();
+    expect(next.history[0]).toMatchObject({ contractId: cId, archetype: 'researchCpu', outcome: 'completed' });
+  });
+});
+
+describe('applyAction contract.assign — training/researchCpu legality (§3.7, task-B4.1)', () => {
+  test('a training offer (requiredTier G1) rejects assignment to an AC1 rack', () => {
+    const cId = contractId('contract-training-legality-test');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ archetype: 'training', workloadClass: 'gpu', requiredTier: 'G1', durationTicks: 1000 }),
+      acceptedAtTick: 0,
+      placements: [],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const state: ContractsState = { ...initialContractsState(), active: { [cId]: contract } };
+    const { state: next } = contractsRealModule.applyAction(state, { kind: 'contract.assign', contractId: cId, rackId: RACK_AC1 }, makeCtx(baseGameState(), { tick: 10 }));
+    expect(next.active[cId]?.placements).toEqual([]);
+  });
+
+  test('a training offer (requiredTier G1) accepts assignment to a G1 rack', () => {
+    const cId = contractId('contract-training-legality-ok-test');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ archetype: 'training', workloadClass: 'gpu', requiredTier: 'G1', durationTicks: 1000 }),
+      acceptedAtTick: 0,
+      placements: [],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const state: ContractsState = { ...initialContractsState(), active: { [cId]: contract } };
+    const { state: next } = contractsRealModule.applyAction(state, { kind: 'contract.assign', contractId: cId, rackId: RACK_G1 }, makeCtx(baseGameState(), { tick: 10 }));
+    expect(next.active[cId]?.placements).toHaveLength(1);
+  });
+
+  test('a researchCpu offer (requiredTier AC1) accepts assignment to either an AC1 or a G1 rack', () => {
+    const cId1 = contractId('contract-researchcpu-ac1-test');
+    const contract1: ActiveContract = {
+      id: cId1,
+      offer: makeOffer({ archetype: 'researchCpu', workloadClass: 'cpu', requiredTier: 'AC1', durationTicks: 500 }),
+      acceptedAtTick: 0,
+      placements: [],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const state1: ContractsState = { ...initialContractsState(), active: { [cId1]: contract1 } };
+    const { state: next1 } = contractsRealModule.applyAction(state1, { kind: 'contract.assign', contractId: cId1, rackId: RACK_AC1 }, makeCtx(baseGameState(), { tick: 10 }));
+    expect(next1.active[cId1]?.placements).toHaveLength(1);
+
+    const cId2 = contractId('contract-researchcpu-g1-test');
+    const contract2: ActiveContract = { ...contract1, id: cId2 };
+    const state2: ContractsState = { ...initialContractsState(), active: { [cId2]: contract2 } };
+    const { state: next2 } = contractsRealModule.applyAction(state2, { kind: 'contract.assign', contractId: cId2, rackId: RACK_G1 }, makeCtx(baseGameState(), { tick: 10 }));
+    expect(next2.active[cId2]?.placements).toHaveLength(1);
   });
 });
 
@@ -641,6 +851,41 @@ describe('applyAction contract.buyout (§3.7 voluntary exit)', () => {
       expect(event.amountCents).toBeGreaterThan(0);
       expect(event.category).toBe('contractors');
       expect(event.refId).toBe(cId);
+    }
+  });
+
+  // task-B4.1: T4.2's module-local BUYOUT_FEE_HOURS/BUYOUT_REP_LOSS
+  // constants are relocated to BALANCE.buyout — asserts the exact new
+  // formula (cost = ratePerHourCents × 24h/day × costMultipleOfDailyRevenue;
+  // rep loss = repPointsLost exactly) without touching the test above, which
+  // keeps passing against the same behavior via its looser bounds.
+  test('cost and rep loss read exactly from BALANCE.buyout after relocation', () => {
+    const cId = contractId('contract-buyout-balance-test');
+    const pId = placementId('placement-buyout-balance-test');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ ratePerHourCents: 10_000 }),
+      acceptedAtTick: 0,
+      placements: [pId],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const placement: Placement = { id: pId, contractId: cId, rackId: RACK_AC1, suspended: false, suspendedReason: null };
+    const state: ContractsState = { ...initialContractsState(), active: { [cId]: contract }, placements: { [pId]: placement }, repPoints: { [SITE_A]: 50 } };
+
+    const { state: next, events } = contractsRealModule.applyAction(state, { kind: 'contract.buyout', contractId: cId }, makeCtx(baseGameState(), { tick: 10 }));
+
+    expect(50 - (next.repPoints[SITE_A] ?? 0)).toBe(BALANCE.buyout.repPointsLost);
+
+    const event = events[0];
+    if (event?.kind === 'economy.spendRequested') {
+      expect(event.amountCents).toBe(Math.round(10_000 * 24 * BALANCE.buyout.costMultipleOfDailyRevenue));
+    } else {
+      throw new Error('expected an economy.spendRequested event');
     }
   });
 });

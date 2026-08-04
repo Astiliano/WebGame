@@ -3,7 +3,7 @@
 // hand-authored data, plus a "selectors never mutate" property test against
 // a deep-frozen GameState.
 import { describe, expect, test } from 'vitest';
-import { rackId, roomId } from '../ids';
+import { rackId, roomId, siteId } from '../ids';
 import { BALANCE } from '../balance';
 import type { AssetsState } from '../domains/assets';
 import {
@@ -28,6 +28,7 @@ import {
   selectBookValueCents,
   selectCoolingCapacityMW,
   selectHazardousRacks,
+  selectHighestOwnedTier,
   selectHighestTopTierRepairCostCents,
   selectOnlineRacksInRoom,
   selectPreventedFailureCount,
@@ -99,6 +100,39 @@ describe('selectHighestTopTierRepairCostCents (named test, task-T1.3-brief.md)',
   test('returns 0 when no racks are owned', () => {
     const empty: AssetsState = { ...assetsRealisticFixture, racks: {} };
     expect(selectHighestTopTierRepairCostCents({ ...testState, assets: empty })).toBe(0);
+  });
+});
+
+describe('selectHighestOwnedTier (§3.7 tier-ceiling input, task-B4.1-brief.md)', () => {
+  test('the AC1+G1 fixture reports G1 as the highest owned tier', () => {
+    expect(selectHighestOwnedTier(testState)).toBe('G1');
+  });
+
+  test('returns null when no racks are owned', () => {
+    const empty: AssetsState = { ...assetsRealisticFixture, racks: {} };
+    expect(selectHighestOwnedTier({ ...testState, assets: empty })).toBeNull();
+  });
+
+  test('a rack sitting in warehouse storage (not installed) still counts as owned', () => {
+    const withStoredL1: AssetsState = {
+      ...assetsRealisticFixture,
+      racks: {
+        ...assetsRealisticFixture.racks,
+        [rackId('rack-l1-storage-test')]: {
+          id: rackId('rack-l1-storage-test'),
+          tier: 'L1',
+          condition: 50,
+          ageTicks: 0,
+          purchaseCents: BALANCE.tiers.L1.costCents,
+          purchasedAtTick: 0,
+          location: { kind: 'storage', siteId: siteId('site-pdx-1') },
+          online: false,
+          scheduledFailure: null,
+          history: [],
+        },
+      },
+    };
+    expect(selectHighestOwnedTier({ ...testState, assets: withStoredL1 })).toBe('L1');
   });
 });
 
