@@ -27,7 +27,7 @@ export const COOLING_SIZE = 32;
 export const COOLING_GAP = 16;
 export const COOLING_LANE_WIDTH = COOLING_SIZE + 24;
 
-interface AssetHealth {
+export interface AssetHealth {
   online: boolean;
   condition: number;
   scheduledFailure: unknown;
@@ -36,8 +36,11 @@ interface AssetHealth {
 // ok/warn/alert/offline derivation shared by racks and cooling units — both
 // carry the same online/condition/scheduledFailure shape (assets.ts).
 // 'selected'/'dropTarget' are UI-interaction states layered on top by the
-// caller (RoomScene), never derived from sim state here.
-function assetVisualState(asset: AssetHealth): SceneEntity['state'] {
+// caller (RoomScene), never derived from sim state here. Exported (task-
+// T6.5-brief.md) so RackCard.tsx/RoomTable.tsx reuse the IDENTICAL
+// condition/hazard -> visual-state mapping Scene view uses — the same
+// rack must read the same color state in both views.
+export function assetVisualState(asset: AssetHealth): SceneEntity['state'] {
   if (!asset.online) return 'offline';
   if (asset.scheduledFailure !== null) return 'alert';
   if (asset.condition < BALANCE.hazard.conditionKnee) return 'warn';

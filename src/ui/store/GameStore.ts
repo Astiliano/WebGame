@@ -93,3 +93,16 @@ export function useGameSelector<T>(selector: (s: GameState) => T): T {
 
   return value;
 }
+
+// Preact hook (task-T6.5-brief.md): the first task needing to DISPATCH
+// (not just select) from a component — RoomTable/ContractBoard's action
+// buttons. Returns the same active-store singleton useGameSelector reads
+// through, so components can call store.dispatch(...)/store.getState()
+// directly (e.g. to compute a move's target slot at click-time from
+// current state, not stale render-time state).
+export function useGameStore(): GameStore {
+  if (activeStore === null) {
+    throw new Error('useGameStore: no store — createStore() must run before any component using this hook renders.');
+  }
+  return activeStore;
+}

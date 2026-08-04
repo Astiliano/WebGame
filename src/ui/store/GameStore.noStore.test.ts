@@ -5,12 +5,20 @@
 // never import/call createStore anywhere, including transitively.
 import { describe, expect, it } from 'vitest';
 import { renderHook } from '@testing-library/preact';
-import { useGameSelector } from './GameStore';
+import { useGameSelector, useGameStore } from './GameStore';
 
 describe('useGameSelector (no store created yet)', () => {
   it('throws a clear error instead of silently reading undefined state', () => {
     expect(() => {
       renderHook(() => useGameSelector((s) => s.meta.tick));
+    }).toThrow(/createStore/);
+  });
+});
+
+describe('useGameStore (no store created yet)', () => {
+  it('throws a clear error instead of returning null', () => {
+    expect(() => {
+      renderHook(() => useGameStore());
     }).toThrow(/createStore/);
   });
 });

@@ -4,7 +4,7 @@ import { act } from '@testing-library/preact';
 import { siteId } from '@core/ids';
 import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
 import type { GameState } from '@core/types';
-import { createStore, useGameSelector } from './GameStore';
+import { createStore, useGameSelector, useGameStore } from './GameStore';
 
 const SITE_A = siteId('site-a');
 
@@ -180,6 +180,18 @@ describe('useGameSelector', () => {
 
     // No new selector invocation after unmount — the subscription was torn down.
     expect(selector.mock.calls.length).toBe(callsBeforeUnmount);
+  });
+});
+
+describe('useGameStore', () => {
+  it('returns the active store instance for dispatching directly', () => {
+    const store = createStore(freshState());
+    const { result } = renderHook(() => useGameStore());
+
+    expect(result.current).toBe(store);
+
+    result.current.dispatch(purchaseTierAction(1));
+    expect(store.getState().verdigris.perSite[SITE_A]).toEqual({ tier: 1, trial: null });
   });
 });
 

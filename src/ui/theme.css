@@ -87,3 +87,20 @@ h6 {
   font-family: var(--vg-font-mono);
   font-variant-numeric: tabular-nums;
 }
+
+/* Entity state color tokens (design §6.2/§6.7) — shared vocabulary between
+   Scene view (scene/palette.ts's SCENE_COLORS, kept in sync by
+   scene/palette.test.ts) and Table-view DOM (RackCard/RowCard/RoomTable):
+   the same rack must read the same color in both views. */
+.vg-state-ok {
+  color: var(--vg-teal);
+}
+.vg-state-warn {
+  color: var(--vg-financial);
+}
+.vg-state-alert {
+  color: var(--vg-alert);
+}
+.vg-state-offline {
+  color: var(--vg-text-muted);
+}
