@@ -1,0 +1,15 @@
+// Stub DomainModule for power (task-F7-brief.md). Identity behavior only —
+// no state change, no events emitted, no scheduled catch-up jumps. Track 2
+// replaces this with the real reducer; reducer.ts's modules registry swaps
+// the import in place (region-marked line, F8's own-domain swap allowance).
+import type { DomainModule } from '../domain-module';
+import { initialPowerState, type PowerState } from './power';
+
+export const powerStubModule: DomainModule<PowerState> = {
+  initial: initialPowerState,
+  tick: (state) => ({ state, events: [] }),
+  applyAction: (state) => ({ state, events: [] }),
+  applyEvent: (state) => ({ state, events: [] }),
+  nextScheduledEventTick: () => null,
+  advanceContinuous: (state) => state,
+};

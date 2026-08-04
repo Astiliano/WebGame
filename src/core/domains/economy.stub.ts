@@ -1,0 +1,15 @@
+// Stub DomainModule for economy (task-F7-brief.md). Identity behavior only
+// — no state change, no events emitted, no scheduled catch-up jumps. Track 4
+// replaces this with the real reducer; reducer.ts's modules registry swaps
+// the import in place (region-marked line, F8's own-domain swap allowance).
+import type { DomainModule } from '../domain-module';
+import { initialEconomyState, type EconomyState } from './economy';
+
+export const economyStubModule: DomainModule<EconomyState> = {
+  initial: initialEconomyState,
+  tick: (state) => ({ state, events: [] }),
+  applyAction: (state) => ({ state, events: [] }),
+  applyEvent: (state) => ({ state, events: [] }),
+  nextScheduledEventTick: () => null,
+  advanceContinuous: (state) => state,
+};

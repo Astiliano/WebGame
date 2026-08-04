@@ -1,0 +1,176 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, expectTypeOf, test } from 'vitest';
+import { KNOWN_EVENT_KINDS } from '@core/domain-events';
+import type { DomainKey, GameState } from '@core/types';
+import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
+import { ACTION_OWNER, DOMAIN_ORDER, EVENT_OWNER, makeTickContext, modules, tick } from '@core/reducer';
+
+const EXPECTED_DOMAIN_ORDER = [
+  'topology', 'verdigris', 'assets', 'power', 'thermal', 'workforce',
+  'construction', 'contracts', 'economy', 'network', 'events',
+  'progression', 'incidents',
+] as const;
+
+// Region marker: `// === <domain> region [— owner: <domain>] — append-only ===`
+// — matches both domain-events.ts's "owner:"-qualified form and reducer.ts's
+// plain form (task-F7 dispatch: "same per-domain marker comments").
+const REGION_MARKER = /\/\/ === \S+ region.*append-only ===/g;
+
+function countMarkers(text: string): number {
+  return [...text.matchAll(REGION_MARKER)].length;
+}
+
+describe('DOMAIN_ORDER (arch §2.5)', () => {
+  test('has exactly 13 entries in arch order', () => {
+    expect(DOMAIN_ORDER).toEqual(EXPECTED_DOMAIN_ORDER);
+    expect(DOMAIN_ORDER.length).toBe(13);
+  });
+});
+
+describe('modules registry', () => {
+  test('has all 13 DomainKey entries', () => {
+    const keys = Object.keys(modules).sort();
+    expect(keys).toEqual([...EXPECTED_DOMAIN_ORDER].sort());
+  });
+
+  test('every DomainKey maps to a module with the DomainModule shape', () => {
+    for (const key of DOMAIN_ORDER) {
+      const mod = modules[key];
+      expect(typeof mod.initial).toBe('function');
+      expect(typeof mod.tick).toBe('function');
+      expect(typeof mod.applyAction).toBe('function');
+      expect(typeof mod.applyEvent).toBe('function');
+      expect(typeof mod.nextScheduledEventTick).toBe('function');
+      expect(typeof mod.advanceContinuous).toBe('function');
+    }
+  });
+
+  test('every stub module is identity: no state change, no events, no scheduled jumps', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const dummyEvent = { kind: 'milestone.reached', milestone: 'firstRackPost' } as const;
+
+    // Generic over K, with `state` passed explicitly, so `modules[key]` and
+    // `state` stay correlated to the same domain's types per call — a plain
+    // `for...of DOMAIN_ORDER` loop widens `key` to `DomainKey` and would
+    // otherwise force TS to intersect all 13 domains' state/action/event
+    // param types across the union of module functions.
+    function exerciseModule<K extends DomainKey>(key: K, state: GameState[K]): void {
+      const mod = modules[key];
+
+      const tickResult = mod.tick(state, ctx);
+      expect(tickResult.state).toBe(state);
+      expect(tickResult.events).toEqual([]);
+
+      // Action is `never` as of F7 (contract-deltas.md) — no real value is
+      // constructible; the stub ignores this param entirely.
+      const actionResult = mod.applyAction(state, undefined as never, ctx);
+      expect(actionResult.state).toBe(state);
+      expect(actionResult.events).toEqual([]);
+
+      const eventResult = mod.applyEvent(state, dummyEvent, ctx);
+      expect(eventResult.state).toBe(state);
+      expect(eventResult.events).toEqual([]);
+
+      expect(mod.nextScheduledEventTick(state)).toBeNull();
+      expect(mod.advanceContinuous(state, 0, 100, ctx)).toBe(state);
+    }
+
+    for (const key of DOMAIN_ORDER) exerciseModule(key, stubOnlyState[key]);
+  });
+});
+
+describe('makeTickContext', () => {
+  test('binds rng/balance/selectors off prevState.meta, defaulting offlineRateMultiplier and isCatchUp', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    expect(ctx.tick).toBe(stubOnlyState.meta.tick);
+    expect(ctx.simTimeSeconds).toBe(stubOnlyState.meta.tick);
+    expect(ctx.prevState).toBe(stubOnlyState);
+    expect(ctx.offlineRateMultiplier).toBe(1.0);
+    expect(ctx.isCatchUp).toBe(false);
+    expect(typeof ctx.rng('purpose', 'entity')).toBe('number');
+  });
+
+  test('honors explicit offlineRateMultiplier and isCatchUp overrides', () => {
+    const ctx = makeTickContext(stubOnlyState, { offlineRateMultiplier: 0.5, isCatchUp: true });
+    expect(ctx.offlineRateMultiplier).toBe(0.5);
+    expect(ctx.isCatchUp).toBe(true);
+  });
+});
+
+describe('ACTION_OWNER (arch §2.4)', () => {
+  test('is empty — every domain Action union is `never` as of F6/F7 (contract-deltas.md)', () => {
+    expect(Object.keys(ACTION_OWNER)).toEqual([]);
+  });
+});
+
+describe('EVENT_OWNER (arch §2.5/§2.10)', () => {
+  test('every KNOWN_EVENT_KINDS entry appears in EVENT_OWNER, and vice versa', () => {
+    const ownerKeys = Object.keys(EVENT_OWNER).sort();
+    const knownKeys = [...KNOWN_EVENT_KINDS].sort();
+    expect(ownerKeys).toEqual(knownKeys);
+  });
+
+  test('every EVENT_OWNER value is a valid DomainKey', () => {
+    const validKeys = new Set<DomainKey>(DOMAIN_ORDER);
+    for (const owner of Object.values(EVENT_OWNER)) {
+      expect(validKeys.has(owner)).toBe(true);
+    }
+  });
+
+  test('construction.completed is owned by topology, its consumer (contract-deltas.md)', () => {
+    expect(EVENT_OWNER['construction.completed']).toBe('topology');
+  });
+});
+
+describe('region-marker source scan (global-constraints.md append-only regions)', () => {
+  const reducerSrc = readFileSync(fileURLToPath(new URL('./reducer.ts', import.meta.url)), 'utf-8');
+  const domainEventsSrc = readFileSync(fileURLToPath(new URL('./domain-events.ts', import.meta.url)), 'utf-8');
+
+  test('domain-events.ts has 13 region markers', () => {
+    expect(countMarkers(domainEventsSrc)).toBe(13);
+  });
+
+  test('reducer.ts modules registry block has 13 region markers', () => {
+    const start = reducerSrc.indexOf('export const modules');
+    const end = reducerSrc.indexOf('export const ACTION_OWNER');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    expect(countMarkers(reducerSrc.slice(start, end))).toBe(13);
+  });
+
+  test('reducer.ts ACTION_OWNER block has 13 region markers', () => {
+    const start = reducerSrc.indexOf('export const ACTION_OWNER');
+    const end = reducerSrc.indexOf('export const EVENT_OWNER');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    expect(countMarkers(reducerSrc.slice(start, end))).toBe(13);
+  });
+
+  test('reducer.ts EVENT_OWNER block has 13 region markers', () => {
+    const start = reducerSrc.indexOf('export const EVENT_OWNER');
+    const end = reducerSrc.indexOf('export function makeTickContext');
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    expect(countMarkers(reducerSrc.slice(start, end))).toBe(13);
+  });
+});
+
+describe('minimal tick() (T5.1 stands up the real pipeline)', () => {
+  test('increments meta.tick on stubOnlyState and changes nothing else', () => {
+    const next = tick(stubOnlyState);
+    expect(next.meta.tick).toBe(stubOnlyState.meta.tick + 1);
+    expect(next.meta.seed).toBe(stubOnlyState.meta.seed);
+    expect(next.meta.saveVersion).toBe(stubOnlyState.meta.saveVersion);
+    for (const key of DOMAIN_ORDER) {
+      expect(next[key]).toBe(stubOnlyState[key]);
+    }
+  });
+});
+
+describe('gameState.stubOnly fixture', () => {
+  test('has all 13 domain slices plus meta, at the type level', () => {
+    expectTypeOf(stubOnlyState).toHaveProperty('meta');
+    expect(Object.keys(stubOnlyState).sort()).toEqual(['meta', ...EXPECTED_DOMAIN_ORDER].sort());
+  });
+});
