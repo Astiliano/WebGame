@@ -99,8 +99,23 @@ describe('makeTickContext', () => {
 });
 
 describe('ACTION_OWNER (arch §2.4)', () => {
-  test('is empty — every domain Action union is `never` as of F6/F7 (contract-deltas.md)', () => {
-    expect(Object.keys(ACTION_OWNER)).toEqual([]);
+  // Grows as each track lands its first real Action kinds (contract-deltas.md)
+  // — no longer empty as of T3.1 landing workforce's 5 kinds. Other domains'
+  // regions stay empty until their own tracks land.
+  test('every key maps to a valid DomainKey', () => {
+    const validKeys = new Set<DomainKey>(DOMAIN_ORDER);
+    for (const owner of Object.values(ACTION_OWNER)) {
+      expect(validKeys.has(owner)).toBe(true);
+    }
+  });
+
+  test('workforce region routes all 5 real kinds to workforce (T3.1)', () => {
+    expect(ACTION_OWNER['job.enqueue']).toBe('workforce');
+    expect(ACTION_OWNER['job.cancel']).toBe('workforce');
+    expect(ACTION_OWNER['staff.hire']).toBe('workforce');
+    expect(ACTION_OWNER['blueprint.save']).toBe('workforce');
+    expect(ACTION_OWNER['blueprint.stamp']).toBe('workforce');
+    expect(Object.keys(ACTION_OWNER)).toHaveLength(5);
   });
 });
 

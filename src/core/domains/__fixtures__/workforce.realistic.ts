@@ -1,0 +1,114 @@
+// Hand-authored realistic WorkforceState fixture (arch §4/R14,
+// task-T3.1-brief.md). One founder plus a 4-order queue and a 4-entry
+// history at a single site. siteId 'PDX-1' and 'rack-ac1-1'-style asset ids
+// match the topology fixture's naming convention.
+//
+// The queue's insertion order is DELIBERATELY not band-sorted (2, 1, 0, 3)
+// — this is what proves selectQueueForSite (src/core/selectors/workforce.ts)
+// actually re-sorts by band rather than passing the array through unchanged.
+import { coolingUnitId, jobId, rackId, siteId, slotId, staffId } from '../../ids';
+import type { WorkforceState } from '../workforce';
+
+export const FIXTURE_SITE_ID = siteId('PDX-1');
+export const FIXTURE_FOUNDER_ID = staffId('staff-founder');
+
+export const FIXTURE_JOB_INSTALL_ID = jobId('job-install-g1-1');
+export const FIXTURE_JOB_REPAIR_PENDING_ID = jobId('job-repair-ac1-1');
+export const FIXTURE_JOB_REPAIR_ANCHOR_ID = jobId('job-repair-ac1-2');
+export const FIXTURE_JOB_MAINTENANCE_ID = jobId('job-maintenance-cooling-1');
+
+export const workforceRealisticFixture: WorkforceState = {
+  staff: {
+    [FIXTURE_FOUNDER_ID]: {
+      id: FIXTURE_FOUNDER_ID,
+      name: 'Founder',
+      role: 'founder',
+      skill: 3,
+      siteId: FIXTURE_SITE_ID,
+      salaryPerDayCents: 0,
+    },
+  },
+  queue: [
+    {
+      id: FIXTURE_JOB_INSTALL_ID,
+      siteId: FIXTURE_SITE_ID,
+      payload: { kind: 'install', rackId: rackId('rack-g1-1'), slotId: slotId('slot-r1-2') },
+      priorityBand: 2,
+      claimedBy: null,
+      progressTicks: 0,
+      requiredTicks: 5_400,
+      spendAuth: 'notRequired',
+    },
+    {
+      id: FIXTURE_JOB_REPAIR_PENDING_ID,
+      siteId: FIXTURE_SITE_ID,
+      payload: { kind: 'repair', targetAssetId: rackId('rack-ac1-1'), costCents: 80_000 },
+      priorityBand: 1,
+      claimedBy: null,
+      progressTicks: 0,
+      requiredTicks: 7_200,
+      spendAuth: 'pending', // costed repair blocked on the T3.2 authorization handshake
+    },
+    {
+      id: FIXTURE_JOB_REPAIR_ANCHOR_ID,
+      siteId: FIXTURE_SITE_ID,
+      payload: { kind: 'repair', targetAssetId: rackId('rack-ac1-2'), costCents: 80_000 },
+      priorityBand: 0, // anchor-rack repair — always band 0, §4.3
+      claimedBy: FIXTURE_FOUNDER_ID,
+      progressTicks: 1_800,
+      requiredTicks: 7_200,
+      spendAuth: 'authorized',
+    },
+    {
+      id: FIXTURE_JOB_MAINTENANCE_ID,
+      siteId: FIXTURE_SITE_ID,
+      payload: { kind: 'maintenance', targetAssetId: coolingUnitId('cooling-1') },
+      priorityBand: 3,
+      claimedBy: null,
+      progressTicks: 0,
+      requiredTicks: 3_600,
+      spendAuth: 'notRequired',
+    },
+  ],
+  history: {
+    [FIXTURE_SITE_ID]: [
+      {
+        jobId: jobId('job-hist-1'),
+        siteId: FIXTURE_SITE_ID,
+        payloadKind: 'install',
+        completedAtTick: 3_600,
+        durationTicks: 5_400,
+        executedBy: FIXTURE_FOUNDER_ID,
+        costCents: 0,
+      },
+      {
+        jobId: jobId('job-hist-2'),
+        siteId: FIXTURE_SITE_ID,
+        payloadKind: 'repair',
+        completedAtTick: 10_800,
+        durationTicks: 7_200,
+        executedBy: FIXTURE_FOUNDER_ID,
+        costCents: 80_000,
+      },
+      {
+        jobId: jobId('job-hist-3'),
+        siteId: FIXTURE_SITE_ID,
+        payloadKind: 'electricalFitOut',
+        completedAtTick: 21_600,
+        durationTicks: 10_800,
+        executedBy: FIXTURE_FOUNDER_ID,
+        costCents: 0,
+      },
+      {
+        jobId: jobId('job-hist-4'),
+        siteId: FIXTURE_SITE_ID,
+        payloadKind: 'maintenance',
+        completedAtTick: 28_800,
+        durationTicks: 3_600,
+        executedBy: FIXTURE_FOUNDER_ID,
+        costCents: 0,
+      },
+    ],
+  },
+  blueprints: [],
+};

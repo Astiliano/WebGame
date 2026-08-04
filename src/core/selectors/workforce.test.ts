@@ -1,0 +1,143 @@
+// T3.1 named tests (task-T3.1-brief.md).
+import { describe, expect, test } from 'vitest';
+import { jobId, rackId, siteId, staffId } from '../ids';
+import {
+  FIXTURE_FOUNDER_ID,
+  FIXTURE_JOB_INSTALL_ID,
+  FIXTURE_JOB_MAINTENANCE_ID,
+  FIXTURE_JOB_REPAIR_ANCHOR_ID,
+  FIXTURE_JOB_REPAIR_PENDING_ID,
+  FIXTURE_SITE_ID,
+  workforceRealisticFixture,
+} from '../domains/__fixtures__/workforce.realistic';
+import type { WorkforceState } from '../domains/workforce';
+import { stubOnlyState } from '../fixtures/gameState.stubOnly';
+import type { GameState } from '../types';
+import { selectActiveJobForStaff, selectBlockedJobs, selectFounder, selectQueueForSite } from './workforce';
+
+const fixtureState: GameState = { ...stubOnlyState, workforce: workforceRealisticFixture };
+
+function deepFreeze<T>(value: T): T {
+  if (value !== null && (typeof value === 'object' || typeof value === 'function')) {
+    for (const key of Object.getOwnPropertyNames(value)) {
+      deepFreeze((value as Record<string, unknown>)[key]);
+    }
+    Object.freeze(value);
+  }
+  return value;
+}
+
+describe('selectQueueForSite', () => {
+  test('returns band order 0<1<2<3 (fixture enqueue order is deliberately scrambled: 2,1,0,3)', () => {
+    // Sanity check the fixture really is scrambled, not accidentally pre-sorted.
+    expect(workforceRealisticFixture.queue.map((o) => o.priorityBand)).toEqual([2, 1, 0, 3]);
+
+    const result = selectQueueForSite(fixtureState, FIXTURE_SITE_ID);
+    expect(result.map((o) => o.id)).toEqual([
+      FIXTURE_JOB_REPAIR_ANCHOR_ID, // band 0
+      FIXTURE_JOB_REPAIR_PENDING_ID, // band 1
+      FIXTURE_JOB_INSTALL_ID, // band 2
+      FIXTURE_JOB_MAINTENANCE_ID, // band 3
+    ]);
+    expect(result.map((o) => o.priorityBand)).toEqual([0, 1, 2, 3]);
+  });
+
+  test('preserves FIFO (insertion) order among jobs that share a band', () => {
+    const siteA = siteId('site-tie');
+    const tieState: WorkforceState = {
+      staff: {},
+      queue: [
+        {
+          id: jobId('job-c'),
+          siteId: siteA,
+          payload: { kind: 'maintenance', targetAssetId: rackId('rack-tie-1') },
+          priorityBand: 1,
+          claimedBy: null,
+          progressTicks: 0,
+          requiredTicks: 100,
+          spendAuth: 'notRequired',
+        },
+        {
+          id: jobId('job-a'),
+          siteId: siteA,
+          payload: { kind: 'maintenance', targetAssetId: rackId('rack-tie-1') },
+          priorityBand: 1,
+          claimedBy: null,
+          progressTicks: 0,
+          requiredTicks: 100,
+          spendAuth: 'notRequired',
+        },
+        {
+          id: jobId('job-b'),
+          siteId: siteA,
+          payload: { kind: 'maintenance', targetAssetId: rackId('rack-tie-1') },
+          priorityBand: 1,
+          claimedBy: null,
+          progressTicks: 0,
+          requiredTicks: 100,
+          spendAuth: 'notRequired',
+        },
+      ],
+      history: {},
+      blueprints: [],
+    };
+    const state: GameState = { ...stubOnlyState, workforce: tieState };
+
+    const result = selectQueueForSite(state, siteA);
+    // Insertion order was c, a, b — FIFO means that relative order survives
+    // the band sort untouched (not re-sorted alphabetically by id).
+    expect(result.map((o) => o.id)).toEqual([jobId('job-c'), jobId('job-a'), jobId('job-b')]);
+  });
+
+  test('filters to the requested site only', () => {
+    const result = selectQueueForSite(fixtureState, siteId('some-other-site'));
+    expect(result).toEqual([]);
+  });
+});
+
+describe('selectBlockedJobs', () => {
+  test('returns exactly the pending-auth repair', () => {
+    const result = selectBlockedJobs(fixtureState, FIXTURE_SITE_ID);
+    expect(result).toHaveLength(1);
+    expect(result[0]?.id).toBe(FIXTURE_JOB_REPAIR_PENDING_ID);
+    expect(result[0]?.spendAuth).toBe('pending');
+  });
+});
+
+describe('selectActiveJobForStaff', () => {
+  test('returns the job claimed by the given staff member', () => {
+    const result = selectActiveJobForStaff(fixtureState, FIXTURE_FOUNDER_ID);
+    expect(result?.id).toBe(FIXTURE_JOB_REPAIR_ANCHOR_ID);
+  });
+
+  test('returns null when the staff member has no active claim', () => {
+    const result = selectActiveJobForStaff(fixtureState, staffId('nobody'));
+    expect(result).toBeNull();
+  });
+});
+
+describe('selectFounder', () => {
+  test("returns the role: 'founder' member with salaryPerDayCents === 0", () => {
+    const founder = selectFounder(fixtureState);
+    expect(founder.role).toBe('founder');
+    expect(founder.salaryPerDayCents).toBe(0);
+    expect(founder.id).toBe(FIXTURE_FOUNDER_ID);
+  });
+});
+
+describe('selectors never mutate state (freeze test)', () => {
+  test('all 4 workforce selectors run clean against a deep-frozen GameState', () => {
+    const frozenState = deepFreeze({ ...stubOnlyState, workforce: structuredClone(workforceRealisticFixture) });
+
+    expect(() => {
+      selectQueueForSite(frozenState, FIXTURE_SITE_ID);
+      selectBlockedJobs(frozenState, FIXTURE_SITE_ID);
+      selectActiveJobForStaff(frozenState, FIXTURE_FOUNDER_ID);
+      selectFounder(frozenState);
+    }).not.toThrow();
+
+    // And the frozen source data itself is provably untouched.
+    expect(frozenState.workforce.queue).toHaveLength(4);
+    expect(frozenState.workforce.queue.map((o) => o.priorityBand)).toEqual([2, 1, 0, 3]);
+  });
+});

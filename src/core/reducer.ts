@@ -83,6 +83,11 @@ export const ACTION_OWNER: Record<Action['kind'], DomainKey> = {
   // === power region — append-only ===
   // === thermal region — append-only ===
   // === workforce region — append-only ===
+  'job.enqueue': 'workforce',
+  'job.cancel': 'workforce',
+  'staff.hire': 'workforce',
+  'blueprint.save': 'workforce',
+  'blueprint.stamp': 'workforce',
   // === construction region — append-only ===
   // === contracts region — append-only ===
   // === economy region — append-only ===
