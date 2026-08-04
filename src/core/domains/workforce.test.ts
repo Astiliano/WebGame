@@ -359,12 +359,31 @@ function claimedToComplete(payload: WorkOrder['payload'], overrides: Partial<Wor
   return { state: { staff: { [staffMember.id]: staffMember }, queue: [order], history: {}, blueprints: [] }, staffMember };
 }
 
+// T1.3 made assets' Rack real; these tests only need "selectRack returns a
+// rack" to steer the repair fan-out's rack-vs-cooling branch. Derive the type
+// from the selector signature (no cross-domain import needed in this file).
+type RackLike = NonNullable<ReturnType<SelectorBag['assets']['selectRack']>>;
+function fakeRack(id: ReturnType<typeof rackId>): RackLike {
+  return {
+    id,
+    tier: 'AC1',
+    condition: 100,
+    ageTicks: 0,
+    purchaseCents: BALANCE.tiers.AC1.costCents,
+    purchasedAtTick: 0,
+    location: { kind: 'storage', siteId: siteId('site-pdx-1') },
+    online: true,
+    scheduledFailure: null,
+    history: [],
+  };
+}
+
 describe('completion fan-out — one test per payload kind (arch §2.10)', () => {
   test('repair on a rack (no suspended placement): assets.rackRepaired + incident.resolved', () => {
     const rack = rackId('rack-1');
     const overriddenSelectors: SelectorBag = {
       ...selectorBag,
-      assets: { ...selectorBag.assets, selectRack: (_s, id) => (id === rack ? {} : null) },
+      assets: { ...selectorBag.assets, selectRack: (_s, id) => (id === rack ? fakeRack(rack) : null) },
     };
     const { state } = claimedToComplete({ kind: 'repair', targetAssetId: rack, costCents: 80_000 });
     const { state: next, events } = workforceRealModule.tick(state, makeCtx({ selectors: overriddenSelectors }));
@@ -380,7 +399,7 @@ describe('completion fan-out — one test per payload kind (arch §2.10)', () =>
     const rack = rackId('rack-1');
     const overriddenSelectors: SelectorBag = {
       ...selectorBag,
-      assets: { ...selectorBag.assets, selectRack: (_s, id) => (id === rack ? {} : null) },
+      assets: { ...selectorBag.assets, selectRack: (_s, id) => (id === rack ? fakeRack(rack) : null) },
     };
     const prevState: GameState = {
       ...stubOnlyState,
@@ -498,7 +517,7 @@ describe('completion fan-out — one test per payload kind (arch §2.10)', () =>
     const rack = rackId('rack-1');
     const overriddenSelectors: SelectorBag = {
       ...selectorBag,
-      assets: { ...selectorBag.assets, selectRack: (_s, id) => (id === rack ? {} : null) },
+      assets: { ...selectorBag.assets, selectRack: (_s, id) => (id === rack ? fakeRack(rack) : null) },
     };
     const { state } = claimedToComplete({ kind: 'repair', targetAssetId: rack, costCents: 80_000 });
     const { events } = workforceRealModule.tick(state, makeCtx({ selectors: overriddenSelectors }));

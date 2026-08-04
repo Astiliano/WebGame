@@ -16,10 +16,13 @@ describe('StatsBar', () => {
     expect(screen.getByTestId('stat-rep')).toBeTruthy();
     expect(screen.getByTestId('stat-clock')).toBeTruthy();
 
-    // Real selectors return 0/defaults against this minimal state (no
-    // site exists yet) — the chips must still render populated text, not
-    // be blank or absent (arch §1.4 progressive-disclosure exemption).
-    expect(screen.getByTestId('stat-cash-value').textContent).toMatch(/\$0/);
+    // Chips must render populated text against this minimal state, never
+    // blank or absent (arch §1.4 progressive-disclosure exemption). Cash
+    // asserts "some dollar amount" rather than a literal: the stub-era $0
+    // became $45,000 when T4.3's real economy (initial cash =
+    // BALANCE.startingCashCents) went live — the exemption is about
+    // presence, not a specific value.
+    expect(screen.getByTestId('stat-cash-value').textContent).toMatch(/^\$[\d,]+$/);
     expect(screen.getByTestId('stat-power-value').textContent).toBe('0.00 MW');
     expect(screen.getByTestId('stat-pue-value').textContent).toBe('1.00');
     expect(screen.getByTestId('stat-rep-value').textContent).toBe('☆☆☆☆☆');
