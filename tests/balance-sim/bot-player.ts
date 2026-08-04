@@ -10,8 +10,10 @@
 // pacing table shape, so a trace can be read directly against that table
 // for auditability (task-I5-brief.md).
 import { catchUp } from '@core/catchup';
+import type { RackId } from '@core/ids';
 import { initialGameState } from '@core/new-game';
 import { apply } from '@core/reducer';
+import { selectBookValueCents } from '@core/selectors/assets';
 import { selectRepStars } from '@core/selectors/contracts';
 import { selectCashCents, selectMonthlyPL } from '@core/selectors/economy';
 import { selectAllSiteIds } from '@core/selectors/topology';
@@ -23,6 +25,18 @@ export interface DayTraceEntry {
   readonly fleetSize: number;
   readonly hires: number;
   readonly cashCents: number;
+  // cashCents + the book value of every owned rack (selectBookValueCents,
+  // selectors/assets.ts) — a snapshot-timing-robust "how well off is this
+  // fleet really" figure. Comparing raw cashCents between two runs is
+  // sensitive to a pure artifact: if run A happens to make its Nth rack
+  // purchase ON the snapshot day and run B made the same purchase one day
+  // earlier, A's cash looks lower purely because that capex hasn't had a
+  // day to recoup yet — even though A isn't actually worse off (it just
+  // converted cash into an asset, same book value). netWorthCents nets
+  // that out; assertion files comparing "who ended up ahead" should prefer
+  // it over cashCents alone (lease-and-abandon-nets-worse.test.ts is the
+  // file that surfaced this — see its own comment for the concrete case).
+  readonly netWorthCents: number;
   // Cumulative revenue since the CURRENT (still-open) month's start, read
   // off `plHistory`'s live last entry (economy.ts note 1: "continuously
   // updated by creditLiveMonth every tick/day-boundary", not a once-a-month
@@ -112,6 +126,14 @@ function firstSiteRepStars(state: Readonly<GameState>): 0 | 1 | 2 | 3 | 4 | 5 {
   return siteId ? selectRepStars(state, siteId) : 0;
 }
 
+function netWorthCents(state: Readonly<GameState>): number {
+  let bookValue = 0;
+  for (const rackId of Object.keys(state.assets.racks) as RackId[]) {
+    bookValue += selectBookValueCents(state, rackId);
+  }
+  return selectCashCents(state) + bookValue;
+}
+
 // Applies a list of actions in order, tolerating (not throwing on) an
 // individual action's real, silent no-op rejection (e.g. an unaffordable
 // purchase, or — Finding 1, tests/assertions/manifest.md — a tier that
@@ -153,6 +175,7 @@ export function runBotSim(opts: RunBotSimOptions): RunBotSimResult {
       fleetSize: fleetSize(state),
       hires: hireCount(state),
       cashCents: selectCashCents(state),
+      netWorthCents: netWorthCents(state),
       cumulativeRevenueCents: currentMonthRevenueCents(state),
       repStars: firstSiteRepStars(state),
       events: describeEvents(before, state, [...decided, ...scripted]),

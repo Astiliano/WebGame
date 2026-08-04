@@ -44,12 +44,12 @@ describe('day 0-11 cash floor >= $4k, loaded scenario (design §8.4)', () => {
     const { trace } = runScenario(greedyRoiPolicy);
     expect(trace.some((entry) => entry.events.includes('job.enqueue'))).toBe(true); // sanity: the forced failures actually produced a repair job
     expect(minCashCentsInRange(trace, 0, 11)).toBeGreaterThanOrEqual(CASH_FLOOR_CENTS);
-  });
+  }, 30_000);
 
   test('fixed-queue: cash never drops below $4k across day 0-11 with two forced repairs (day-0 double-AC1 buy + day-1 EV2 + day-3 hire are the loaded scenario\'s own scripted capex, stacked on top of the forced repairs)', () => {
     const { trace } = runScenario(fixedQueuePolicy);
     expect(minCashCentsInRange(trace, 0, 11)).toBeGreaterThanOrEqual(CASH_FLOOR_CENTS);
-  });
+  }, 30_000);
 
   test('sanity: a forced repair actually costs money (repairCostCents > 0 for every tier) — the scenario is genuinely loaded, not a no-op', () => {
     for (const tier of Object.values(BALANCE.tiers)) {

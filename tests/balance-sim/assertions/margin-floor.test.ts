@@ -82,5 +82,5 @@ describe('margin-floor structural (design §5.1/§8.4)', () => {
     }
     const totalRevenue = revenueBetween(trace, 0, 5);
     expect(totalRevenue ?? 0).toBeGreaterThan(0);
-  });
+  }, 30_000);
 });

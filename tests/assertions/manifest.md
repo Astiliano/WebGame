@@ -9,6 +9,7 @@ file, per task-I5-brief.md's "files exist, `describe.todo` with gate reason").
 
 | Assertion | Alpha-runnable? | Test file |
 |---|---|---|
+| first-hour progression hits its milestones (first revenue 5min day 0, EV2 trial active, tutorialStep advancing, firstContractRevenue + firstRackPost fired, §2/§8.4) | ✅ — added in review round 1 (was missing from this manifest entirely); surfaced and fixed a real `firstContractRevenue` detection bug, see Finding 4 | `first-hour-progression.test.ts` |
 | margin-floor structural (revenue formula never yields negative margin across the multiplier table, including with an active anchor bonus, §5.1) | ✅ | `margin-floor.test.ts` |
 | no runaway exponential (day-over-day revenue growth ratio bounded) | ✅ | `no-runaway-exponential.test.ts` |
 | rep-vs-capacity bound (fill-able offers never starve owned capacity at current rep, §3.7) | ✅ | `rep-vs-capacity.test.ts` |
@@ -116,6 +117,44 @@ doesn't cover silently moving site-capacity numbers just to make a test
 pass. `saturation-day-bound.test.ts` keeps its real, unweakened assertion
 body (`test.fails`) with this updated root-cause note; flagging for the
 orchestrator's balance-pass backlog (task-I6-brief.md territory).
+
+## Finding 4 (new — two real production bugs, both FIXED, found and closed while building `first-hour-progression.test.ts`)
+
+**Bug 1 (CRITICAL, fixed): `src/core/new-game.ts` seeded `nextAssetSeq: 1`,
+colliding with the hardcoded free starter rack's id.** `NEW_GAME_RACK_ID =
+rackId('rack-ac1-1')`; `applyRackPurchase` (assets.ts) generates a newly
+purchased rack's id as `rack-${tier}-${nextAssetSeq}` — so the player's
+very first AC1 purchase (the single most common opening move in the whole
+game) generated the exact same id, `rack-ac1-1`, as the free starter rack,
+and the object-spread write (`{ ...state.racks, [id]: newRack }`) silently
+overwrote/destroyed it. Confirmed via a scratch repro: one `rack.purchase`
+call after boot left `assets.racks['rack-ac1-1']` describing the NEW
+(offline, in-storage) rack instead of the original (online, installed)
+one, while `topology.slots` still pointed at that same id expecting the
+old shape — a real cross-domain data-corruption bug that would hit every
+real player's first natural action. **Fix**: `nextAssetSeq` now seeds at
+`2`. Sibling risk flagged, NOT fixed here (out of this round's scope,
+used by many other tracks' tests): `src/core/fixtures/gameState.minimal.ts`
+has the identical pattern (`MINIMAL_RACK_ID = 'rack-ac1-1'`,
+`nextAssetSeq: 1`) — any test that fixture-boots and then dispatches a
+real `rack.purchase({tier:'AC1'})` would hit the same collision. Flagging
+for the orchestrator/fixture owner's attention.
+
+**Bug 2 (real, fixed): `progression.ts`'s `firstContractRevenue` milestone
+read the wrong revenue signal.** It checked
+`selectTrailing30dRevenueCents` (economy.ts), which is a once-a-MONTH
+snapshot (`closeMonth()`-only write), not a continuously-updated rolling
+window despite its name — so this milestone stayed `null` for a full
+in-game month even while real contract revenue was visibly accruing into
+cash from tick 1 onward, exactly backwards for a milestone named "FIRST
+contract revenue." This is the SAME latent bug `tests/balance-sim/
+bot-player.ts`'s own `cumulativeRevenueCents` field hit and fixed in I5's
+original commit — `progression.ts` (Track 6-owned; a cross-track touch,
+flagged per this repo's established precedent for such fixes) now reads
+`plHistory`'s live open-month accumulator instead, the identical fix.
+`progression.test.ts` updated: the existing test now asserts against the
+correct signal, plus a new companion test proving the OLD signal alone is
+correctly insufficient.
 
 **Rebuilt `packing-band.test.ts`** (full rewrite, not a threshold tweak):
 two offer-admission strategies compete for the SAME row's fixed

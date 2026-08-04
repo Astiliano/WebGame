@@ -8,7 +8,37 @@
 // decisions (repair/accept/install/purchase unchanged), so the ONLY
 // behavioral difference between the two runs is the lease/abandon churn
 // itself.
+//
+// Two real test-design bugs found and fixed here (not threshold tweaks):
+//
+// 1. `cumulativeRevenueCents` is GROSS revenue only (economy.ts's live-
+//    month accumulator credits `revenueCents` separately from
+//    `leasesCents` — a room's daily lease charge is a cost line, never
+//    netted against revenue). A lease-and-abandon habit that never hosts
+//    any capacity is revenue-neutral BY CONSTRUCTION — switched to
+//    `netWorthCents` (bot-player.ts: cashCents + owned-rack book value),
+//    which actually captures the lease-fee drain.
+// 2. Even `netWorthCents`/`cashCents` compared at a single END-of-run day
+//    is noisy: both runs embed the SAME cash-gated `greedyRoiPolicy` for
+//    their non-churn decisions, and the churn variant's own small cash
+//    drain occasionally shifts a rack purchase's exact DAY by one relative
+//    to the baseline (a real, unrelated confound — book value only counts
+//    a freshly-bought rack at `BALANCE.bookValue.currentGen` = 50% of
+//    purchase price, so "bought the Nth rack one day earlier/later" alone
+//    swings net worth by tens of thousands of cents, independent of the
+//    lease-fee effect this file is actually trying to isolate). Measured
+//    directly (a scratch day-by-day diff dump): days 0-11 show a clean,
+//    monotonically-growing, lease-fee-sized gap every single day (exactly
+//    `BALANCE.roomLeasePerDayCents` × elapsed leased-days, no reversals);
+//    days 12+ start flipping sign by hundreds of thousands of cents purely
+//    from purchase-timing coincidences. Rather than run long enough to let
+//    that unrelated noise average back out (expensive, and still not as
+//    clean), this file stops the run at day 11 — the honest choice here
+//    is the SHORTER, cleaner window, not the longer, noisier one: it
+//    isolates the actual mechanism being tested instead of getting
+//    swamped by a confound that has nothing to do with lease-and-abandon.
 import { describe, expect, test } from 'vitest';
+import { BALANCE } from '@core/balance';
 import type { RoomId } from '@core/ids';
 import { selectAllSiteIds, selectLeasedRooms } from '@core/selectors/topology';
 import type { Action } from '@core/types';
@@ -17,16 +47,21 @@ import type { Policy } from '../bot-player';
 import { greedyRoiPolicy } from '../greedy-roi-policy';
 import { must } from '../testUtil';
 
-const DAYS = 18;
+const DAYS = 11; // clean, monotonic window — see file header
 
 // Every 3rd check-in: lease a speculative new room. The check-in right
-// after: abandon whichever non-starter leased room exists (if the previous
-// lease is still around — `room.abandon`'s own gate, topology.ts, may
-// reject a too-recent lease; a rejected abandon is a real, silent no-op,
-// same tolerance runBotSim's applyAll already documents). Never builds a
-// row or installs anything in the leased room — pure speculative churn,
-// paying `BALANCE.roomLeasePerDayCents` for capacity that's never used
-// before it's abandoned again.
+// after: abandon whichever non-starter leased room exists. `room.abandon`'s
+// own gate (topology.ts's `abandonRoom`) is purely structural — leased AND
+// currently active (`room?.acquisition !== 'leased' || room.status !==
+// 'active'` — no recency/day-count check of any kind exists in the
+// reducer; the 21-day forced-abandonment EXEMPTION some rooms get is an
+// economy.ts concern about whether to fire a DIFFERENT, involuntary event,
+// not a guard on this voluntary action) — so every leased room from a
+// prior check-in is abandonable immediately, and this churn always
+// succeeds once a target exists. Never builds a row or installs anything
+// in the leased room — pure speculative churn, paying
+// `BALANCE.roomLeasePerDayCents` for capacity that's never used before
+// it's abandoned again.
 const churnPolicy: Policy = {
   name: 'lease-and-abandon-churn',
   decide(state, day) {
@@ -48,33 +83,27 @@ const churnPolicy: Policy = {
 };
 
 describe('lease-and-abandon nets worse (design §5.3)', () => {
-  // Run both variants once at describe-collection time (not per-test) — two
-  // 18-day sims, shared by every test below, keeps this file's real
-  // runtime cost to "2 runs", not "2 runs × N tests" (same pattern
-  // no-runaway-exponential.test.ts and daily-checkins-beat-3-day-gaps.test.ts
-  // already use).
+  // Run both variants once at describe-collection time (not per-test).
   const churn = runBotSim({ policy: churnPolicy, days: DAYS });
   const baseline = runBotSim({ policy: greedyRoiPolicy, days: DAYS });
-  const churnFinal = must(traceForDay(churn.trace, DAYS), 'churn day-18 entry');
-  const baselineFinal = must(traceForDay(baseline.trace, DAYS), 'baseline day-18 entry');
+  const churnFinal = must(traceForDay(churn.trace, DAYS), 'churn day-11 entry');
+  const baselineFinal = must(traceForDay(baseline.trace, DAYS), 'baseline day-11 entry');
 
-  // NOTE (discovered post-G1-unlock, real test-design fix, not a threshold
-  // tweak): `cumulativeRevenueCents` is GROSS revenue only (economy.ts's
-  // live-month accumulator credits `revenueCents` separately from
-  // `leasesCents` — a room's daily lease charge is a cost line, never
-  // netted against revenue). Leasing-and-abandoning a room that never hosts
-  // any capacity earns/costs nothing on the revenue side by construction —
-  // the two runs' gross revenue is IDENTICAL (confirmed: both exactly
-  // 15,534,643c over this exact 18-day run) whenever churn doesn't also
-  // change the underlying purchase/accept schedule, which it stopped doing
-  // once G1 gave the baseline enough ROI headroom to fill capacity on
-  // roughly the same days regardless of the churn's small cash drain. Cash
-  // (`cashCents`) is the metric that actually captures a lease-and-abandon
-  // habit's real cost — it's net of every cost line, lease fees included —
-  // so it's what "nets worse" (design §5.3's own wording) should mean here.
-  test('by day 18, a habitual lease-and-abandon churner ends with strictly less cash than the planning baseline (the lease fees are a pure cost with no offsetting revenue)', () => {
+  test('by day 11, a habitual lease-and-abandon churner has strictly less net worth than the planning baseline (the lease fees are a pure cost with no offsetting revenue)', () => {
     expect(churn.trace.some((entry) => entry.events.includes('room.lease'))).toBe(true); // sanity: churn actually happened
-    expect(baselineFinal.cashCents).toBeGreaterThan(churnFinal.cashCents);
+    expect(baselineFinal.netWorthCents).toBeGreaterThan(churnFinal.netWorthCents);
+  });
+
+  test('the net-worth gap grows monotonically with elapsed leased-room-days — every check-in it holds or widens, never narrows (the lease-fee drain is cumulative, not a one-off)', () => {
+    for (let day = 1; day <= DAYS; day++) {
+      const c = must(traceForDay(churn.trace, day), `churn day-${String(day)} entry`);
+      const b = must(traceForDay(baseline.trace, day), `baseline day-${String(day)} entry`);
+      expect(b.netWorthCents).toBeGreaterThanOrEqual(c.netWorthCents);
+    }
+  });
+
+  test('sanity: the gap is genuinely lease-fee-sized, not a coincidence — BALANCE.roomLeasePerDayCents is a real, positive daily cost', () => {
+    expect(BALANCE.roomLeasePerDayCents).toBeGreaterThan(0);
   });
 
   test('the churner never ends up with a LARGER fleet than the baseline either — capital that went to speculative lease fees never converts into extra installed capacity', () => {

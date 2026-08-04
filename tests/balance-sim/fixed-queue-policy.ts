@@ -16,15 +16,17 @@ import { acceptAndAssignActions, installFromStorageActions, repairActions } from
 //   day 0: 2x AC1 purchased (+1 free starter)
 //   day 1: EV2 purchased (verdigris.purchaseTier 1)
 //   day 3: first hire
-//   day 5-7: first G1 purchases (attempted — see manifest.md Finding 1)
+//   day 5-7: first G1 purchase (real — G1 is alpha-unlocked from game
+//     start per the orchestrator's ruling, manifest.md Finding 1 resolved)
 //   day 9: Signals purchased (verdigris.purchaseTier 2)
 // Everything past this (second row day 10-13, second hire day 15, anchor
 // day 16-17, Orchestration day 18-23, G2/second-site/Fleet Command/L1) is
-// either itself blocked transitively by the G1 gap or gated on Beta/1.0
-// domains per tests/assertions/manifest.md's ⛔ rows — this policy simply
-// keeps doing its baseline maintenance (repair/accept/install) from day 9
-// onward rather than scripting further, since alpha's action set can't
-// faithfully reach those later beats regardless of policy.
+// gated on Beta/1.0 domains per tests/assertions/manifest.md's ⛔ rows
+// (G2/L1 specifically have no unlock path even with G1 resolved — Beta's
+// hardware-generation-launch events system, design §3.6) — this policy
+// simply keeps doing its baseline maintenance (repair/accept/install) from
+// day 9 onward rather than scripting further, since alpha's action set
+// can't faithfully reach those later beats regardless of policy.
 const G1_ATTEMPT_DAY = 5;
 const SIGNALS_DAY = 9;
 
@@ -54,10 +56,16 @@ export const fixedQueuePolicy: Policy = {
     }
 
     if (day === G1_ATTEMPT_DAY) {
-      // Genuinely attempted, not skipped — a real, silent no-op today
-      // (manifest.md Finding 1: unlockedTiers never gains 'G1'), exactly
-      // matching what a player following this exact script would actually
-      // experience, rather than a policy that quietly knows to skip it.
+      // UPDATED (orchestrator ruling, I5 follow-up, manifest.md Finding 1
+      // resolved): this now genuinely SUCCEEDS — alpha ships G1 unlocked
+      // from game start (new-game.ts), so this purchase actually lands
+      // rather than silently no-op'ing. Kept on this exact scripted day
+      // (matching design §2's own day 5-7 "first G1" pacing beat) rather
+      // than moved earlier, since fixed-queue is deliberately the
+      // NARRATIVE-faithful policy — it follows the design's own scripted
+      // order, not a live ROI ranking (that's greedy-roi-policy.ts's job,
+      // and it buys G1 on day 0 instead — see tier-window-organic-g1.test.ts's
+      // own honest timing note on that divergence).
       actions.push({ kind: 'rack.purchase', tier: 'G1', siteId });
     }
 

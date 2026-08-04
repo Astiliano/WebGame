@@ -186,7 +186,23 @@ export function initialGameState(seed: string): GameState {
       unlockedTiers: ['AC1', 'G1'],
       lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
       overTempRooms: {},
-      nextAssetSeq: 1,
+      // CRITICAL FIX (found while building first-hour-progression.test.ts,
+      // I5 review round 1): must start at 2, not 1. `NEW_GAME_RACK_ID` is
+      // hardcoded to `rack-ac1-1` (this file, above) — `applyRackPurchase`
+      // (assets.ts) generates a purchased rack's id as
+      // `rack-${tier}-${nextAssetSeq}`, so seeding this at 1 meant the
+      // player's very first AC1 purchase (the single most common opening
+      // move in the entire game) generated the EXACT SAME id as the free
+      // starter rack and silently overwrote it in `assets.racks` (object-
+      // spread key collision — assets.ts line ~426's `{ ...state.racks,
+      // [id]: newRack }`), destroying the starter rack's online/installed
+      // state while `topology.slots` still pointed at that (now wrong-
+      // shaped) id — a real cross-domain data-corruption bug, confirmed via
+      // a scratch repro: `firstRackPost` stopped detecting any online rack
+      // in the starter room immediately after a single `rack.purchase`
+      // call. Starting at 2 guarantees no auto-generated id ever collides
+      // with a hardcoded seed id.
+      nextAssetSeq: 2,
     },
     // power/thermal recompute their whole state fresh from selectors every
     // tick() (domains/power.ts, domains/thermal.ts) — starting from their
