@@ -7,7 +7,7 @@
 // ACTION_OWNER through the identical settle pass.
 import { assetsStubModule } from './domains/assets.stub';
 import { constructionStubModule } from './domains/construction.stub';
-import { contractsStubModule } from './domains/contracts.stub';
+import { contractsRealModule } from './domains/contracts';
 import { economyRealModule } from './domains/economy';
 import { eventsStubModule } from './domains/events.stub';
 import { incidentsStubModule } from './domains/incidents.stub';
@@ -59,7 +59,7 @@ export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
   // === construction region — append-only ===
   construction: constructionStubModule,
   // === contracts region — append-only ===
-  contracts: contractsStubModule,
+  contracts: contractsRealModule,
   // === economy region — append-only ===
   economy: economyRealModule,
   // === network region — append-only ===

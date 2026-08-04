@@ -46,13 +46,14 @@ describe('modules registry', () => {
     }
   });
 
-  // verdigris (T1.5), topology (T1.2), economy (T4.3), and workforce (T3.2)
-  // are real — their modules are no longer identity (each interprets its own
-  // real action kind(s); calling them with `undefined as never` the way this
-  // generic pass does for the remaining all-`never`/stub domains is not a
-  // valid exercise). Their real behavior is covered by their own domain test
-  // files; this loop runs over the domains still on their F7 stub module.
-  const REAL_DOMAINS = new Set<DomainKey>(['verdigris', 'topology', 'economy', 'workforce']);
+  // verdigris (T1.5), topology (T1.2), economy (T4.3), workforce (T3.2), and
+  // contracts (T4.2) are real — their modules are no longer identity (each
+  // interprets its own real action kind(s); calling them with `undefined as
+  // never` the way this generic pass does for the remaining all-`never`/
+  // stub domains is not a valid exercise). Their real behavior is covered by
+  // their own domain test files; this loop runs over the domains still on
+  // their F7 stub module.
+  const REAL_DOMAINS = new Set<DomainKey>(['verdigris', 'topology', 'economy', 'workforce', 'contracts']);
   const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => !REAL_DOMAINS.has(key));
 
   test('every remaining stub module is identity: no state change, no events, no scheduled jumps', () => {
@@ -151,6 +152,30 @@ describe('modules registry', () => {
     expect(tickResult.events).toEqual([]);
     expect(mod.nextScheduledEventTick(stubOnlyState.workforce)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.workforce, 0, 100, ctx)).toBe(stubOnlyState.workforce);
+  });
+
+  test('contracts module is real: the very first tick seeds nextRepAccrualTick (not identity), but a second tick with nothing else to do is', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.contracts;
+
+    // stubOnlyState.contracts starts with nextRepAccrualTick: null
+    // (task-T4.1-brief.md/task-T4.2-brief.md) — tick() seeds it to a real
+    // absolute due-tick on the very first call regardless of whether
+    // anything else is present, so — unlike verdigris/topology/economy/
+    // workforce above — the FIRST call is a genuine state change, not an
+    // identity no-op. A second call against the now-seeded state, still
+    // with no board/placements, has nothing left to do and IS identity. The
+    // rest of the real behavior (board refresh, SLA/outages, anchor
+    // mechanics) is exercised against realistic fixtures in
+    // src/core/domains/contracts.test.ts.
+    const first = mod.tick(stubOnlyState.contracts, ctx);
+    expect(first.state).not.toBe(stubOnlyState.contracts);
+    expect(first.state.nextRepAccrualTick).not.toBeNull();
+    expect(first.events).toEqual([]);
+
+    const second = mod.tick(first.state, ctx);
+    expect(second.state).toBe(first.state);
+    expect(second.events).toEqual([]);
   });
 });
 
@@ -290,9 +315,15 @@ describe('minimal tick() (T5.1 stands up the real pipeline)', () => {
     expect(next.meta.tick).toBe(stubOnlyState.meta.tick + 1);
     expect(next.meta.seed).toBe(stubOnlyState.meta.seed);
     expect(next.meta.saveVersion).toBe(stubOnlyState.meta.saveVersion);
-    for (const key of DOMAIN_ORDER) {
+    // contracts is excluded: its very first tick() call seeds
+    // nextRepAccrualTick from null to a real due-tick regardless of state
+    // shape (task-T4.2-brief.md) — a genuine, expected change, covered by
+    // its own dedicated test above ("contracts module is real").
+    for (const key of DOMAIN_ORDER.filter((k) => k !== 'contracts')) {
       expect(next[key]).toBe(stubOnlyState[key]);
     }
+    expect(next.contracts).not.toBe(stubOnlyState.contracts);
+    expect(next.contracts.nextRepAccrualTick).not.toBeNull();
   });
 });
 

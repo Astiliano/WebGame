@@ -23,6 +23,7 @@ import {
   contractsRealisticState,
 } from '@core/domains/__fixtures__/contracts.realistic';
 import {
+  selectActiveContracts,
   selectActivePlacements,
   selectAnchorRackIds,
   selectBoardOffers,
@@ -145,6 +146,32 @@ describe('selectActivePlacements', () => {
   });
 });
 
+// Coordinator mid-task addition alongside task-T4.2-brief.md — additive
+// selector, progression (T6.3) uses it for "any accepted contract exists"
+// tutorial-step detection.
+describe('selectActiveContracts', () => {
+  test('returns all 3 fixture contracts (none cancelled), sorted by id', () => {
+    const result = selectActiveContracts(fixtureState);
+    expect(result.map((c) => c.id)).toEqual([CONTRACT_ID_CPU_INFERENCE_1, CONTRACT_ID_CPU_INFERENCE_2, CONTRACT_ID_GPU_INFERENCE_1]);
+  });
+
+  test('excludes cancelled contracts', () => {
+    const cancelledId = CONTRACT_ID_CPU_INFERENCE_1;
+    const base = fixtureState.contracts.active[cancelledId];
+    if (!base) throw new Error('fixture missing contract-cpu-inf-1');
+    const state = {
+      ...fixtureState,
+      contracts: { ...fixtureState.contracts, active: { ...fixtureState.contracts.active, [cancelledId]: { ...base, cancelled: true } } },
+    };
+    expect(selectActiveContracts(state).map((c) => c.id)).toEqual([CONTRACT_ID_CPU_INFERENCE_2, CONTRACT_ID_GPU_INFERENCE_1]);
+  });
+
+  test('empty when there are no active contracts', () => {
+    const state = { ...fixtureState, contracts: { ...fixtureState.contracts, active: {} } };
+    expect(selectActiveContracts(state)).toEqual([]);
+  });
+});
+
 describe('selectPlacementsForRack', () => {
   test('returns the one placement on each fixture rack', () => {
     expect(selectPlacementsForRack(fixtureState, CONTRACTS_FIXTURE_RACK_AC1_1).map((p) => p.id)).toEqual([PLACEMENT_ID_1]);
@@ -175,9 +202,50 @@ describe('selectAnchorRackIds', () => {
 });
 
 describe('selectRevenueMultiplier (§5.1 revenue formula)', () => {
-  test('cpu-class @ AC1 uses the cpuClassAtAC1 multiplier', () => {
+  test('cpu-class @ AC1 uses the cpuClassAtAC1 multiplier (healthy contract, no assigned-rack override)', () => {
     expect(selectRevenueMultiplier(fixtureState, CONTRACT_ID_CPU_INFERENCE_1)).toBe(BALANCE.marginMultiplier.cpuClassAtAC1);
-    expect(selectRevenueMultiplier(fixtureState, CONTRACT_ID_CPU_INFERENCE_2)).toBe(BALANCE.marginMultiplier.cpuClassAtAC1);
+  });
+
+  // T4.2: selectRevenueMultiplier now applies the §3.7 SLA-breach revenue
+  // penalty live (task-T4.2-brief.md) — contract-cpu-inf-2 is this
+  // fixture's deliberately SLA-unhealthy contract (selectIsSLAHealthy is
+  // false for it, tested above), so it earns the base rate reduced by
+  // BALANCE.sla.breachRevenuePenaltyPct, not the bare base rate.
+  test('an SLA-breaching contract earns the base multiplier reduced by the breach revenue penalty', () => {
+    const expected = BALANCE.marginMultiplier.cpuClassAtAC1 * (1 - BALANCE.sla.breachRevenuePenaltyPct / 100);
+    expect(selectRevenueMultiplier(fixtureState, CONTRACT_ID_CPU_INFERENCE_2)).toBeCloseTo(expected);
+  });
+
+  // T4.1 follow-up (contract-deltas.md): base multiplier keys off the
+  // ASSIGNED RACK's tier, not the offer's own requiredTier — a cpu-inference
+  // offer (requiredTier AC1) placed on a rack that's actually G1 earns the
+  // G1 rate, not the AC1 rate. contract-cpu-inf-1's own offer.requiredTier
+  // stays AC1 (unchanged) — only the placed-on rack's live tier changes.
+  test('placed on a higher tier than the offer requires: the assigned rack tier wins, not offer.requiredTier', () => {
+    const placedOnG1: GameState['assets'] = {
+      racks: {
+        [CONTRACTS_FIXTURE_RACK_AC1_1]: {
+          id: CONTRACTS_FIXTURE_RACK_AC1_1,
+          tier: 'G1',
+          condition: 100,
+          ageTicks: 0,
+          purchaseCents: BALANCE.tiers.G1.costCents,
+          purchasedAtTick: 0,
+          location: { kind: 'storage', siteId: CONTRACTS_FIXTURE_SITE_ID },
+          online: true,
+          scheduledFailure: null,
+          history: [],
+        },
+      },
+      coolingUnits: {},
+      tools: {},
+      preventedFailureCount: 0,
+      unlockedTiers: ['AC1', 'G1'],
+      lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+    };
+    const state: GameState = { ...fixtureState, assets: placedOnG1 };
+
+    expect(selectRevenueMultiplier(state, CONTRACT_ID_CPU_INFERENCE_1)).toBe(BALANCE.marginMultiplier.G1);
   });
 
   test('gpu-class @ G1 uses the G1 multiplier', () => {

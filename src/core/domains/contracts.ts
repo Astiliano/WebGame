@@ -1,9 +1,58 @@
 // Contract board offers, Placement links, SLA/reputation state (arch §1.2).
-// Real interfaces + action union (task-T4.1-brief.md). Track 4 owns the
-// reducer body landing in a follow-up task (T4.2+); this file is the
-// state/action shape only.
-import type { ContractId, OfferId, PlacementId, RackId, SiteId } from '../ids';
+// Real interfaces (task-T4.1-brief.md) + real reducer (task-T4.2-brief.md).
+//
+// --- Design notes recorded here because they shape several functions below ---
+//
+// 1. Stored absolute due-ticks: `nextScheduledEventTick(state: S): number |
+//    null` takes no "current tick" parameter (domain-module.ts) — the only
+//    way to answer "when's the next board refresh / rep-accrual pass" is to
+//    store the absolute due-tick directly in state, exactly the pattern
+//    contract-deltas.md prescribes ("Domains needing 'now' store absolute
+//    due-ticks in state (assets does: scheduledFailure.dueTick; workforce
+//    must: WorkOrder gains dueAtTick...)"). `nextBoardRefreshTick` (per
+//    site) and `nextRepAccrualTick` (global — 1 tick = 1 second everywhere,
+//    so rep accrual's day boundary is the same absolute tick for every
+//    site) are T4.2 additive fields beyond T4.1's original ContractsState
+//    field list, for exactly this reason. Offer expiry and fixed-term
+//    contract completion need no such field — `expiresAtTick` and
+//    `acceptedAtTick + durationTicks` are already absolute and stored.
+// 2. anchor.sign's T4.1 payload (`{ offerId, variant }`) is incoherent: the
+//    board never generates anchor offers (Offer.anchor's own comment), so
+//    there is never an anchor offer sitting on `board` to look up by id.
+//    Redesigned here (T4.2) to `{ siteId, variant, rackIds: [RackId,
+//    RackId] }` — the 2 dedicated racks an anchor contract commits, which
+//    anchor.sign validates and wraps in a synthesized Offer (no board
+//    round-trip). A self-correction of my own T4.1 design, not a change to
+//    another track's frozen contract.
+// 3. SLA breach revenue penalty lives inside selectRevenueMultiplier
+//    (selectors/contracts.ts), not as stored reducer state — see that
+//    file's own comment. No extra state needed: the penalty is a live
+//    function of selectIsSLAHealthy, already a pure trailing-window
+//    computation.
+// 4. Breach counting semantics (a genuine ambiguity between the brief's
+//    "Produces" prose — "breach ⇒ revenue penalty, repeat breach ⇒ cancel +
+//    rep hit capped" — and its Step-1 test-list phrasing, which reads as if
+//    every breach costs rep): implemented as the "Produces" prose describes
+//    — the FIRST breach only increments `breaches` and relies on the live
+//    revenue penalty (note 3); rep loss and cancellation happen only on the
+//    SECOND (repeat) breach. `breaches` is incremented at the moment an
+//    open outage CLOSES (a discrete, testable checkpoint) if that outage's
+//    close leaves the contract's trailing-window uptime under its SLA
+//    target — not on every tick the level condition holds.
+// 5. Room/rack enumeration gap (same class as T4.3's): there is no
+//    "list all racks at a site" selector anywhere (assets/topology). The
+//    guaranteed fill-able board offer (§3.7) is therefore sized to be
+//    trivially fillable by any owned AC1+ capacity (1 compute slot, modest
+//    draw) rather than precisely matched to the site's actual free
+//    capacity — flagged in task-T4.2-report.md.
+import { BALANCE } from '../balance';
+import type { DomainEvent } from '../domain-events';
+import type { DomainModule, TickContext } from '../domain-module';
 import type { Archetype, HardwareTier, WorkloadClass } from '../domain-types';
+import { contractId, offerId, placementId } from '../ids';
+import type { ContractId, OfferId, PlacementId, RackId, SiteId } from '../ids';
+import { hashRoll } from '../prng';
+import { TICKS_PER_DAY } from '../sim-time';
 
 export interface Offer {
   id: OfferId;
@@ -67,6 +116,8 @@ export interface ContractsState {
   anchorSlot: Record<SiteId, ContractId | null>; // one per site (§5.1)
   history: ContractHistoryEntry[]; // rolling 100 + lifetime stats
   lifetime: { completed: number; cancelled: number; breached: number };
+  nextBoardRefreshTick: Record<SiteId, number>; // T4.2 addition — see note 1
+  nextRepAccrualTick: number | null; // T4.2 addition — see note 1
 }
 
 export function initialContractsState(): ContractsState {
@@ -78,6 +129,8 @@ export function initialContractsState(): ContractsState {
     anchorSlot: {},
     history: [],
     lifetime: { completed: 0, cancelled: 0, breached: 0 },
+    nextBoardRefreshTick: {},
+    nextRepAccrualTick: null,
   };
 }
 
@@ -85,8 +138,638 @@ export type ContractsAction =
   | { kind: 'contract.accept'; offerId: OfferId }
   | { kind: 'contract.assign'; contractId: ContractId; rackId: RackId }
   | { kind: 'contract.buyout'; contractId: ContractId }
-  | { kind: 'anchor.sign'; offerId: OfferId; variant: 'premium' | 'standard' } // real; UI-withheld in alpha
+  // Redesigned from T4.1's { offerId, variant } — see note 2.
+  | { kind: 'anchor.sign'; siteId: SiteId; variant: 'premium' | 'standard'; rackIds: [RackId, RackId] } // real; UI-withheld in alpha
   // §5.1 round-8 voluntary renewal: steps anchorBonusStars up to current rep
   // stars, gated on the anchor rack pair's tier (4★ needs G2+, 5★ needs L1)
   // — real + unit-tested, UI-withheld in alpha.
   | { kind: 'anchor.renew'; contractId: ContractId };
+
+// --- Shared pure helpers (exported so selectors/contracts.ts reuses the
+// exact same formulas instead of re-deriving them — same pattern as
+// domains/economy.ts's computeEffectiveEnvelopeCapCents). ---
+
+const TIER_ORDER: Record<HardwareTier, number> = { AC1: 0, G1: 1, G2: 2, L1: 3 };
+
+export function tierMeetsRequirement(rackTier: HardwareTier, requiredTier: HardwareTier): boolean {
+  return TIER_ORDER[rackTier] >= TIER_ORDER[requiredTier];
+}
+
+// Display-only sub-3★ scale (task-T4.1-brief.md decision, not in balance.ts).
+const REP_ONE_STAR_POINTS = 18;
+const REP_TWO_STAR_POINTS = 36;
+
+export function computeRepStars(points: number): 0 | 1 | 2 | 3 | 4 | 5 {
+  const thresholds = BALANCE.reputation.starThresholds;
+  if (points >= thresholds[5]) return 5;
+  if (points >= thresholds[4]) return 4;
+  if (points >= thresholds[3]) return 3;
+  if (points >= REP_TWO_STAR_POINTS) return 2;
+  if (points >= REP_ONE_STAR_POINTS) return 1;
+  return 0;
+}
+
+// §5.1: base multiplier keys off the ASSIGNED RACK's tier (T4.1 follow-up,
+// contract-deltas.md) — cpu-class only ever legally sits at AC1, so AC1
+// always means cpuClassAtAC1 regardless of which archetype asked for it.
+export function tierMultiplier(tier: HardwareTier): number {
+  if (tier === 'AC1') return BALANCE.marginMultiplier.cpuClassAtAC1;
+  return BALANCE.marginMultiplier[tier];
+}
+
+// §3.7: uptime % over the trailing window, computed from timestamped
+// outage intervals (never per-tick sampling). Shared by
+// selectIsSLAHealthy and the reducer's own breach-on-outage-close check
+// (note 4) so both use the exact same math.
+export function computeUptimePct(outages: readonly OutageInterval[], now: number): number {
+  const windowStart = Math.max(0, now - BALANCE.sla.trailingWindowTicks);
+  const windowLength = now - windowStart;
+  if (windowLength <= 0) return 100;
+
+  const downtimeTicks = outages.reduce((total, outage) => {
+    if (outage.slaExempt) return total;
+    const start = Math.max(outage.startTick, windowStart);
+    const end = Math.min(outage.endTick ?? now, now);
+    return total + Math.max(0, end - start);
+  }, 0);
+
+  return ((windowLength - downtimeTicks) / windowLength) * 100;
+}
+
+// --- Reducer-local helpers ---
+
+function usedComputeSlotsOnRack(state: ContractsState, rackId: RackId): number {
+  let used = 0;
+  for (const placement of Object.values(state.placements)) {
+    if (placement.rackId !== rackId) continue;
+    const contract = state.active[placement.contractId];
+    if (contract && !contract.cancelled) used += contract.offer.computeSlots;
+  }
+  return used;
+}
+
+// A contract has no stored siteId of its own (design: reachable only via
+// its placements' racks) — this resolves it from the first placement, if
+// any. Returns null for a contract with no placements yet (accepted but
+// unassigned).
+function siteOfContract(state: ContractsState, ctx: TickContext, contract: ActiveContract): SiteId | null {
+  const firstPlacementId = contract.placements[0];
+  if (!firstPlacementId) return null;
+  const placement = state.placements[firstPlacementId];
+  if (!placement) return null;
+  return ctx.selectors.topology.selectSiteOfRack(ctx.prevState, placement.rackId);
+}
+
+// anchor.renew gating input (§5.1 round-8): the current live tier of the
+// contract's dedicated rack pair, weakest-link (min) across its
+// placements — anchorSignedTier is deliberately NOT used here, see the
+// call site's comment. Defaults to AC1 (the lowest tier) for a placement
+// whose rack can't be resolved, so a missing rack can never inflate
+// eligibility.
+function weakestPairTier(state: ContractsState, ctx: TickContext, contract: ActiveContract): HardwareTier {
+  if (contract.placements.length === 0) return 'AC1';
+  let weakest: HardwareTier = 'L1';
+  for (const pid of contract.placements) {
+    const placement = state.placements[pid];
+    const rack = placement ? ctx.selectors.assets.selectRack(ctx.prevState, placement.rackId) : null;
+    const tier = rack?.tier ?? 'AC1';
+    if (TIER_ORDER[tier] < TIER_ORDER[weakest]) weakest = tier;
+  }
+  return weakest;
+}
+
+function anchorEligibleStars(pairTier: HardwareTier): 3 | 4 | 5 {
+  if (pairTier === 'L1') return 5;
+  if (pairTier === 'G2') return 4;
+  return 3;
+}
+
+const BUYOUT_FEE_HOURS = 24; // T4.2 decision — no balance.ts constant for buyout cost; 24h of the contract's own rate.
+const BUYOUT_REP_LOSS = Math.floor(BALANCE.sla.repLossCapPerEvent / 2); // "small rep hit < breach hit" (§3.7)
+
+function pushHistory(state: ContractsState, entry: ContractHistoryEntry): Pick<ContractsState, 'history' | 'lifetime'> {
+  const history = [entry, ...state.history].slice(0, BALANCE.retention.contracts);
+  const lifetime = { ...state.lifetime };
+  if (entry.outcome === 'completed' || entry.outcome === 'expired') lifetime.completed += 1;
+  else lifetime.cancelled += 1; // 'cancelled' | 'boughtOut' — both early-termination outcomes
+  return { history, lifetime };
+}
+
+function closeContract(
+  state: ContractsState,
+  contract: ActiveContract,
+  outcome: ContractHistoryEntry['outcome'],
+  atTick: number,
+  lifetimeRevenueCents: number,
+): ContractsState {
+  const active = { ...state.active };
+  Reflect.deleteProperty(active, contract.id);
+  const placements = { ...state.placements };
+  for (const pid of contract.placements) Reflect.deleteProperty(placements, pid);
+
+  const { history, lifetime } = pushHistory(state, {
+    contractId: contract.id,
+    archetype: contract.offer.archetype,
+    outcome,
+    closedAtTick: atTick,
+    lifetimeRevenueCents,
+    breaches: contract.breaches,
+  });
+
+  return { ...state, active, placements, history, lifetime };
+}
+
+// Opens a new outage on `placement` (suspends it), returning the updated
+// contract. slaExempt is always false here — the only two live-poll
+// suspension causes (breaker trip, rack offline) are never DR (alpha's DR
+// interval list is always empty, ctx.selectors.power.selectDrIntervals) —
+// the classifier branch exists so a future DR-interval source only needs a
+// new call site, never a change to this function's shape.
+function openOutage(contract: ActiveContract, placement: Placement, reason: Placement['suspendedReason'], atTick: number): { contract: ActiveContract; placement: Placement } {
+  const nextPlacement: Placement = { ...placement, suspended: true, suspendedReason: reason };
+  const nextContract: ActiveContract = {
+    ...contract,
+    outages: [...contract.outages, { placementId: placement.id, startTick: atTick, endTick: null, slaExempt: false }],
+  };
+  return { contract: nextContract, placement: nextPlacement };
+}
+
+// Closes the most recent open outage on `placement` (resumes it) and, per
+// note 4, checks whether that close leaves the contract's trailing-window
+// SLA unhealthy — if so, increments `breaches`, and if this is a REPEAT
+// breach (>=2), cancels the contract and returns the sla.slaBreached +
+// incident.recorded sibling events.
+function closeOutage(
+  state: ContractsState,
+  contract: ActiveContract,
+  placement: Placement,
+  atTick: number,
+  siteId: SiteId | null,
+): { state: ContractsState; events: DomainEvent[] } {
+  const openIndex = [...contract.outages].reverse().findIndex((o) => o.placementId === placement.id && o.endTick === null);
+  const outages =
+    openIndex === -1
+      ? contract.outages
+      : contract.outages.map((o, i) => (i === contract.outages.length - 1 - openIndex ? { ...o, endTick: atTick } : o));
+
+  const resumedPlacement: Placement = { ...placement, suspended: false, suspendedReason: null };
+  let resumedContract: ActiveContract = { ...contract, outages };
+
+  const events: DomainEvent[] = [];
+  const nowUnhealthy = computeUptimePct(outages, atTick) < contract.offer.slaUptimePct;
+  let nextState = state;
+
+  if (nowUnhealthy) {
+    resumedContract = { ...resumedContract, breaches: resumedContract.breaches + 1 };
+
+    if (resumedContract.breaches >= 2) {
+      // Repeat breach — cancel, capped rep hit, contract.slaBreached + incident.recorded siblings (arch §2.10).
+      if (siteId) {
+        const points = state.repPoints[siteId] ?? 0;
+        nextState = { ...nextState, repPoints: { ...nextState.repPoints, [siteId]: Math.max(0, points - BALANCE.sla.repLossCapPerEvent) } };
+      }
+      // closeContract removes every one of the contract's placements
+      // (including this one) from state.placements — nothing further to do
+      // with resumedPlacement here, the contract is gone.
+      nextState = closeContract(nextState, resumedContract, 'cancelled', atTick, 0);
+      if (siteId) {
+        events.push({ kind: 'contract.slaBreached', contractId: contract.id, siteId });
+        events.push({ kind: 'incident.recorded', siteId, incidentKind: 'contract.slaBreached', severity: 'breach', refId: contract.id, atTick });
+      }
+      return { state: nextState, events };
+    }
+  }
+
+  nextState = {
+    ...nextState,
+    active: { ...nextState.active, [contract.id]: resumedContract },
+    placements: { ...nextState.placements, [placement.id]: resumedPlacement },
+  };
+  return { state: nextState, events };
+}
+
+// --- Board offer generation (deterministic; §3.7) ---
+
+const OFFERS_PER_REFRESH = 2;
+
+function offerIdForSlot(site: SiteId, periodIndex: number, slot: number): OfferId {
+  return offerId(`offer-${site}-${String(periodIndex)}-${String(slot)}`);
+}
+
+// One deterministic hash-derived offer: same (seed, site, periodIndex, slot)
+// always produces the identical Offer — the board-refresh determinism test.
+function generateHashedOffer(seed: string, site: SiteId, periodIndex: number, slot: number, nowTick: number): Offer {
+  const entity = `${site}-${String(periodIndex)}-${String(slot)}`;
+  const archetype: Archetype = hashRoll(seed, entity, 'archetype', periodIndex) < 0.7 ? 'inference' : 'batch';
+  const workloadClass: WorkloadClass = hashRoll(seed, entity, 'workloadClass', periodIndex) < 0.6 ? 'cpu' : 'gpu';
+  const requiredTier: HardwareTier = workloadClass === 'cpu' ? 'AC1' : 'G1';
+  const tierSpec = BALANCE.tiers[requiredTier];
+
+  const computeSlots = 1 + Math.floor(hashRoll(seed, entity, 'slots', periodIndex) * Math.min(3, tierSpec.computeSlots));
+  const drawFraction = 0.2 + hashRoll(seed, entity, 'draw', periodIndex) * 0.6; // 20%-80% of tier max
+  const maxDrawMW = Math.round(tierSpec.maxDrawMW * drawFraction * 100) / 100;
+
+  const ttlSpan = BALANCE.board.offerTtlTicks.max - BALANCE.board.offerTtlTicks.min;
+  const ttl = BALANCE.board.offerTtlTicks.min + Math.floor(hashRoll(seed, entity, 'ttl', periodIndex) * ttlSpan);
+
+  const durationTicks = archetype === 'batch' ? BALANCE.board.offerTtlTicks.min + Math.floor(hashRoll(seed, entity, 'duration', periodIndex) * ttlSpan) : null;
+  const slaUptimePct = archetype === 'batch' ? 95.0 : BALANCE.sla.standardUptimePct; // design §3.7: "Batch tolerates cheap/loose SLA"
+
+  const ratePerHourCents = Math.round(maxDrawMW * BALANCE.powerRateCentsPerMWh * tierMultiplier(requiredTier));
+
+  return {
+    id: offerIdForSlot(site, periodIndex, slot),
+    archetype,
+    workloadClass,
+    requiredTier,
+    computeSlots,
+    maxDrawMW,
+    ratePerHourCents,
+    durationTicks,
+    slaUptimePct,
+    expiresAtTick: nowTick + ttl,
+    anchor: false,
+  };
+}
+
+// §3.7 guaranteed-fillable floor — see note 5: sized to be trivially
+// fillable by any owned AC1+ capacity rather than precisely matched to
+// actual free capacity (no fleet-enumeration selector exists to measure
+// that precisely).
+function guaranteedFillableOffer(site: SiteId, periodIndex: number, nowTick: number): Offer {
+  return {
+    id: offerIdForSlot(site, periodIndex, OFFERS_PER_REFRESH),
+    archetype: 'inference',
+    workloadClass: 'cpu',
+    requiredTier: 'AC1',
+    computeSlots: 1,
+    maxDrawMW: 0.2,
+    ratePerHourCents: Math.round(0.2 * BALANCE.powerRateCentsPerMWh * tierMultiplier('AC1')),
+    durationTicks: null,
+    slaUptimePct: BALANCE.sla.standardUptimePct,
+    expiresAtTick: nowTick + BALANCE.board.guaranteedFillableOfferTicks,
+    anchor: false,
+  };
+}
+
+function refreshBoardForSite(state: ContractsState, seed: string, site: SiteId, nowTick: number): ContractsState {
+  const periodIndex = Math.floor(nowTick / BALANCE.board.refreshTicks);
+  const newOffers: Offer[] = [];
+  for (let slot = 0; slot < OFFERS_PER_REFRESH; slot++) {
+    newOffers.push(generateHashedOffer(seed, site, periodIndex, slot, nowTick));
+  }
+  newOffers.push(guaranteedFillableOffer(site, periodIndex, nowTick));
+
+  const board = { ...state.board };
+  for (const offer of newOffers) board[offer.id] = offer;
+
+  return {
+    ...state,
+    board,
+    nextBoardRefreshTick: { ...state.nextBoardRefreshTick, [site]: nowTick + BALANCE.board.refreshTicks },
+  };
+}
+
+// --- DomainModule ---
+
+export const contractsRealModule: DomainModule<ContractsState> = {
+  initial: initialContractsState,
+
+  tick(state, ctx) {
+    let next = state;
+    const events: DomainEvent[] = [];
+    const seed = ctx.prevState.meta.seed;
+
+    // 1. Board refresh — one or more sites due this tick.
+    for (const site of ctx.selectors.topology.selectAllSiteIds(ctx.prevState)) {
+      const due = next.nextBoardRefreshTick[site];
+      if (due === undefined || ctx.tick >= due) {
+        next = refreshBoardForSite(next, seed, site, ctx.tick);
+      }
+    }
+
+    // 2. Offer expiry.
+    const expiredIds = Object.values(next.board)
+      .filter((o) => o.expiresAtTick <= ctx.tick)
+      .map((o) => o.id);
+    if (expiredIds.length > 0) {
+      const board = { ...next.board };
+      for (const id of expiredIds) Reflect.deleteProperty(board, id);
+      next = { ...next, board };
+    }
+
+    // 3. Fixed-term contract completion.
+    for (const contract of Object.values(next.active)) {
+      if (contract.cancelled || contract.offer.durationTicks === null) continue;
+      if (ctx.tick >= contract.acceptedAtTick + contract.offer.durationTicks) {
+        next = closeContract(next, contract, 'completed', ctx.tick, 0);
+      }
+    }
+
+    // 4. Live-poll outage open/close for breaker trips and rack failures
+    //    (note: RACK_FAILED resumption also arrives via the
+    //    contracts.placementResumed event, applyEvent below — this poll is
+    //    the self-healing path for both suspension causes, and the event
+    //    path additionally covers 'move', which has no independent live
+    //    signal here).
+    for (const placement of Object.values(next.placements)) {
+      const contract = next.active[placement.contractId];
+      if (!contract || contract.cancelled) continue;
+
+      const rack = ctx.selectors.assets.selectRack(ctx.prevState, placement.rackId);
+      const rackOffline = !rack?.online;
+      let breakerTripped = false;
+      if (rack?.location.kind === 'slot') {
+        const row = ctx.selectors.topology.selectRowForSlot(ctx.prevState, rack.location.slotId);
+        breakerTripped = row ? ctx.selectors.power.selectBreakerTripped(ctx.prevState, row.id) : false;
+      }
+
+      const shouldBeSuspended = rackOffline || breakerTripped;
+      const reason: Placement['suspendedReason'] = rackOffline ? 'rackFailed' : breakerTripped ? 'breakerTrip' : null;
+
+      if (shouldBeSuspended && !placement.suspended) {
+        const opened = openOutage(contract, placement, reason, ctx.tick);
+        next = {
+          ...next,
+          active: { ...next.active, [contract.id]: opened.contract },
+          placements: { ...next.placements, [placement.id]: opened.placement },
+        };
+      } else if (!shouldBeSuspended && placement.suspended && placement.suspendedReason !== 'move') {
+        const site = ctx.selectors.topology.selectSiteOfRack(ctx.prevState, placement.rackId);
+        const result = closeOutage(next, contract, placement, ctx.tick, site);
+        next = result.state;
+        events.push(...result.events);
+      }
+    }
+
+    // 5. Rep accrual (1 pt / active-clean-rack-day) at the day boundary.
+    if (next.nextRepAccrualTick === null) {
+      next = { ...next, nextRepAccrualTick: ctx.tick + TICKS_PER_DAY };
+    } else if (ctx.tick >= next.nextRepAccrualTick) {
+      const gains: Partial<Record<SiteId, number>> = {};
+      for (const placement of Object.values(next.placements)) {
+        if (placement.suspended) continue;
+        const site = ctx.selectors.topology.selectSiteOfRack(ctx.prevState, placement.rackId);
+        if (!site) continue;
+        gains[site] = (gains[site] ?? 0) + 1;
+      }
+      const repPoints = { ...next.repPoints };
+      for (const [site, gain] of Object.entries(gains) as [SiteId, number][]) {
+        repPoints[site] = (repPoints[site] ?? 0) + gain;
+      }
+      // Advance strictly past ctx.tick, not just by one day from the stale
+      // due-tick — a catch-up jump can land tick() far past the old due
+      // date, and nextScheduledEventTick must never return a tick <= "now"
+      // (it would make catchup.ts's event-jump loop try to jump backward,
+      // an infinite loop — this is exactly why advanceContinuous below
+      // loops the same way instead of a single +=).
+      let nextRepAccrualTick = next.nextRepAccrualTick;
+      while (nextRepAccrualTick <= ctx.tick) nextRepAccrualTick += TICKS_PER_DAY;
+      next = { ...next, repPoints, nextRepAccrualTick };
+    }
+
+    return { state: next, events };
+  },
+
+  applyAction(state, action, ctx) {
+    switch (action.kind) {
+      case 'contract.accept': {
+        const offer = state.board[action.offerId];
+        if (!offer) return { state, events: [] };
+
+        const newContractId = contractId(`contract-${offer.id}`);
+        const board = { ...state.board };
+        Reflect.deleteProperty(board, offer.id);
+
+        const contract: ActiveContract = {
+          id: newContractId,
+          offer,
+          acceptedAtTick: ctx.tick,
+          placements: [],
+          outages: [],
+          breaches: 0,
+          cancelled: false,
+          anchorVariant: null,
+          anchorBonusStars: null,
+          anchorSignedTier: null,
+        };
+
+        return { state: { ...state, board, active: { ...state.active, [newContractId]: contract } }, events: [] };
+      }
+
+      case 'contract.assign': {
+        const contract = state.active[action.contractId];
+        if (!contract || contract.cancelled) return { state, events: [] };
+
+        const rack = ctx.selectors.assets.selectRack(ctx.prevState, action.rackId);
+        if (!rack?.online) return { state, events: [] };
+        if (!tierMeetsRequirement(rack.tier, contract.offer.requiredTier)) return { state, events: [] };
+
+        const used = usedComputeSlotsOnRack(state, action.rackId);
+        const capacity = BALANCE.tiers[rack.tier].computeSlots;
+        if (used + contract.offer.computeSlots > capacity) return { state, events: [] };
+
+        const newPlacementId = placementId(`placement-${contract.id}-${action.rackId}`);
+        if (state.placements[newPlacementId]) return { state, events: [] }; // already assigned to this exact rack
+
+        const placement: Placement = { id: newPlacementId, contractId: contract.id, rackId: action.rackId, suspended: false, suspendedReason: null };
+        const updatedContract: ActiveContract = { ...contract, placements: [...contract.placements, newPlacementId] };
+
+        return {
+          state: {
+            ...state,
+            active: { ...state.active, [contract.id]: updatedContract },
+            placements: { ...state.placements, [newPlacementId]: placement },
+          },
+          events: [],
+        };
+      }
+
+      case 'contract.buyout': {
+        const contract = state.active[action.contractId];
+        if (!contract || contract.cancelled) return { state, events: [] };
+
+        const site = siteOfContract(state, ctx, contract);
+
+        let next = closeContract(state, contract, 'boughtOut', ctx.tick, 0);
+        if (site) {
+          const points = state.repPoints[site] ?? 0;
+          next = { ...next, repPoints: { ...next.repPoints, [site]: Math.max(0, points - BUYOUT_REP_LOSS) } };
+        }
+
+        const costCents = Math.round(contract.offer.ratePerHourCents * BUYOUT_FEE_HOURS);
+        return {
+          state: next,
+          events: [{ kind: 'economy.spendRequested', category: 'contractors', amountCents: costCents, refId: contract.id }],
+        };
+      }
+
+      case 'anchor.sign': {
+        if ((state.anchorSlot[action.siteId] ?? null) !== null) return { state, events: [] }; // one slot per site
+
+        const [rackAId, rackBId] = action.rackIds;
+        const rackA = ctx.selectors.assets.selectRack(ctx.prevState, rackAId);
+        const rackB = ctx.selectors.assets.selectRack(ctx.prevState, rackBId);
+        if (!rackA || !rackB || !rackA.online || !rackB.online) return { state, events: [] };
+        if (rackA.tier !== rackB.tier) return { state, events: [] };
+        if (TIER_ORDER[rackA.tier] < TIER_ORDER.G1) return { state, events: [] }; // §5.1: G1+
+
+        if (ctx.selectors.topology.selectSiteOfRack(ctx.prevState, rackAId) !== action.siteId) return { state, events: [] };
+        if (ctx.selectors.topology.selectSiteOfRack(ctx.prevState, rackBId) !== action.siteId) return { state, events: [] };
+        if (usedComputeSlotsOnRack(state, rackAId) > 0 || usedComputeSlotsOnRack(state, rackBId) > 0) return { state, events: [] }; // "dedicated"
+
+        const tier = rackA.tier;
+        const tierSpec = BALANCE.tiers[tier];
+        const newContractId = contractId(`contract-anchor-${rackAId}-${rackBId}`);
+        const offer: Offer = {
+          id: offerId(`offer-anchor-${newContractId}`),
+          archetype: 'inference', // design §5.1: anchor contracts are always the local Inference variant
+          workloadClass: 'gpu',
+          requiredTier: tier,
+          computeSlots: tierSpec.computeSlots * 2,
+          maxDrawMW: tierSpec.maxDrawMW * 2,
+          ratePerHourCents: Math.round(tierSpec.maxDrawMW * 2 * BALANCE.powerRateCentsPerMWh * (tierMultiplier(tier) + BALANCE.anchorBonus[3])),
+          durationTicks: null,
+          slaUptimePct: action.variant === 'premium' ? BALANCE.sla.anchorPremiumUptimePct : BALANCE.sla.standardUptimePct,
+          expiresAtTick: ctx.tick, // not a board offer; not consulted post-acceptance
+          anchor: true,
+        };
+
+        const placementA: Placement = { id: placementId(`placement-${newContractId}-${rackAId}`), contractId: newContractId, rackId: rackAId, suspended: false, suspendedReason: null };
+        const placementB: Placement = { id: placementId(`placement-${newContractId}-${rackBId}`), contractId: newContractId, rackId: rackBId, suspended: false, suspendedReason: null };
+
+        const contract: ActiveContract = {
+          id: newContractId,
+          offer,
+          acceptedAtTick: ctx.tick,
+          placements: [placementA.id, placementB.id],
+          outages: [],
+          breaches: 0,
+          cancelled: false,
+          anchorVariant: action.variant,
+          anchorBonusStars: 3,
+          anchorSignedTier: tier,
+        };
+
+        return {
+          state: {
+            ...state,
+            active: { ...state.active, [newContractId]: contract },
+            placements: { ...state.placements, [placementA.id]: placementA, [placementB.id]: placementB },
+            anchorSlot: { ...state.anchorSlot, [action.siteId]: newContractId },
+          },
+          events: [],
+        };
+      }
+
+      case 'anchor.renew': {
+        const contract = state.active[action.contractId];
+        if (!contract || contract.cancelled || contract.anchorVariant === null || contract.anchorBonusStars === null) return { state, events: [] };
+
+        const site = siteOfContract(state, ctx, contract);
+        if (!site) return { state, events: [] };
+
+        const liveStars = computeRepStars(state.repPoints[site] ?? 0);
+        // Gated on the pair's CURRENT tier, not contract.anchorSignedTier —
+        // that field is the frozen signing-time grandfather (§5.1: an
+        // existing anchor stays at its signed bonus step regardless of a
+        // later hardware-generation launch), whereas renewal gating is
+        // explicitly about whether the player has since upgraded the pair's
+        // actual hardware. Weakest-link across both placements' live racks.
+        const pairTier = weakestPairTier(state, ctx, contract);
+        const eligible = anchorEligibleStars(pairTier);
+        const target = Math.min(liveStars, eligible) as 3 | 4 | 5;
+
+        if (target <= contract.anchorBonusStars) return { state, events: [] };
+
+        const updated: ActiveContract = { ...contract, anchorBonusStars: target };
+        return { state: { ...state, active: { ...state.active, [contract.id]: updated } }, events: [] };
+      }
+
+      default:
+        return { state, events: [] };
+    }
+  },
+
+  applyEvent(state, event, ctx) {
+    if (event.kind !== 'contracts.placementResumed') return { state, events: [] };
+
+    const placement = state.placements[event.placementId];
+    if (!placement?.suspended) return { state, events: [] }; // idempotent — already resumed or unknown
+
+    const contract = state.active[placement.contractId];
+    if (!contract || contract.cancelled) return { state, events: [] };
+
+    const site = ctx.selectors.topology.selectSiteOfRack(ctx.prevState, placement.rackId);
+    return closeOutage(state, contract, placement, ctx.tick, site);
+  },
+
+  // Exact aggregates: rep accrual folded as (days crossed × active-clean-
+  // racks-at-jump-start) — same "hold constant across the jump" simplification
+  // economy.ts's advanceContinuous uses for power draw — and offer expiry
+  // removal. Board refresh / fixed-term completion are discrete transitions
+  // left to tick() at the scheduled boundary (same split as economy.ts).
+  advanceContinuous(state, fromTick, toTick, ctx) {
+    if (toTick <= fromTick) return state;
+    let next = state;
+
+    const expiredIds = Object.values(next.board)
+      .filter((o) => o.expiresAtTick > fromTick && o.expiresAtTick <= toTick)
+      .map((o) => o.id);
+    if (expiredIds.length > 0) {
+      const board = { ...next.board };
+      for (const id of expiredIds) Reflect.deleteProperty(board, id);
+      next = { ...next, board };
+    }
+
+    if (next.nextRepAccrualTick !== null) {
+      const daysCrossed = Math.floor(toTick / TICKS_PER_DAY) - Math.floor(Math.max(fromTick, next.nextRepAccrualTick - TICKS_PER_DAY) / TICKS_PER_DAY);
+      if (daysCrossed > 0) {
+        const gains: Partial<Record<SiteId, number>> = {};
+        for (const placement of Object.values(next.placements)) {
+          if (placement.suspended) continue;
+          const site = ctx.selectors.topology.selectSiteOfRack(ctx.prevState, placement.rackId);
+          if (!site) continue;
+          gains[site] = (gains[site] ?? 0) + daysCrossed;
+        }
+        const repPoints = { ...next.repPoints };
+        for (const [site, gain] of Object.entries(gains) as [SiteId, number][]) {
+          repPoints[site] = (repPoints[site] ?? 0) + gain;
+        }
+        let nextRepAccrualTick = next.nextRepAccrualTick;
+        while (nextRepAccrualTick <= toTick) nextRepAccrualTick += TICKS_PER_DAY;
+        next = { ...next, repPoints, nextRepAccrualTick };
+      }
+    }
+
+    return next;
+  },
+
+  // Every candidate below is a "fires when ctx.tick >= dueTick" condition
+  // checked inside tick() (steps 1/2/3/5 above). catchup.ts's event-jump
+  // loop calls tick() with ctx.tick = toTick - 1 (it advances continuously
+  // to toTick-1, THEN calls tick(), which reads ctx.tick from state.meta.tick
+  // BEFORE incrementing it to toTick) — so returning dueTick verbatim would
+  // land the discrete tick() call one tick short of the condition actually
+  // firing, and — because the due value would then be unchanged and equal
+  // to the new `from` on the next loop iteration — sends catchup.ts's event-
+  // jump loop backward (toTick-1 < fromTick), an infinite loop. Returning
+  // dueTick + 1 makes toTick - 1 == dueTick, exactly matching workforce.ts's
+  // own `dueAtTick = ctx.tick + 1 + ...` convention for the identical reason
+  // (that file's own comment references the same arch §2.6 catchup
+  // contract) — same fix, applied at the read side here instead of every
+  // write site.
+  nextScheduledEventTick(state) {
+    const candidates: number[] = [];
+    for (const offer of Object.values(state.board)) candidates.push(offer.expiresAtTick);
+    for (const contract of Object.values(state.active)) {
+      if (!contract.cancelled && contract.offer.durationTicks !== null) {
+        candidates.push(contract.acceptedAtTick + contract.offer.durationTicks);
+      }
+    }
+    for (const due of Object.values(state.nextBoardRefreshTick)) candidates.push(due);
+    if (state.nextRepAccrualTick !== null) candidates.push(state.nextRepAccrualTick);
+
+    return candidates.length > 0 ? Math.min(...candidates) + 1 : null;
+  },
+};
