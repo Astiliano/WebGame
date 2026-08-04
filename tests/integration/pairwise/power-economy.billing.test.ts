@@ -72,6 +72,67 @@ function bigDrawState(): GameState {
 }
 
 describe('power -> economy: time-of-day billing reconciliation (task-B4.4-brief.md added scope)', () => {
+  // FIX ROUND 1 (review finding, adjudicated fix-now): the first version of
+  // the reconciliation routed economy's LIVE tick() case through the same
+  // jump-path selector advanceContinuous uses (selectExactPowerCostCentsForRange),
+  // which deliberately omits the surge multiplier (a jump-path
+  // simplification power.ts's own advanceContinuous already accepted) —
+  // silently dropping surge-awareness from LIVE ticking too, where surge
+  // genuinely fires tick-by-tick (SURGE_MULTIPLIER 1.15x for 5 ticks after a
+  // placement starts/restarts drawing, task-T2.2-brief.md). Fixed by having
+  // economy.ts's tick()-only path read power's real, already-computed
+  // instantaneous draw (which bakes in surge, DR curtailment, and
+  // breaker-trip state) and apply the correct band-aware RATE for that tick
+  // — advanceContinuous's jump path is untouched (still
+  // selectExactPowerCostCentsForRange, still surge-omitting by design).
+  test("a placement in its surge window bills exactly SURGE_MULTIPLIER (1.15x) the non-surge rate, at the identical tick/band/pattern-phase (live tick() path)", () => {
+    // bigDrawState(): gameStateMinimal's own 0.3MW starter draw is itself a
+    // sub-cent-per-tick amount (the same pre-existing rounding-floor issue
+    // documented on bigDrawState's own comment below) — Math.round would
+    // swallow the surge delta entirely at that magnitude. Scaled up so the
+    // 15% surge premium is actually visible above the per-tick rounding
+    // floor.
+    //
+    // economy.tick() bills off ctx.prevState (arch §2.3/T5.1: every
+    // domain's tick() reads the frozen state as of the START of the whole
+    // reducer.tick() call) — so the k-th real tick() call bills whatever
+    // power.tick() computed DURING THE (k-1)-th call, one tick behind
+    // power's own output. snapshots[k] = state after k real tick() calls
+    // (meta.tick === k); snapshots[k].power.rowDraw reflects power's own
+    // draw computed AT ctx.tick = k-1.
+    const base = bigDrawState();
+    const snapshots: GameState[] = [base];
+    for (let k = 1; k <= 62; k++) snapshots.push(tick(snapshots[k - 1] ?? base));
+
+    function snap(k: number): GameState {
+      return snapshots[k] ?? base;
+    }
+
+    // SURGING sample: the tick() call whose ctx.prevState carries power's
+    // draw at ctx.tick = 0 — this placement's first-ever draw, still inside
+    // its surge window (power.tick()'s FIRST-EVER pass for this placement
+    // bootstraps startedAtTick = 0; elapsed 0 < SURGE_DURATION_TICKS). That
+    // draw first appears in snapshots[2] (see the indexing note above), so
+    // the bill for it lands in the delta between snapshots[2] and
+    // snapshots[1].
+    const surgingDelta = powerCentsOf(snap(2)) - powerCentsOf(snap(1));
+
+    // NON-SURGING sample: power's draw at ctx.tick = 60 — the IDENTICAL
+    // pattern phase (60 % 60 === 0, same 60-tick draw step and jitter) and
+    // the IDENTICAL ToD band (still hour 0, off-peak) as tick 0 above, but
+    // the placement's surge window (started at tick 0) ended 55 ticks
+    // earlier (elapsed 60 >= SURGE_DURATION_TICKS) — no surge premium. That
+    // draw appears in snapshots[62]; its bill is the delta between
+    // snapshots[62] and snapshots[61]. The ONLY thing that can differ
+    // between the two deltas is the surge multiplier.
+    const nonSurgingDelta = powerCentsOf(snap(62)) - powerCentsOf(snap(61));
+
+    expect(surgingDelta).toBeGreaterThan(0); // sanity: not a vacuous 0 === 0 pass
+    expect(nonSurgingDelta).toBeGreaterThan(0);
+    expect(surgingDelta).toBeGreaterThan(nonSurgingDelta);
+    expect(surgingDelta / nonSurgingDelta).toBeCloseTo(BALANCE.surge.multiplier, 1);
+  });
+
   test('an off-peak hour and a peak hour of IDENTICAL draw bill different amounts, peak strictly more (the player actually feels time-of-day pricing)', () => {
     // Tick 0 (midnight) starts the off-peak band (0-6h); tick 50_400 = 14:00
     // starts the peak band (14-20h) — and 50_400 is an exact multiple of the
@@ -174,9 +235,27 @@ describe('power -> economy: time-of-day billing reconciliation (task-B4.4-brief.
     // task's reconciliation introduces, and out of this task's scope to fix
     // (it would need a fractional-carry/remainder-diffusion rounding
     // mechanism applied to BOTH revenue and power cost, not a power-billing
-    // rate fix). Bounded at 1% here — comfortably covers the observed ~0.42%
-    // while still catching a real regression, not just documenting the gap
-    // away.
+    // rate fix).
+    //
+    // FIX ROUND 1 addendum: FINE is no longer surge-blind (tickPowerCostCents
+    // now reads power's real, surge-aware instantaneous draw — see
+    // economy.ts's own comment) while COARSE/CATCHUP still go through
+    // selectExactPowerCostCentsForRange, which deliberately OMITS surge (the
+    // jump-path simplification this task's Part 2 kept unchanged). `base`
+    // starts fresh at tick 0, so FINE's first 5 ticks bill a real 1.15x
+    // surge premium that COARSE/CATCHUP never model — a genuine, EXTRA,
+    // one-time divergence source this comparison now has to tolerate, not
+    // just the rounding gap above. In practice it's negligible here (5 ticks
+    // of a ~15% premium on this fixture's draw is on the order of ten cents,
+    // dwarfed by the ~3_150-cent rounding gap already being tolerated) — not
+    // excluded via a warm-up (unlike power.test.ts's own coarse≡fine tests,
+    // which burn off the initial surge specifically to get an apples-to-
+    // apples window) because this comparison already carries a bounded,
+    // documented tolerance for a different reason, and folding the surge
+    // window in this way keeps the test honest about what real live play
+    // actually bills. Bounded at 1% here — comfortably covers both the
+    // rounding gap AND the surge-window delta while still catching a real
+    // regression, not just documenting the gaps away.
     const looseTolerance = coarsePowerCents * 0.01;
     expect(Math.abs(finePowerCents - coarsePowerCents)).toBeLessThanOrEqual(looseTolerance);
     expect(Math.abs(finePowerCents - caughtUpPowerCents)).toBeLessThanOrEqual(looseTolerance);

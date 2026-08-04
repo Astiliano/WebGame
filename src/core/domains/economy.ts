@@ -227,14 +227,39 @@ function tickRevenueCents(ctx: TickContext): number {
 // BALANCE.powerRateCentsPerMWh / 3600` — the FLAT alpha rate, oblivious to
 // §3.4 time-of-day pricing (task-B2.1-brief.md) and demand-response
 // curtailment (task-B2.2-brief.md), so the player's cash silently ignored
-// both. Fixed by consuming power's own band-aware, DR-aware exact-cost
-// selector (selectors/power.ts's selectExactPowerCostCentsForRange, additive
-// — see that file's own comment for the full rationale) instead of
-// recomputing at all — a 1-tick range gives this tick's exact cost, the same
-// formula advanceContinuous below uses for a multi-tick range, so the two
-// stay consistent by construction.
+// both.
+//
+// FIX ROUND 1 (review finding, adjudicated fix-now): the first version of
+// this fix routed the LIVE tick() case through
+// selectors/power.ts's selectExactPowerCostCentsForRange (a 1-tick range) —
+// correct for band/DR-awareness, but that selector deliberately omits the
+// surge multiplier (a jump-path simplification power.ts's own
+// advanceContinuous already accepted, and this task's Part 2 extended to
+// the range-based side on purpose) — which silently DROPPED surge from the
+// live path too, where surge genuinely fires tick-by-tick (SURGE_MULTIPLIER
+// 1.15x for 5 ticks after a placement starts/restarts drawing,
+// task-T2.2-brief.md). Fixed by reverting to the pre-Part-2 shape for the
+// live case specifically: sum the REAL, already-computed
+// selectSiteDraw (power's own rowDraw/facilityDraw — surge, DR curtailment,
+// and breaker-trip all already baked in by power.tick()'s own pass this
+// same reducer round, one-tick-lagged via ctx.prevState same as every other
+// cross-domain read here) and apply the correct band-aware rate for
+// ctx.tick via selectCurrentRateCentsPerMWh (task-B2.1-brief.md's own
+// frozen selector) instead of the flat rate. This keeps
+// advanceContinuous() below (the jump path) byte-identical — it still
+// consumes selectExactPowerCostCentsForRange exactly as Part 2 shipped it,
+// including the deliberate, jump-path-only surge omission.
+function tickPowerCostMW(ctx: TickContext): number {
+  let totalMW = 0;
+  for (const site of ctx.selectors.topology.selectAllSiteIds(ctx.prevState)) {
+    totalMW += ctx.selectors.power.selectSiteDraw(ctx.prevState, site);
+  }
+  return totalMW;
+}
+
 function tickPowerCostCents(ctx: TickContext): number {
-  return ctx.selectors.power.selectExactPowerCostCentsForRange(ctx.prevState, ctx.tick, ctx.tick + 1);
+  const rate = ctx.selectors.power.selectCurrentRateCentsPerMWh(ctx.prevState, ctx.tick);
+  return (tickPowerCostMW(ctx) * rate) / 3600;
 }
 
 // Note 3 (file header, RESOLVED): every active leased room, fleet-wide —
