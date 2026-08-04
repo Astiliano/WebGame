@@ -25,6 +25,7 @@ import {
   type Offer,
   type OutageInterval,
   type Placement,
+  computeUptimePct,
   contractsRealModule,
   initialContractsState,
 } from './contracts';
@@ -461,6 +462,87 @@ describe('tick — SLA breach on outage close: penalty (1st) vs. repeat cancella
 
     const { state: next } = contractsRealModule.tick(state, makeCtx(baseGameState({ power: basePower(false) }), { tick: 100_000 }));
     expect(next.repPoints[SITE_A]).toBe(0); // clamped, never negative
+  });
+
+  // Review-round regression (post-T4.2): a 2-placement contract (every
+  // anchor has 2) whose placements suspend and resume TOGETHER on a shared
+  // cause (one row-breaker trip covering both racks) must evaluate breach
+  // ONCE, not once per closing placement — the bug this guards against
+  // jumped 0->2 breaches in a single tick, firing repeat-breach
+  // cancellation instantly and skipping the first-breach grace entirely.
+  test('a 2-placement contract whose placements suspend+resume together (same trip/restore ticks) increments breaches exactly once, no cancellation', () => {
+    const cId = contractId('anchor-pair-1');
+    const pIdA = placementId('anchor-pair-placement-a');
+    const pIdB = placementId('anchor-pair-placement-b');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ workloadClass: 'gpu', requiredTier: 'G1', slaUptimePct: 99.0 }),
+      acceptedAtTick: 0,
+      placements: [pIdA, pIdB],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: 'standard',
+      anchorBonusStars: 3,
+      anchorSignedTier: 'G1',
+    };
+    const placementA: Placement = { id: pIdA, contractId: cId, rackId: RACK_G1, suspended: false, suspendedReason: null };
+    const placementB: Placement = { id: pIdB, contractId: cId, rackId: RACK_G1_B, suspended: false, suspendedReason: null };
+    let state: ContractsState = { ...initialContractsState(), active: { [cId]: contract }, placements: { [pIdA]: placementA, [pIdB]: placementB } };
+
+    // RACK_G1 and RACK_G1_B share ROW_A (baseTopology) — one row-breaker
+    // trip suspends both placements in the same tick() call, and resetting
+    // it resumes both in the same tick() call too.
+    const trippedGs = baseGameState({ power: basePower(true) });
+    state = contractsRealModule.tick(state, makeCtx(trippedGs, { tick: 0 })).state;
+    expect(state.active[cId]?.outages).toHaveLength(2); // both opened together
+
+    // A long-enough outage (well beyond the 99% target over the trailing
+    // window) that both placements' outages close in the SAME tick() call.
+    const restoredGs = baseGameState({ power: basePower(false) });
+    const { state: resumed, events } = contractsRealModule.tick(state, makeCtx(restoredGs, { tick: 100_000 }));
+
+    expect(resumed.active[cId]?.breaches).toBe(1); // exactly 1, not 2
+    expect(resumed.active[cId]?.cancelled).toBe(false);
+    expect(resumed.active[cId]).toBeDefined(); // still active — not cancelled/removed
+    expect(events).toEqual([]); // no repeat-breach siblings — first breach is silent (live revenue penalty only)
+  });
+});
+
+describe('computeUptimePct — overlapping intervals are unioned, not summed (review-round regression)', () => {
+  test('two placements\' outages covering the identical window count as ONE window of downtime, not double', () => {
+    const now = 1000;
+    const singleOutage: OutageInterval[] = [{ placementId: placementId('p1'), startTick: 0, endTick: 500, slaExempt: false }];
+    const duplicatedOverlap: OutageInterval[] = [
+      { placementId: placementId('p1'), startTick: 0, endTick: 500, slaExempt: false },
+      { placementId: placementId('p2'), startTick: 0, endTick: 500, slaExempt: false }, // identical window, different placement
+    ];
+
+    const singleUptime = computeUptimePct(singleOutage, now);
+    const duplicatedUptime = computeUptimePct(duplicatedOverlap, now);
+
+    expect(duplicatedUptime).toBe(singleUptime); // union, not sum — a raw sum would halve uptime again
+    expect(singleUptime).toBeCloseTo(50); // 500 downtime / 1000 window
+  });
+
+  test('partially overlapping intervals merge to their union span, not their combined length', () => {
+    const now = 1000;
+    // [0,300) and [200,500) overlap on [200,300) — union is [0,500) = 500
+    // ticks; a raw sum would (incorrectly) count 300 + 300 = 600.
+    const overlapping: OutageInterval[] = [
+      { placementId: placementId('p1'), startTick: 0, endTick: 300, slaExempt: false },
+      { placementId: placementId('p2'), startTick: 200, endTick: 500, slaExempt: false },
+    ];
+    expect(computeUptimePct(overlapping, now)).toBeCloseTo(50); // (1000 - 500) / 1000 * 100
+  });
+
+  test('non-overlapping intervals still sum normally', () => {
+    const now = 1000;
+    const disjoint: OutageInterval[] = [
+      { placementId: placementId('p1'), startTick: 0, endTick: 100, slaExempt: false },
+      { placementId: placementId('p2'), startTick: 200, endTick: 300, slaExempt: false },
+    ];
+    expect(computeUptimePct(disjoint, now)).toBeCloseTo(80); // (1000 - 200) / 1000 * 100
   });
 });
 

@@ -178,20 +178,45 @@ export function tierMultiplier(tier: HardwareTier): number {
 }
 
 // §3.7: uptime % over the trailing window, computed from timestamped
-// outage intervals (never per-tick sampling). Shared by
-// selectIsSLAHealthy and the reducer's own breach-on-outage-close check
-// (note 4) so both use the exact same math.
+// outage intervals (never per-tick sampling). Shared by selectIsSLAHealthy
+// and the reducer's own breach-on-outage-close check (note 4) so both use
+// the exact same math.
+//
+// Review-round fix (post-T4.2): downtime is the UNION of the contract's
+// clipped outage intervals, not a raw sum — a multi-placement contract
+// (every anchor has 2) can have two placements' outages overlap in time
+// (e.g. one shared row-breaker trip suspends both racks together), and
+// summing raw interval lengths double-counts that shared window instead of
+// measuring the contract's actual (deduplicated) unavailable time. A raw
+// sum could push uptime below target from overlap alone, with no real
+// additional downtime having occurred.
 export function computeUptimePct(outages: readonly OutageInterval[], now: number): number {
   const windowStart = Math.max(0, now - BALANCE.sla.trailingWindowTicks);
   const windowLength = now - windowStart;
   if (windowLength <= 0) return 100;
 
-  const downtimeTicks = outages.reduce((total, outage) => {
-    if (outage.slaExempt) return total;
-    const start = Math.max(outage.startTick, windowStart);
-    const end = Math.min(outage.endTick ?? now, now);
-    return total + Math.max(0, end - start);
-  }, 0);
+  const clipped = outages
+    .filter((o) => !o.slaExempt)
+    .map((o) => ({ start: Math.max(o.startTick, windowStart), end: Math.min(o.endTick ?? now, now) }))
+    .filter((iv) => iv.end > iv.start)
+    .sort((a, b) => a.start - b.start);
+
+  let downtimeTicks = 0;
+  let mergedStart: number | null = null;
+  let mergedEnd = 0;
+  for (const iv of clipped) {
+    if (mergedStart === null) {
+      mergedStart = iv.start;
+      mergedEnd = iv.end;
+    } else if (iv.start <= mergedEnd) {
+      mergedEnd = Math.max(mergedEnd, iv.end);
+    } else {
+      downtimeTicks += mergedEnd - mergedStart;
+      mergedStart = iv.start;
+      mergedEnd = iv.end;
+    }
+  }
+  if (mergedStart !== null) downtimeTicks += mergedEnd - mergedStart;
 
   return ((windowLength - downtimeTicks) / windowLength) * 100;
 }
@@ -294,18 +319,13 @@ function openOutage(contract: ActiveContract, placement: Placement, reason: Plac
   return { contract: nextContract, placement: nextPlacement };
 }
 
-// Closes the most recent open outage on `placement` (resumes it) and, per
-// note 4, checks whether that close leaves the contract's trailing-window
-// SLA unhealthy — if so, increments `breaches`, and if this is a REPEAT
-// breach (>=2), cancels the contract and returns the sla.slaBreached +
-// incident.recorded sibling events.
-function closeOutage(
-  state: ContractsState,
-  contract: ActiveContract,
-  placement: Placement,
-  atTick: number,
-  siteId: SiteId | null,
-): { state: ContractsState; events: DomainEvent[] } {
+// Closes the most recent open outage on `placement` (resumes it) — pure
+// interval/placement update, NO breach evaluation. Split out from breach
+// evaluation (evaluateBreach, below) specifically so a caller closing
+// SEVERAL of a contract's placements in one pass (tick()'s live-poll loop,
+// step 4) can close them all first and evaluate breach exactly once — see
+// that review-round fix's comment on evaluateBreach.
+function closePlacementOutageOnly(contract: ActiveContract, placement: Placement, atTick: number): { contract: ActiveContract; placement: Placement } {
   const openIndex = [...contract.outages].reverse().findIndex((o) => o.placementId === placement.id && o.endTick === null);
   const outages =
     openIndex === -1
@@ -313,39 +333,70 @@ function closeOutage(
       : contract.outages.map((o, i) => (i === contract.outages.length - 1 - openIndex ? { ...o, endTick: atTick } : o));
 
   const resumedPlacement: Placement = { ...placement, suspended: false, suspendedReason: null };
-  let resumedContract: ActiveContract = { ...contract, outages };
+  return { contract: { ...contract, outages }, placement: resumedPlacement };
+}
 
-  const events: DomainEvent[] = [];
-  const nowUnhealthy = computeUptimePct(outages, atTick) < contract.offer.slaUptimePct;
-  let nextState = state;
-
-  if (nowUnhealthy) {
-    resumedContract = { ...resumedContract, breaches: resumedContract.breaches + 1 };
-
-    if (resumedContract.breaches >= 2) {
-      // Repeat breach — cancel, capped rep hit, contract.slaBreached + incident.recorded siblings (arch §2.10).
-      if (siteId) {
-        const points = state.repPoints[siteId] ?? 0;
-        nextState = { ...nextState, repPoints: { ...nextState.repPoints, [siteId]: Math.max(0, points - BALANCE.sla.repLossCapPerEvent) } };
-      }
-      // closeContract removes every one of the contract's placements
-      // (including this one) from state.placements — nothing further to do
-      // with resumedPlacement here, the contract is gone.
-      nextState = closeContract(nextState, resumedContract, 'cancelled', atTick, 0);
-      if (siteId) {
-        events.push({ kind: 'contract.slaBreached', contractId: contract.id, siteId });
-        events.push({ kind: 'incident.recorded', siteId, incidentKind: 'contract.slaBreached', severity: 'breach', refId: contract.id, atTick });
-      }
-      return { state: nextState, events };
-    }
+// Evaluates SLA breach for `contract` using its CURRENT outages array
+// (computeUptimePct already unions overlapping intervals, so it's correct
+// regardless of how many placements just closed). Per note 4: unhealthy ⇒
+// increments `breaches`; a REPEAT breach (>=2) cancels the contract and
+// returns the contract.slaBreached + incident.recorded sibling events.
+//
+// Review-round fix (post-T4.2): MUST be called at most once per contract
+// per tick. The bug this fixes: calling this once per CLOSING PLACEMENT
+// (the old closeOutage did, inline) double-increments `breaches` for any
+// multi-placement contract (every anchor has 2) whose placements suspend
+// and resume together on a shared cause (one row-breaker trip covering
+// both racks) — two closes in the same tick each independently saw
+// "unhealthy" and each incremented, jumping 0→2 breaches in a single tick
+// and firing repeat-breach cancellation instantly, skipping the
+// first-breach grace period entirely (defeats §8.4's anchor-rack
+// offline-failure containment). tick()'s step 4 now closes every placement
+// first, then calls this once per affected contract; applyEvent's
+// single-placement contracts.placementResumed path calls it once directly
+// (safe: alpha's founder-only serial labor means two placements of the
+// same contract can't currently complete via two simultaneous
+// applyEvent(contracts.placementResumed) calls in one settle pass).
+function evaluateBreach(state: ContractsState, contract: ActiveContract, atTick: number, siteId: SiteId | null): { state: ContractsState; events: DomainEvent[] } {
+  const nowUnhealthy = computeUptimePct(contract.outages, atTick) < contract.offer.slaUptimePct;
+  if (!nowUnhealthy) {
+    return { state: { ...state, active: { ...state.active, [contract.id]: contract } }, events: [] };
   }
 
-  nextState = {
-    ...nextState,
-    active: { ...nextState.active, [contract.id]: resumedContract },
-    placements: { ...nextState.placements, [placement.id]: resumedPlacement },
-  };
+  const bumped: ActiveContract = { ...contract, breaches: contract.breaches + 1 };
+  if (bumped.breaches < 2) {
+    return { state: { ...state, active: { ...state.active, [contract.id]: bumped } }, events: [] };
+  }
+
+  // Repeat breach — cancel, capped rep hit, contract.slaBreached + incident.recorded siblings (arch §2.10).
+  let nextState = state;
+  if (siteId) {
+    const points = state.repPoints[siteId] ?? 0;
+    nextState = { ...nextState, repPoints: { ...nextState.repPoints, [siteId]: Math.max(0, points - BALANCE.sla.repLossCapPerEvent) } };
+  }
+  nextState = closeContract(nextState, bumped, 'cancelled', atTick, 0);
+
+  const events: DomainEvent[] = [];
+  if (siteId) {
+    events.push({ kind: 'contract.slaBreached', contractId: contract.id, siteId });
+    events.push({ kind: 'incident.recorded', siteId, incidentKind: 'contract.slaBreached', severity: 'breach', refId: contract.id, atTick });
+  }
   return { state: nextState, events };
+}
+
+// applyEvent's single-placement-close path: close, then evaluate
+// immediately (see evaluateBreach's comment on why this call site doesn't
+// need batching).
+function closeOutage(
+  state: ContractsState,
+  contract: ActiveContract,
+  placement: Placement,
+  atTick: number,
+  siteId: SiteId | null,
+): { state: ContractsState; events: DomainEvent[] } {
+  const closed = closePlacementOutageOnly(contract, placement, atTick);
+  const withPlacement: ContractsState = { ...state, placements: { ...state.placements, [placement.id]: closed.placement } };
+  return evaluateBreach(withPlacement, closed.contract, atTick, siteId);
 }
 
 // --- Board offer generation (deterministic; §3.7) ---
@@ -471,7 +522,12 @@ export const contractsRealModule: DomainModule<ContractsState> = {
     //    contracts.placementResumed event, applyEvent below — this poll is
     //    the self-healing path for both suspension causes, and the event
     //    path additionally covers 'move', which has no independent live
-    //    signal here).
+    //    signal here). Closing is separated from breach evaluation
+    //    (evaluateBreach) so a contract with several placements closing
+    //    together in this same pass (every anchor has 2) gets evaluated
+    //    exactly once, not once per closing placement — see
+    //    evaluateBreach's own comment for the double-count bug this fixes.
+    const contractsToEvaluate = new Set<ContractId>();
     for (const placement of Object.values(next.placements)) {
       const contract = next.active[placement.contractId];
       if (!contract || contract.cancelled) continue;
@@ -495,11 +551,23 @@ export const contractsRealModule: DomainModule<ContractsState> = {
           placements: { ...next.placements, [placement.id]: opened.placement },
         };
       } else if (!shouldBeSuspended && placement.suspended && placement.suspendedReason !== 'move') {
-        const site = ctx.selectors.topology.selectSiteOfRack(ctx.prevState, placement.rackId);
-        const result = closeOutage(next, contract, placement, ctx.tick, site);
-        next = result.state;
-        events.push(...result.events);
+        const closed = closePlacementOutageOnly(contract, placement, ctx.tick);
+        next = {
+          ...next,
+          active: { ...next.active, [contract.id]: closed.contract },
+          placements: { ...next.placements, [placement.id]: closed.placement },
+        };
+        contractsToEvaluate.add(contract.id);
       }
+    }
+
+    for (const cId of contractsToEvaluate) {
+      const contract = next.active[cId];
+      if (!contract) continue; // defensive; can't happen — evaluateBreach only removes on repeat breach, and each contract is only queued once
+      const site = siteOfContract(next, ctx, contract);
+      const result = evaluateBreach(next, contract, ctx.tick, site);
+      next = result.state;
+      events.push(...result.events);
     }
 
     // 5. Rep accrual (1 pt / active-clean-rack-day) at the day boundary.
