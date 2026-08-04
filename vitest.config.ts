@@ -35,7 +35,12 @@ export default defineConfig({
           // any other Preact component, so their tests need jsdom too —
           // uPlot itself is mocked per-test-file (vi.mock('uplot', ...)),
           // never actually invoked against jsdom's absent canvas support.
-          include: ['src/ui/**/*.test.{ts,tsx}', 'src/charts/**/*.test.{ts,tsx}'],
+          // 'src/audio/**' added by task-T6.8-brief.md: sfx.ts's arming
+          // mechanism listens for real `document` pointerdown/keydown
+          // gesture events — needs jsdom's `document` global, same as any
+          // other DOM-touching test; AudioContext itself is mocked
+          // per-test-file (vi.stubGlobal('AudioContext', ...)).
+          include: ['src/ui/**/*.test.{ts,tsx}', 'src/charts/**/*.test.{ts,tsx}', 'src/audio/**/*.test.{ts,tsx}'],
           environment: 'jsdom',
           setupFiles: ['./src/ui/test-setup.ts'],
         },
@@ -50,7 +55,7 @@ export default defineConfig({
           // runnable by the same `npm test`/`npm run test:coverage` as
           // everything else.
           include: ['src/**/*.test.{ts,tsx}', 'tests/**/*.test.{ts,tsx}'],
-          exclude: ['src/ui/**', 'src/charts/**'],
+          exclude: ['src/ui/**', 'src/charts/**', 'src/audio/**'],
           environment: 'node',
         },
       },
