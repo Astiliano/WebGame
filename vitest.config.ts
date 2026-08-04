@@ -21,6 +21,10 @@ export default defineConfig({
         'src/core/**': { lines: 90 },
       },
     },
+    typecheck: {
+      enabled: true,
+      include: ['**/*.test-d.ts'],
+    },
     projects: [
       {
         extends: true,
