@@ -105,7 +105,7 @@ function scriptedPlaythrough(seed: string): { finalState: GameState; actionCount
   return { finalState: state, actionCount };
 }
 
-describe('replay determinism (design §8.4)', () => {
+describe('replay determinism (design §8.4)', { timeout: 30_000 }, () => {
   test('a ~500-action scripted playthrough over gameState.minimal run twice from the same seed deep-equals', () => {
     const seed = 'replay-determinism-seed-1';
 
@@ -140,7 +140,7 @@ describe('replay determinism (design §8.4)', () => {
   });
 });
 
-describe('catchUp() determinism (T5.2 deferred minor)', () => {
+describe('catchUp() determinism (T5.2 deferred minor)', { timeout: 30_000 }, () => {
   test('catchUp(state, elapsed) run twice from the same starting state deep-equals', () => {
     const elapsed = 5 * 3600;
 

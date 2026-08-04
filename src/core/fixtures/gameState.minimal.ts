@@ -175,7 +175,11 @@ export const gameStateMinimal: GameState = {
     unlockedTiers: ['AC1'],
     lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
     overTempRooms: {},
-    nextAssetSeq: 1,
+    // 2, not 1: purchased-asset ids mint as `rack-<tier>-<seq>` (assets.ts),
+    // and this fixture's installed rack is hardcoded 'rack-ac1-1' — seq 1
+    // would let the first purchase overwrite it (same collision new-game.ts
+    // fixed in I5's first-hour regression round).
+    nextAssetSeq: 2,
   },
   // power/thermal recompute their whole state fresh from selectors every
   // tick() (domains/power.ts, domains/thermal.ts) — starting from their

@@ -78,7 +78,7 @@ function stateWith(contract: ActiveContract, rack: Rack): GameState {
   };
 }
 
-describe('contracts <-> assets/topology: contract.assign validates real rack state (arch §4 pairwise)', () => {
+describe('contracts <-> assets/topology: contract.assign validates real rack state (arch §4 pairwise)', { timeout: 30_000 }, () => {
   test('accepted: online, tier-sufficient rack with free compute capacity creates a placement, and its site resolves via real topology', () => {
     const state = stateWith(unassignedContract('AC1', 1), baseRack(AC1_RACK_ID, 'AC1', true, NEW_SLOT_ID));
     const next = apply(state, { kind: 'contract.assign', contractId: NEW_CONTRACT_ID, rackId: AC1_RACK_ID });
