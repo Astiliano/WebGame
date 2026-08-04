@@ -21,7 +21,7 @@ import { catchUp } from '@core/catchup';
 import { BALANCE } from '@core/balance';
 import { initialAssetsState } from '@core/domains/assets';
 import { initialPowerState, type DrInterval } from '@core/domains/power';
-import { gameStateMinimal, MINIMAL_SITE_ID } from '@core/fixtures/gameState.minimal';
+import { gameStateMinimal, MINIMAL_ROW_ID, MINIMAL_SITE_ID } from '@core/fixtures/gameState.minimal';
 import { coolingUnitId, roomId, siteId } from '@core/ids';
 import { tick } from '@core/reducer';
 import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
@@ -174,5 +174,48 @@ describe('power x catchup pairwise — a real catchUp() across a whole DR interv
     expect(coarseDrPaymentsCents).toBeGreaterThan(0); // sanity: not a vacuous 0 === 0 pass
     expect(fineDrPaymentsCents).toBeGreaterThan(0);
     expect(coarseDrPaymentsCents).toBeCloseTo(fineDrPaymentsCents, 6);
+  });
+});
+
+// task-B2.3-brief.md Step 1's last required test: "works through catch-up
+// (real catchUp() with tripped row + tier-3 site)". power.test.ts (domain-
+// owned tests) hand-assembles TickContext and calls powerRealModule.tick()
+// directly, tick-by-tick — it never proves the staggered restart survives a
+// real event-jump span, where catchUp() may call tick() sparsely (or not at
+// all, for a while) rather than once per tick. Same "drive the real
+// mechanism" rationale as the other tests in this file.
+describe('power x catchup pairwise — Orchestration staggered breaker auto-restart survives a real catchUp() (task-B2.3-brief.md)', () => {
+  test('a tripped row on a tier-3 site ends fully restored (breaker reset, draw > 0) after a real catchUp()', () => {
+    const trippedTier3State: GameState = {
+      ...gameStateMinimal,
+      power: { ...gameStateMinimal.power, rowDraw: { [MINIMAL_ROW_ID]: { instantaneousMW: 0, breakerTripped: true } } },
+      verdigris: { perSite: { [MINIMAL_SITE_ID]: { tier: 3, trial: null } } },
+    };
+
+    // Past BALANCE.catchup.fineResolutionSeconds (3600) — exercises both the
+    // fine-resolution (one real tick() per second) and event-jump phases,
+    // not just the trivially-always-real-ticking fine window. The fixture's
+    // single placement (gameStateMinimal's starter contract, tiny 0.3 MW
+    // draw against a generously-sized starter row breaker) is comfortably
+    // admitted on the very first tick() call regardless of phase, so this
+    // is a wiring/end-to-end check, not a multi-window stagger stress test
+    // (power.test.ts's own multi-placement fixture already covers exact
+    // per-window pacing directly against powerRealModule.tick()).
+    const { state: after } = catchUp(trippedTier3State, 5000);
+
+    expect(after.power.rowDraw[MINIMAL_ROW_ID]?.breakerTripped).toBe(false);
+    expect(after.power.rowDraw[MINIMAL_ROW_ID]?.instantaneousMW).toBeGreaterThan(0);
+  });
+
+  test('tier < 3 (the default, no verdigris purchase): the same tripped row stays tripped through the identical real catchUp() span', () => {
+    const trippedTier0State: GameState = {
+      ...gameStateMinimal,
+      power: { ...gameStateMinimal.power, rowDraw: { [MINIMAL_ROW_ID]: { instantaneousMW: 0, breakerTripped: true } } },
+    };
+
+    const { state: after } = catchUp(trippedTier0State, 5000);
+
+    expect(after.power.rowDraw[MINIMAL_ROW_ID]?.breakerTripped).toBe(true);
+    expect(after.power.rowDraw[MINIMAL_ROW_ID]?.instantaneousMW).toBe(0);
   });
 });

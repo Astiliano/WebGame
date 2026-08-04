@@ -277,6 +277,64 @@ function siteOfRow(ctx: TickContext, row: RowLike): SiteId | null {
   return ctx.selectors.topology.selectSiteForRoom(ctx.prevState, row.roomId);
 }
 
+// ============================================================================
+// Orchestration staggered breaker auto-restart (task-B2.3-brief.md, §3.4/§3.10)
+// ============================================================================
+
+// Candidates for the tier-3 staggered auto-restart: every placement plugged
+// into `row`'s online racks, INCLUDING ones contracts currently reports
+// `suspended` for reason 'breakerTrip' — which is every placement on a
+// still-tripped row, by construction (contracts.tick()'s live poll is driven
+// by this exact row's `breakerTripped` flag in ctx.prevState, so as long as
+// this domain keeps that flag true through the whole recovery, contracts
+// keeps the whole row suspended). Deliberately NOT rowPlacements() above —
+// that function's `placement.suspended` filter is exactly what would make
+// it return nothing for a still-tripped row. Only a placement suspended for
+// 'move' (physically mid-relocation, unrelated to the trip) is excluded —
+// it can't draw regardless of the breaker's state. `selectPlacementsForRack`
+// is sorted by id (selectors/contracts.ts), so this is a stable, deterministic
+// restart order across ticks.
+function rowRestartCandidates(ctx: TickContext, row: RowLike): PlacementId[] {
+  const ids: PlacementId[] = [];
+  for (const slot of ctx.selectors.topology.selectSlotsForRow(ctx.prevState, row.id)) {
+    if (!slot.rackId) continue;
+    const rack = ctx.selectors.assets.selectRack(ctx.prevState, slot.rackId);
+    if (!rack?.online) continue;
+    for (const placement of ctx.selectors.contracts.selectPlacementsForRack(ctx.prevState, slot.rackId)) {
+      if (placement.suspendedReason === 'move') continue;
+      ids.push(placement.id);
+    }
+  }
+  return ids;
+}
+
+// Surge-multiplied, DR-UNCURTAILED draw for one placement at `tick` — the
+// staggered auto-restart's admission check (recorded decision,
+// task-B2.3-brief.md): a restart admitted using the DR-curtailed draw could
+// exceed the breaker limit the instant an active interval ends and draw
+// unscales back to full, so admission is checked conservatively against the
+// FULL draw regardless of any currently-active curtailment. Unlike
+// placementDrawMW above (which both tick()'s normal per-placement pass and
+// applyAction(breaker.reset)'s own projection deliberately DO scale by
+// curtailment — that's the real, currently-billed draw), this is only ever
+// used for the admission gate, never for what's actually committed to
+// rowDraw/energyBilledCents.
+function unscaledRestartDrawMW(ctx: TickContext, placementId: PlacementId, tick: number, surging: boolean): number {
+  return baseDrawMW(ctx, placementId, tick) * (surging ? SURGE_MULTIPLIER : 1);
+}
+
+// The power.breakerReset + incident.resolved(breaker.tripped) sibling pair a
+// row emits at full restore — shared by applyAction's manual breaker.reset
+// below and tick()'s tier-3 staggered auto-restart, so the two paths can
+// never drift apart on event shape (task-B2.3-brief.md: "emitting the same
+// power.breakerReset + incident.resolved pair as a manual reset").
+function breakerResetEvents(rowId: RowId): DomainEvent[] {
+  return [
+    { kind: 'power.breakerReset', rowId },
+    { kind: 'incident.resolved', incidentKind: 'breaker.tripped', refId: rowId },
+  ];
+}
+
 function breakerTrippedIncident(ctx: TickContext, siteId: SiteId, rowId: RowId): DomainEvent {
   return { kind: 'incident.recorded', siteId, incidentKind: 'breaker.tripped', severity: 'warn', refId: rowId, atTick: ctx.tick };
 }
@@ -419,14 +477,145 @@ export const powerRealModule: DomainModule<PowerState> = {
           const wasTripped = state.rowDraw[row.id]?.breakerTripped ?? false;
 
           if (wasTripped) {
-            // An open breaker draws nothing — every row placement's draw
-            // stays suspended at 0 until a manual breaker.reset (§3.4;
-            // Orchestration's auto-staggered-restart, design §3.4/§3.10, is
-            // deferred to Beta with Orchestration itself — task-T2.2-brief.md
-            // recorded decision: it adds no state/action shape to the save
-            // schema, purely tick behavior, so deferral carries no migration
-            // risk and R15's types-real-from-day-one rule isn't implicated).
-            nextRowDraw[row.id] = { instantaneousMW: 0, breakerTripped: true };
+            const automationEnabled = ctx.selectors.verdigris.selectAutomationEnabled(ctx.prevState, siteId);
+
+            if (!automationEnabled) {
+              // Tier < 3: fully manual (alpha's original behavior,
+              // untouched) — an open breaker draws nothing until a
+              // player-issued breaker.reset.
+              nextRowDraw[row.id] = { instantaneousMW: 0, breakerTripped: true };
+              continue;
+            }
+
+            // Beta B2.3 (§3.4/§3.10, closes the alpha's recorded T2.2
+            // deferral): Orchestration (verdigris tier >= 3) auto-restarts
+            // this row's placements one per BALANCE.surge.durationTicks
+            // window, staggered so the row's projected draw never re-trips
+            // the breaker. Reuses `state.surges` itself as the "already
+            // restarted this recovery" tracking set — no new PowerState
+            // field, so no save migration is needed (global-constraints.md's
+            // migration table doesn't list this task). A restarted
+            // placement's entry is pushed exactly like any other fresh
+            // restart in this file (applyAction's manual reset below, the
+            // normal per-row loop above) — dropped only by not being
+            // re-pushed, which for a still-tripped row only happens if the
+            // placement stops being a candidate at all (its rack goes
+            // offline, or the underlying contract/placement is gone).
+            const candidates = rowRestartCandidates(ctx, row);
+
+            // Fix round 1 (reviewer-caught bug): on the very tick a row
+            // NATURALLY trips, the plain per-placement loop below pushes a
+            // fresh/continuing SurgeWindow entry for EVERY one of its
+            // placements BEFORE `breakerTripped` is even computed — so on
+            // the very next tick (the first observation of `wasTripped`,
+            // right here), `existingSurgeByPlacement` still holds an entry
+            // for every candidate, none of which represents a genuine
+            // restart. Naively trusting presence-in-surges as "already
+            // restored" would count all of them at once, admit nothing
+            // further, and recommit the exact over-limit draw that just
+            // tripped the breaker — zero staggering, zero limit check, one
+            // tick after the trip.
+            //
+            // Detected without any new persisted state (no PowerState field,
+            // no migration): this branch's own admission gate guarantees a
+            // COMMITTED `instantaneousMW` is never > row.breakerLimitMW once
+            // recovery has taken any action at all on this trip episode
+            // (every admission below is checked against the limit before
+            // being committed) — so `state.rowDraw[row.id]` still holding an
+            // over-limit value is unambiguous proof recovery hasn't
+            // processed this episode yet, and every existing surge entry
+            // for this row's candidates must be a pre-trip leftover, not
+            // evidence of a genuine restart. (Considered instead not
+            // pushing the trip tick's own entries into nextSurges below —
+            // but that would change the trip tick's OWN surge-window
+            // behavior, which predates this task and has its own passing
+            // alpha test/comment ["the tripping tick itself still walked
+            // placements... so a surge window opens same as any other fresh
+            // start"] — this guard leaves that alone and only changes how
+            // THIS branch interprets what it finds.)
+            //
+            // Fix round 2 adjudication (ACCEPT AS INTENDED, not a bug): this
+            // same guard also fires mid-recovery if the ALREADY-restored
+            // subset's own pattern-cycled draw (§3.1's periodic
+            // patterns.inference/batch/etc — nothing to do with a NEW
+            // admission) drifts back above the limit on its own — e.g. a
+            // placement admitted during a pattern trough later drawing more
+            // once the cycle rises, with no new candidate involved at all.
+            // When that happens, this guard reads the resulting over-limit
+            // `instantaneousMW` exactly like a fresh trip's leftover state,
+            // wipes `restoredIds`, and re-staggers the WHOLE row from
+            // scratch (shedding to at most one admission next tick, and to
+            // zero for as long as the drifted-up load keeps rejecting the
+            // first candidate). This is intentional, not a flap to
+            // suppress: it's load-shedding on a row that is, right now,
+            // genuinely over its limit — the conservative direction. The
+            // alternative (an episode-scoped signal immune to this kind of
+            // drift, e.g. persisted "trip episode start tick" state) would
+            // keep recommitting that same over-limit set unconditionally
+            // every tick instead, which is strictly worse: it never sheds
+            // load and never re-checks the limit until the NEXT genuinely
+            // new admission. Recovery still converges once the pattern
+            // dips back under the limit (power.test.ts's mid-recovery
+            // drift-flap stress test proves this end to end against the
+            // real pattern machinery, not a hand-computed shortcut).
+            const recoveryAlreadyUnderway = (state.rowDraw[row.id]?.instantaneousMW ?? 0) <= row.breakerLimitMW;
+            const restoredIds = recoveryAlreadyUnderway ? candidates.filter((id) => existingSurgeByPlacement.has(id)) : [];
+            const restoredSet = new Set(restoredIds);
+            const pending = candidates.filter((id) => !restoredSet.has(id));
+
+            // Gate: a full surge window must elapse after the LAST admission
+            // before the next one is considered — except the very first,
+            // which is eligible immediately ("restart begins next tick",
+            // brief: the very next tick() call that observes this row
+            // tripped under tier-3 automation IS that first opportunity).
+            let lastRestartTick: number | null = null;
+            for (const id of restoredIds) {
+              const startedAtTick = existingSurgeByPlacement.get(id)?.startedAtTick;
+              if (startedAtTick !== undefined && (lastRestartTick === null || startedAtTick > lastRestartTick)) {
+                lastRestartTick = startedAtTick;
+              }
+            }
+            const eligible = pending.length > 0 && (lastRestartTick === null || ctx.tick >= lastRestartTick + SURGE_DURATION_TICKS);
+
+            let admitted: PlacementId | null = null;
+            const candidate = eligible ? pending[0] : undefined;
+            if (candidate !== undefined) {
+              // Conservative admission check (recorded decision,
+              // task-B2.3-brief.md): projected with the UNSCALED draw (surge
+              // multiplier on the FULL, DR-uncurtailed draw) for every
+              // placement that would be drawing right after this one joins —
+              // already-restored placements at their own real (possibly no
+              // longer surging) state, plus the candidate freshly surging.
+              // Using the actual (possibly DR-curtailed) draw here would
+              // under-project during an active DR interval and could exceed
+              // the limit the instant that interval ends and draw unscales
+              // back to full — see unscaledRestartDrawMW's own comment.
+              let projected = 0;
+              for (const id of restoredIds) {
+                const startedAtTick = existingSurgeByPlacement.get(id)?.startedAtTick ?? ctx.tick;
+                const surging = ctx.tick - startedAtTick < SURGE_DURATION_TICKS;
+                projected += unscaledRestartDrawMW(ctx, id, ctx.tick, surging);
+              }
+              projected += unscaledRestartDrawMW(ctx, candidate, ctx.tick, true); // freshly restarting -> always surging
+              if (projected <= row.breakerLimitMW) admitted = candidate;
+            }
+
+            const activeIds = admitted === null ? restoredIds : [...restoredIds, admitted];
+
+            let rowMW = 0;
+            for (const id of activeIds) {
+              const startedAtTick = id === admitted ? ctx.tick : (existingSurgeByPlacement.get(id)?.startedAtTick ?? ctx.tick);
+              const surging = ctx.tick - startedAtTick < SURGE_DURATION_TICKS;
+              nextSurges.push({ placementId: id, startedAtTick });
+              rowMW += placementDrawMW(state, ctx, id, siteId, ctx.tick, surging);
+            }
+
+            const fullyRestored = activeIds.length === candidates.length;
+            nextRowDraw[row.id] = { instantaneousMW: rowMW, breakerTripped: !fullyRestored };
+            siteMW += rowMW;
+            energyDeltaCents += rowMW * centsPerMWTick;
+            if (fullyRestored) events.push(...breakerResetEvents(row.id));
+
             continue;
           }
 
@@ -566,11 +755,7 @@ export const powerRealModule: DomainModule<PowerState> = {
       surges: [...preservedSurges, ...freshSurges],
     };
 
-    const events: DomainEvent[] = [
-      { kind: 'power.breakerReset', rowId },
-      { kind: 'incident.resolved', incidentKind: 'breaker.tripped', refId: rowId },
-    ];
-    return { state: nextState, events };
+    return { state: nextState, events: breakerResetEvents(rowId) };
   },
 
   // power.rackDrawZeroed (arch §2.10 "Rack fails" row): a same-tick
