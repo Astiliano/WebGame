@@ -104,7 +104,6 @@ describe('modules registry', () => {
     expect(mod.advanceContinuous(stubOnlyState.verdigris, 0, 100, ctx)).toBe(stubOnlyState.verdigris);
   });
 
-<<<<<<< HEAD
   test('topology module is real: tick/advanceContinuous identity on an empty state, but not the same function as the stub', () => {
     const ctx = makeTickContext(stubOnlyState);
     const mod = modules.topology;
