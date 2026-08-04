@@ -18,6 +18,8 @@ const context = await browser.newContext({ viewport: { width: 1440, height: 900 
 
 let page = await context.newPage();
 await page.goto(`${BASE_URL}?debug=1`, { waitUntil: 'networkidle' });
+// `localStorage` resolves in the page context, not this Node script.
+/* global localStorage */
 await page.evaluate(() => localStorage.clear());
 await page.reload({ waitUntil: 'networkidle' });
 await page.waitForSelector('.vg-app', { timeout: 15000 });
