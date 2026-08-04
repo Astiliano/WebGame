@@ -115,7 +115,11 @@ const COOLING_CONDITION_DECAY_PER_ONLINE_TICK = 1 / 864_000;
 // price (verified against balance.ts: AC1 800_000→80_000, G1
 // 2_100_000→210_000) — applying that same ratio to cooling's purchase price
 // gives a documented, consistent placeholder.
-const COOLING_REPAIR_COST_CENTS = Math.round(BALANCE.site1.coolingUnitCents * 0.1);
+// Exported (T6.7-review-fix-2) so UI bulk-action call sites (AssetLedger)
+// can dispatch a cooling repair with the identical cost this domain module
+// itself uses for cooling.failed's repairJobRequested — the same relationship
+// BALANCE.tiers[tier].repairCostCents already has with rack repairs.
+export const COOLING_REPAIR_COST_CENTS = Math.round(BALANCE.site1.coolingUnitCents * 0.1);
 
 // No BALANCE field rates a newly-purchased cooling unit's capacity either.
 // 8MW matches the smaller of the two hand-authored task-T1.3-brief.md

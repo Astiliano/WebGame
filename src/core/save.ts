@@ -227,6 +227,23 @@ export function saveToStorage(state: GameState): boolean {
   }
 }
 
+// Reset-game support (task-T6.7-brief.md's SettingsPanel): clears the
+// persisted save so the next boot starts fresh. Kept here rather than
+// exporting STORAGE_KEY itself — save.ts stays the ONLY code that knows
+// the literal storage key, per this file's own header contract.
+export function clearStorage(): void {
+  try {
+    globalThis.localStorage.removeItem(STORAGE_KEY);
+  } catch (err) {
+    logger.warn(
+      'save',
+      { reason: err instanceof Error ? err.message : String(err) },
+      'clearStorage failed (storage unavailable) — nothing to clear or already inaccessible',
+      0,
+    );
+  }
+}
+
 export function loadFromStorage(registry: Registry = modules): GameState | null {
   try {
     const json = globalThis.localStorage.getItem(STORAGE_KEY);

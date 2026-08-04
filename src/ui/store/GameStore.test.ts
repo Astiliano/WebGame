@@ -150,6 +150,102 @@ describe('createStore', () => {
       expect(store.getState().meta.tick).toBe(1);
     });
   });
+
+  describe('action log (task-T6.7-brief.md, opt-in, leak-free)', () => {
+    it('is empty and records nothing until enableActionLog() is called', () => {
+      const store = createStore(freshState());
+      expect(store.getActionLog()).toEqual([]);
+
+      store.dispatch(purchaseTierAction(1));
+
+      expect(store.getActionLog()).toEqual([]); // still off — dispatch happened, but nothing recorded
+    });
+
+    it('records every dispatched action, in order, once enabled', () => {
+      const store = createStore(freshState());
+      store.enableActionLog();
+
+      store.dispatch(purchaseTierAction(1));
+      store.dispatch(purchaseTierAction(2));
+
+      expect(store.getActionLog()).toEqual([purchaseTierAction(1), purchaseTierAction(2)]);
+    });
+
+    it('does not record tickOnce()/replaceState() — only dispatch()', () => {
+      const store = createStore(freshState());
+      store.enableActionLog();
+
+      store.tickOnce();
+      store.replaceState(store.getState());
+
+      expect(store.getActionLog()).toEqual([]);
+    });
+
+    it('enableActionLog() is idempotent — calling it twice does not reset an in-progress log', () => {
+      const store = createStore(freshState());
+      store.enableActionLog();
+      store.dispatch(purchaseTierAction(1));
+      store.enableActionLog();
+
+      expect(store.getActionLog()).toEqual([purchaseTierAction(1)]);
+    });
+
+    it('getActionLog() returns a snapshot copy, not a live reference callers can mutate', () => {
+      const store = createStore(freshState());
+      store.enableActionLog();
+      store.dispatch(purchaseTierAction(1));
+
+      const log = store.getActionLog();
+      expect(log).not.toBe(store.getActionLog());
+    });
+
+    it('disableActionLog() stops recording and clears the log — symmetric with enableActionLog()', () => {
+      const store = createStore(freshState());
+      store.enableActionLog();
+      store.dispatch(purchaseTierAction(1));
+
+      store.disableActionLog();
+
+      expect(store.getActionLog()).toEqual([]);
+      expect(store.getDroppedActionCount()).toBe(0);
+
+      store.dispatch(purchaseTierAction(2)); // dispatched while disabled again
+      expect(store.getActionLog()).toEqual([]);
+    });
+
+    it('getDroppedActionCount() is 0 while the log has not yet hit its cap', () => {
+      const store = createStore(freshState());
+      store.enableActionLog();
+      store.dispatch(purchaseTierAction(1));
+
+      expect(store.getDroppedActionCount()).toBe(0);
+    });
+
+    // ACTION_LOG_CAP boundary (T6.7-review-fix-1): the log is a fixed-size
+    // ring buffer, not an unboundedly growing array — once full, the
+    // OLDEST entry is overwritten first (ring semantics), and every
+    // overwrite increments droppedCount so a downloaded replay bundle can
+    // honestly report how much of the session it's missing.
+    it('caps at ACTION_LOG_CAP entries, drops the oldest first, and reports droppedCount', () => {
+      const ACTION_LOG_CAP = 10_000;
+      const store = createStore(freshState());
+      store.enableActionLog();
+
+      const overflowBy = 3;
+      for (let tier = 1; tier <= ACTION_LOG_CAP + overflowBy; tier++) {
+        store.dispatch(purchaseTierAction(((tier % 3) + 1) as 1 | 2 | 3));
+      }
+
+      const log = store.getActionLog();
+      expect(log.length).toBe(ACTION_LOG_CAP);
+      expect(store.getDroppedActionCount()).toBe(overflowBy);
+      // The first `overflowBy` dispatched actions (tiers 1..overflowBy,
+      // i.e. tier values (1%3)+1=2, (2%3)+1=3, (3%3)+1=1) were the ones
+      // dropped — the surviving oldest entry is dispatch #(overflowBy+1).
+      const expectedOldestTier = ((overflowBy + 1) % 3) + 1;
+      expect(log[0]).toEqual(purchaseTierAction(expectedOldestTier as 1 | 2 | 3));
+    }, 10_000);
+  });
 });
 
 describe('useGameSelector', () => {
