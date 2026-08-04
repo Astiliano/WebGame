@@ -264,6 +264,7 @@ export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: num
       <label class="vg-asset-ledger-type-filter">
         Type
         <select
+          class="vg-select"
           data-testid="asset-ledger-type-filter"
           value={typeFilter}
           onChange={(event) => {
@@ -279,10 +280,10 @@ export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: num
       </label>
 
       <div class="vg-asset-ledger-bulk-actions">
-        <button type="button" data-testid="bulk-maintain" disabled={selected.size === 0} onClick={bulkMaintain} onKeyDown={onActivateKey(bulkMaintain)}>
+        <button type="button" class="vg-btn" data-testid="bulk-maintain" disabled={selected.size === 0} onClick={bulkMaintain} onKeyDown={onActivateKey(bulkMaintain)}>
           Maintain Selected
         </button>
-        <button type="button" data-testid="bulk-repair" disabled={selected.size === 0} onClick={bulkRepair} onKeyDown={onActivateKey(bulkRepair)}>
+        <button type="button" class="vg-btn" data-testid="bulk-repair" disabled={selected.size === 0} onClick={bulkRepair} onKeyDown={onActivateKey(bulkRepair)}>
           Repair Selected
         </button>
         {/* Summed cost of the current selection's Repair dispatch — racks
@@ -292,7 +293,7 @@ export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: num
         <span class="vg-mono" data-testid="bulk-repair-total-cost">
           ${(selectedRepairCostCents / 100).toFixed(2)}
         </span>
-        <button type="button" data-testid="bulk-resell" disabled={selected.size === 0} onClick={bulkResell} onKeyDown={onActivateKey(bulkResell)}>
+        <button type="button" class="vg-btn" data-testid="bulk-resell" disabled={selected.size === 0} onClick={bulkResell} onKeyDown={onActivateKey(bulkResell)}>
           Resell Selected
         </button>
       </div>

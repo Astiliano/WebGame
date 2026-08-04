@@ -189,6 +189,7 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
                 {breakerTripped && data.siteId !== null && (
                   <button
                     type="button"
+                    class="vg-btn"
                     data-scene-action="resetBreaker"
                     data-testid={`reset-breaker-${row.id}`}
                     onClick={handleResetBreaker(row.id)}
@@ -213,6 +214,7 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
                       <>
                         <button
                           type="button"
+                          class="vg-btn"
                           data-scene-action="repair"
                           data-testid={`repair-${rack.id}`}
                           onClick={handleRepair(rack, data.siteId)}
@@ -222,6 +224,7 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
                         </button>
                         <button
                           type="button"
+                          class="vg-btn"
                           data-scene-action="maintain"
                           data-testid={`maintain-${rack.id}`}
                           onClick={handleMaintain(rack.id, data.siteId)}
@@ -233,6 +236,7 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
                     )}
                     <button
                       type="button"
+                      class="vg-btn"
                       data-scene-action="move"
                       data-testid={`move-${rack.id}`}
                       disabled={!firstEmptySlot}
@@ -244,6 +248,7 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
                     {isHazardous(assetVisualState(rack)) && (
                       <button
                         type="button"
+                        class="vg-btn"
                         data-scene-action="acknowledge"
                         data-testid={`acknowledge-${rack.id}`}
                         onClick={handleAcknowledge('rack.failed', rack.id)}
@@ -264,6 +269,7 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
                     {data.siteId !== null && (
                       <button
                         type="button"
+                        class="vg-btn"
                         data-scene-action="install"
                         data-testid={`install-${slot.id}`}
                         disabled={data.storageRacks.length === 0}
@@ -289,6 +295,7 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
               {data.siteId !== null && (
                 <button
                   type="button"
+                  class="vg-btn"
                   data-scene-action="maintain"
                   data-testid={`maintain-${unit.id}`}
                   onClick={handleMaintain(unit.id, data.siteId)}
@@ -300,6 +307,7 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
               {isHazardous(assetVisualState(unit)) && (
                 <button
                   type="button"
+                  class="vg-btn"
                   data-scene-action="acknowledge"
                   data-testid={`acknowledge-${unit.id}`}
                   onClick={handleAcknowledge('cooling.failed', unit.id)}

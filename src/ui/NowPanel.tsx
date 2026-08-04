@@ -104,6 +104,7 @@ export function NowPanel({ siteId }: { siteId: SiteId }) {
               <span>{workOrderCopy(job)}</span>
               <button
                 type="button"
+                class="vg-btn"
                 data-testid={`snooze-blocked-job-${job.id}`}
                 onClick={snooze(`blocked-job:${job.id}`)}
                 onKeyDown={onActivateKey(snooze(`blocked-job:${job.id}`))}
@@ -126,6 +127,7 @@ export function NowPanel({ siteId }: { siteId: SiteId }) {
               <span>{envelopeCategoryLabel(category)} envelope over cap — reallocate?</span>
               <button
                 type="button"
+                class="vg-btn"
                 data-testid={`snooze-envelope-${category}`}
                 onClick={snooze(`envelope:${category}`)}
                 onKeyDown={onActivateKey(snooze(`envelope:${category}`))}
@@ -148,6 +150,7 @@ export function NowPanel({ siteId }: { siteId: SiteId }) {
               <span>{offerLabel(offer)} — expiring soon</span>
               <button
                 type="button"
+                class="vg-btn"
                 data-testid={`snooze-expiring-offer-${offer.id}`}
                 onClick={snooze(`expiring-offer:${offer.id}`)}
                 onKeyDown={onActivateKey(snooze(`expiring-offer:${offer.id}`))}
@@ -187,6 +190,7 @@ export function NowPanel({ siteId }: { siteId: SiteId }) {
                 <span>{copy}</span>
                 <button
                   type="button"
+                  class="vg-btn"
                   data-testid={`snooze-incident-${incident.id}`}
                   onClick={snoozeIncident}
                   onKeyDown={onActivateKey(snoozeIncident)}
@@ -195,6 +199,7 @@ export function NowPanel({ siteId }: { siteId: SiteId }) {
                 </button>
                 <button
                   type="button"
+                  class="vg-btn"
                   data-testid={`acknowledge-incident-${incident.id}`}
                   onClick={acknowledge}
                   onKeyDown={onActivateKey(acknowledge)}

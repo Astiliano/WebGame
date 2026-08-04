@@ -65,7 +65,7 @@ export function SettingsPanel() {
       </p>
 
       <div class="vg-settings-save">
-        <button type="button" data-testid="export-save" onClick={exportSaveFile} onKeyDown={onActivateKey(exportSaveFile)}>
+        <button type="button" class="vg-btn" data-testid="export-save" onClick={exportSaveFile} onKeyDown={onActivateKey(exportSaveFile)}>
           Export Save
         </button>
 
@@ -82,16 +82,16 @@ export function SettingsPanel() {
 
       <div class="vg-settings-reset">
         {!confirmingReset ? (
-          <button type="button" data-testid="reset-game" onClick={startReset} onKeyDown={onActivateKey(startReset)}>
+          <button type="button" class="vg-btn" data-testid="reset-game" onClick={startReset} onKeyDown={onActivateKey(startReset)}>
             Reset Game
           </button>
         ) : (
           <div role="alertdialog" aria-label="Confirm reset">
             <p>This deletes your save and cannot be undone. Are you sure?</p>
-            <button type="button" data-testid="reset-game-confirm" onClick={confirmReset} onKeyDown={onActivateKey(confirmReset)}>
+            <button type="button" class="vg-btn" data-testid="reset-game-confirm" onClick={confirmReset} onKeyDown={onActivateKey(confirmReset)}>
               Confirm Reset
             </button>
-            <button type="button" data-testid="reset-game-cancel" onClick={cancelReset} onKeyDown={onActivateKey(cancelReset)}>
+            <button type="button" class="vg-btn" data-testid="reset-game-cancel" onClick={cancelReset} onKeyDown={onActivateKey(cancelReset)}>
               Cancel
             </button>
           </div>

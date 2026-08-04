@@ -133,13 +133,13 @@ export function AwayReportModal({ report, onClose }: { report: AwayReport; onClo
       </ul>
 
       <div class="vg-away-report-actions">
-        <button type="button" data-testid="repair-all" disabled={repairTargets.length === 0} onClick={repairAll} onKeyDown={onActivateKey(repairAll)}>
+        <button type="button" class="vg-btn vg-btn-primary" data-testid="repair-all" disabled={repairTargets.length === 0} onClick={repairAll} onKeyDown={onActivateKey(repairAll)}>
           Repair All ({repairTargets.length} racks, {formatCents(totalRepairCostCents)})
         </button>
-        <button type="button" data-testid="reset-all" disabled={trippedRowIds.length === 0} onClick={resetAll} onKeyDown={onActivateKey(resetAll)}>
+        <button type="button" class="vg-btn vg-btn-primary" data-testid="reset-all" disabled={trippedRowIds.length === 0} onClick={resetAll} onKeyDown={onActivateKey(resetAll)}>
           Reset All ({trippedRowIds.length} breakers)
         </button>
-        <button type="button" data-testid="away-report-close" onClick={onClose} onKeyDown={onActivateKey(onClose)}>
+        <button type="button" class="vg-btn" data-testid="away-report-close" onClick={onClose} onKeyDown={onActivateKey(onClose)}>
           Close
         </button>
       </div>

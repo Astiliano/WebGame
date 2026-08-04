@@ -11,18 +11,11 @@ import { selectRepStars } from '@core/selectors/contracts';
 import { selectPUE, selectSiteDraw } from '@core/selectors/power';
 import { TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MINUTE, tickToDay } from '@core/sim-time';
 import type { GameState } from '@core/types';
+import { moneyFmt } from './format';
 import { useGameSelector } from './store/GameStore';
 
 function selectTick(s: GameState): number {
   return s.meta.tick;
-}
-
-function formatCents(cents: number): string {
-  return (cents / 100).toLocaleString('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    maximumFractionDigits: 0,
-  });
 }
 
 function formatStars(stars: 0 | 1 | 2 | 3 | 4 | 5): string {
@@ -56,7 +49,7 @@ export function StatsBar({ activeSiteId }: { activeSiteId: SiteId | null }) {
       <div class="vg-stat-chip" data-testid="stat-cash">
         <span class="vg-stat-label">Cash</span>
         <span class="vg-mono" data-testid="stat-cash-value">
-          {formatCents(cashCents)}
+          {moneyFmt(cashCents, { decimals: false })}
         </span>
       </div>
       <div class="vg-stat-chip" data-testid="stat-power">
