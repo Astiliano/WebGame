@@ -1,27 +1,553 @@
-// Fleet-wide cash ledger and budget envelopes (arch §1.2/§2.9, R11).
-// Minimal-but-real starting shape for F6 — refined additively by Track 4 as
-// the real reducer lands. `envelopes` is deliberately omitted here rather
-// than typed as Record<EnvelopeCategory, never>: EnvelopeCategory is a
-// finite literal union, so that mapped type would require every category
-// key present with an uninhabitable `never` value — impossible to
-// construct. Track 4 adds the real envelope shape with its reducer.
+// Fleet-wide cash ledger, budget envelopes, P&L, and §5.3 abandonment
+// tracking (arch §1.2/§2.9, R11, task-T4.3-brief.md). Real EconomyState +
+// the budget.setEnvelope action + the full DomainModule (tick/applyAction/
+// applyEvent/advanceContinuous/nextScheduledEventTick) — this task swaps
+// stub -> real in reducer.ts's modules registry (own-domain registry-line
+// allowance, task-F8-brief.md).
+//
+// --- Design notes recorded here because they shape several functions below ---
+//
+// 1. "Live current-month accumulator": `plHistory`'s LAST entry is always
+//    the still-open, in-progress month, continuously updated by
+//    `creditLiveMonth` every tick/day-boundary; `closeMonth` finalizes it
+//    and appends a fresh zeroed entry for the next month. This is what lets
+//    a monthly P&L be reconstructed from EconomyState's exact interface
+//    (task-T4.3-brief.md) without an extra "current month" field: the
+//    array's own length/last-element double as that accumulator.
+//    `spendThisMonthCents` (by EnvelopeCategory) separately doubles as the
+//    accumulator for the 5 of MonthlyPL's fields that share a name with an
+//    envelope category (repairs/maintenance/freight/contractors/salaries);
+//    `capex` spend is tracked for the envelope cap but never appears as a
+//    MonthlyPL line (capex is capitalized, not expensed — no `capexCents`
+//    field exists on MonthlyPL, by design).
+// 2. `depreciationCents` has no computable source yet — no domain exposes a
+//    depreciation-rate selector (assets.ts only exposes point-in-time book
+//    value via `selectBookValueCents`, task-T1.3-brief.md) — it stays 0.
+// 3. Room enumeration gap: `selectors/topology.ts`'s frozen selector list
+//    (task-T1.1-brief.md) has no "list all rooms"/"list leased rooms at a
+//    site" selector, only `selectStarterRoom(s): Room | null` (global, not
+//    per-site). Daily lease postings and forced-abandonment therefore only
+//    ever reach the starter room — correct for alpha's actual reachable
+//    state (design §9.1: "1 site, lease-only rooms", and the fixture this
+//    task ships only ever has that one room) but a real limitation once a
+//    player leases a second room via `room.lease` (real, UI-reachable in
+//    alpha per task-T1.1-brief.md). Flagged in task-T4.3-report.md as a
+//    follow-up for whichever task next extends topology's selector surface.
+// 4. §3.2's offline accrual curve ("full rate first 24h, 50% 24-72h,
+//    nothing beyond") is read as applying uniformly to every continuous
+//    cash flow this domain accrues (revenue, power cost, lease, salary) —
+//    the design text frames it generally ("linear accrual of continuous
+//    quantities (cash, wear) between events"), not carved out per line
+//    item, and `ctx.offlineRateMultiplier` is already exactly this curve's
+//    value at any given tick (online: 1.0 by construction, `makeTickContext`).
+import { BALANCE } from '../balance';
+import type { EnvelopeCategory } from '../domain-types';
+import type { DomainModule, TickContext } from '../domain-module';
+import type { DomainEvent } from '../domain-events';
+import { siteId } from '../ids';
+import type { SiteId } from '../ids';
+import { TICKS_PER_DAY } from '../sim-time';
+
+export interface BudgetEnvelope {
+  shareOfFleetTrailing30dRevenue: number; // 0..1, all categories sum to 1.0 — fleet-wide, not per-site (R11)
+  floorCents: number; // display/cache of the last-recomputed floor — selectEffectiveEnvelopeCap derives its own, live (arch §2.9)
+}
+
+export interface MonthlyPL {
+  monthIndex: number;
+  revenueCents: number;
+  powerCents: number;
+  leasesCents: number;
+  salariesCents: number;
+  maintenanceCents: number;
+  repairsCents: number;
+  freightCents: number;
+  contractorCents: number;
+  depreciationCents: number;
+}
+
 export interface EconomyState {
-  cashCents: number;
+  cashCents: number; // single fleet-wide ledger — no per-site cash split
+  envelopes: Record<EnvelopeCategory, BudgetEnvelope>;
+  trailing30dRevenueCents: number; // fleet-wide sum, recomputed monthly (§5.4)
+  plHistory: MonthlyPL[]; // rolling 100 + lifetime stats (§5.5) — retentionPolicy is a later task; last entry is always the open month, see note 1 above
+  negativeCashSinceTick: number | null; // §5.3 interval tracking
+  spendThisMonthCents: Record<EnvelopeCategory, number>;
+}
+
+export interface EconomyAction {
+  kind: 'budget.setEnvelope';
+  shares: Record<EnvelopeCategory, number>; // must sum to 1.0
+}
+
+const ENVELOPE_CATEGORIES: readonly EnvelopeCategory[] = ['repairs', 'maintenance', 'freight', 'contractors', 'capex', 'salaries'];
+
+// Economy-local business-calendar constant — sim-time.ts only defines
+// TICKS_PER_DAY (a general primitive); "a month is 30 days" is specific to
+// this domain's P&L/envelope cadence (design §5.4: "trailing 30-day
+// revenue", "monthly P&L"), not a sim-wide concept.
+export const TICKS_PER_MONTH = 30 * TICKS_PER_DAY;
+
+// Default fleet-wide budget allocation (task-T4.3-brief.md decision — design
+// §5.4 specifies shares must sum to 100% but leaves the *default* split
+// unspecified; `budget.setEnvelope` lets the player reallocate at will).
+// Weighted toward capex/salaries, the two categories that dominate early-
+// fleet spend per §5.1's pacing curve.
+const DEFAULT_ENVELOPE_SHARES: Record<EnvelopeCategory, number> = {
+  repairs: 0.15,
+  maintenance: 0.1,
+  freight: 0.05,
+  contractors: 0.1,
+  capex: 0.35,
+  salaries: 0.25,
+};
+
+// §5.4: "Each category's effective cap is max(share × trailing30dRevenue,
+// categoryFloor) — floors seeded at $1k for all categories except
+// repairs/maintenance", whose floor is `max($3k, top-tier repair cost)`.
+// Exported so selectors/economy.ts can share this exact formula rather than
+// re-deriving it (arch §2.9's own pseudocode reads `s.economy.envelopes`
+// directly; this domain file's reducer only ever has its own in-progress
+// local slice, not a full GameState, so it calls this pure function with
+// pre-fetched values instead of the selector).
+export function computeEffectiveEnvelopeCapCents(
+  envelope: BudgetEnvelope,
+  trailing30dRevenueCents: number,
+  category: EnvelopeCategory,
+  highestTopTierRepairCostCents: number,
+): number {
+  const floorCents = repairFloorFor(category, highestTopTierRepairCostCents);
+  return Math.max(envelope.shareOfFleetTrailing30dRevenue * trailing30dRevenueCents, floorCents);
+}
+
+function repairFloorFor(category: EnvelopeCategory, highestTopTierRepairCostCents: number): number {
+  return category === 'repairs' || category === 'maintenance'
+    ? Math.max(BALANCE.envelopes.repairsFloorCents, highestTopTierRepairCostCents)
+    : BALANCE.envelopes.floorCents;
+}
+
+function initialEnvelopes(): Record<EnvelopeCategory, BudgetEnvelope> {
+  const envelopes = {} as Record<EnvelopeCategory, BudgetEnvelope>;
+  for (const category of ENVELOPE_CATEGORIES) {
+    envelopes[category] = {
+      shareOfFleetTrailing30dRevenue: DEFAULT_ENVELOPE_SHARES[category],
+      floorCents: repairFloorFor(category, 0), // no racks owned yet at game start
+    };
+  }
+  return envelopes;
+}
+
+function zeroedByCategory(): Record<EnvelopeCategory, number> {
+  const zeroed = {} as Record<EnvelopeCategory, number>;
+  for (const category of ENVELOPE_CATEGORIES) zeroed[category] = 0;
+  return zeroed;
+}
+
+function zeroedMonth(monthIndex: number): MonthlyPL {
+  return {
+    monthIndex,
+    revenueCents: 0,
+    powerCents: 0,
+    leasesCents: 0,
+    salariesCents: 0,
+    maintenanceCents: 0,
+    repairsCents: 0,
+    freightCents: 0,
+    contractorCents: 0,
+    depreciationCents: 0,
+  };
 }
 
 export function initialEconomyState(): EconomyState {
-  return { cashCents: 0 };
+  return {
+    cashCents: BALANCE.startingCashCents,
+    envelopes: initialEnvelopes(),
+    trailing30dRevenueCents: 0,
+    plHistory: [zeroedMonth(0)],
+    negativeCashSinceTick: null,
+    spendThisMonthCents: zeroedByCategory(),
+  };
 }
 
-// No day-1 action kinds in F6 — Track 4 appends real variants (e.g. 'budget.setEnvelope',
-// arch §2.4) alongside its real reducer.
-export type EconomyAction = never;
+// Sentinel used only when no site exists yet to attribute a fleet-wide
+// budget-breach incident to (shouldn't occur in practice — alpha always has
+// site PDX-1 from game start, design §9.1) — keeps the function total
+// without a non-null assertion or a thrown invariant-violation.
+const FLEET_WIDE_SITE_ID = siteId('fleet-wide');
 
-// Placeholder shape (task-F9-brief.md) — src/core/selectors/economy.ts's
-// frozen signatures need a concrete named type without inventing the real
-// shape ahead of Track 4's reducer. Track 4 replaces (additive) this with
-// the plan's real interface; the selector signatures that reference it do
-// not change.
-export interface MonthlyPL {
-  readonly __pending?: never;
+function primarySiteId(ctx: TickContext): SiteId {
+  return ctx.selectors.topology.selectAllSiteIds(ctx.prevState)[0] ?? FLEET_WIDE_SITE_ID;
+}
+
+// §5.1 revenue formula: drawShare_MW × $80/MWh × multiplier(archetype,
+// tier, anchorBonus) / 3600 (1 tick = 1 second, balance.ts's rate is
+// per-hour) — summed over every currently active, unsuspended placement.
+function tickRevenueCents(ctx: TickContext): number {
+  let total = 0;
+  for (const placement of ctx.selectors.contracts.selectActivePlacements(ctx.prevState)) {
+    if (placement.suspended) continue;
+    const drawMW = ctx.selectors.contracts.selectPlacementDrawMW(ctx.prevState, placement.id, ctx.tick);
+    const multiplier = ctx.selectors.contracts.selectRevenueMultiplier(ctx.prevState, placement.contractId);
+    total += (drawMW * BALANCE.powerRateCentsPerMWh * multiplier) / 3600;
+  }
+  return total;
+}
+
+// Symmetric power-cost side of the same formula, minus the multiplier —
+// power's own cumulative billed-energy field (energyBilledWhCents,
+// task-T2.1-brief.md) has no selector exposing it yet, and power's real
+// reducer (T2.2) hasn't landed (still stub-wired in reducer.ts as of this
+// task) — so this reads total site draw directly instead. Exact today
+// (stub power draw is constant tick to tick); becomes an approximation
+// once T2.2 lands dynamic draw, at which point this should switch to
+// whatever selector T2.2 exposes for billed cost — flagged in
+// task-T4.3-report.md.
+function tickPowerCostMW(ctx: TickContext): number {
+  let totalMW = 0;
+  for (const site of ctx.selectors.topology.selectAllSiteIds(ctx.prevState)) {
+    totalMW += ctx.selectors.power.selectSiteDraw(ctx.prevState, site);
+  }
+  return totalMW;
+}
+
+function tickPowerCostCents(ctx: TickContext): number {
+  return (tickPowerCostMW(ctx) * BALANCE.powerRateCentsPerMWh) / 3600;
+}
+
+// Note 3 (file header): only the starter room is reachable.
+function dailyLeaseCents(ctx: TickContext): number {
+  const starterRoom = ctx.selectors.topology.selectStarterRoom(ctx.prevState);
+  if (starterRoom?.acquisition !== 'leased' || starterRoom.status !== 'active') return 0;
+  return starterRoom.leasePerDayCents;
+}
+
+// Alpha: founder-only labor (global-constraints.md), and the founder's own
+// salaryPerDayCents is 0 by design (task-T3.1-brief.md: "founder: 0") — so
+// this is 0 in alpha regardless. `selectFounder` THROWS if no founder is
+// present yet (workforce.ts's own documented invariant) rather than
+// returning null — a brand-new GameState (initialWorkforceState() has empty
+// staff) hits that throw, so this treats "no founder seeded yet" as "no
+// salary obligation yet" (a real, correct branch — not error-swallowing).
+// Does not yet sum additional hired staff (staff.hire is real+unit-tested
+// per T3.1 but workforce exposes no "list all staff" selector either) —
+// same class of gap as note 3, flagged in task-T4.3-report.md.
+function dailySalaryCents(ctx: TickContext): number {
+  try {
+    return ctx.selectors.workforce.selectFounder(ctx.prevState).salaryPerDayCents;
+  } catch {
+    return 0;
+  }
+}
+
+interface MonthDelta {
+  revenueCents?: number;
+  powerCents?: number;
+  leasesCents?: number;
+}
+
+// Adds to the open (last) plHistory entry — see note 1 (file header).
+// salariesCents is deliberately NOT tracked here: it's sourced from
+// spendThisMonthCents.salaries at closeMonth time instead (the same single
+// running total also used for the salaries envelope cap check) — tracking
+// it in both places would double-count the same daily postings.
+function creditLiveMonth(state: EconomyState, delta: MonthDelta): EconomyState {
+  const idx = state.plHistory.length - 1;
+  const current = state.plHistory[idx];
+  if (!current) return state; // defensive; initialEconomyState always seeds one entry
+  const updated: MonthlyPL = {
+    ...current,
+    revenueCents: current.revenueCents + (delta.revenueCents ?? 0),
+    powerCents: current.powerCents + (delta.powerCents ?? 0),
+    leasesCents: current.leasesCents + (delta.leasesCents ?? 0),
+  };
+  const plHistory = [...state.plHistory];
+  plHistory[idx] = updated;
+  return { ...state, plHistory };
+}
+
+// §5.3: 24h-continuous-negative-cash tracked as an interval, not per-tick
+// sampling — a broken streak (cash recovers) resets negativeCashSinceTick.
+// Fires forced abandonment on the EXACT tick the interval crosses the
+// threshold (never re-fires on later ticks of the same still-negative
+// streak — tick() always advances by exactly 1, so an equality check is
+// sufficient and avoids repeat-emitting the same abandonment every tick).
+function applyNegativeCashTracking(state: EconomyState, ctx: TickContext): { state: EconomyState; events: DomainEvent[] } {
+  if (state.cashCents >= 0) {
+    if (state.negativeCashSinceTick === null) return { state, events: [] };
+    return { state: { ...state, negativeCashSinceTick: null }, events: [] };
+  }
+
+  const since = state.negativeCashSinceTick ?? ctx.tick;
+  const next: EconomyState = state.negativeCashSinceTick === since ? state : { ...state, negativeCashSinceTick: since };
+  const elapsed = ctx.tick - since;
+
+  if (elapsed !== BALANCE.abandonment.negativeCashSeconds) {
+    return { state: next, events: [] };
+  }
+
+  const events: DomainEvent[] = [];
+  const starterRoom = ctx.selectors.topology.selectStarterRoom(ctx.prevState);
+  if (starterRoom?.acquisition === 'leased' && starterRoom.status === 'active') {
+    // §5.3: the starter room is exempt from forced abandonment for the
+    // first 21 in-game days — absolute game age (ctx.tick from game start),
+    // not the streak's own age.
+    const exempt = ctx.tick < BALANCE.abandonment.starterRoomExemptDays * TICKS_PER_DAY;
+    if (!exempt) {
+      events.push({ kind: 'topology.roomAbandonForced', roomId: starterRoom.id });
+      // No dedicated IncidentKind exists for forced abandonment
+      // (domain-types.ts's IncidentKind is a Foundation-owned, non-additive
+      // enum outside this task's file list) — 'budget.breach' is the
+      // closest real match (abandonment is fundamentally a sustained
+      // budget/cash crisis outcome); flagged in task-T4.3-report.md.
+      events.push({
+        kind: 'incident.recorded',
+        siteId: starterRoom.siteId,
+        incidentKind: 'budget.breach',
+        severity: 'breach',
+        refId: starterRoom.id,
+        atTick: ctx.tick,
+      });
+    }
+  }
+
+  return { state: next, events };
+}
+
+function closeMonth(state: EconomyState, ctx: TickContext): EconomyState {
+  const closedIdx = state.plHistory.length - 1;
+  const closed = state.plHistory[closedIdx];
+  if (!closed) return state;
+
+  const finalized: MonthlyPL = {
+    ...closed,
+    maintenanceCents: state.spendThisMonthCents.maintenance,
+    repairsCents: state.spendThisMonthCents.repairs,
+    freightCents: state.spendThisMonthCents.freight,
+    contractorCents: state.spendThisMonthCents.contractors,
+    salariesCents: state.spendThisMonthCents.salaries,
+  };
+
+  const highestTopTierRepairCostCents = ctx.selectors.assets.selectHighestTopTierRepairCostCents(ctx.prevState);
+  const envelopes = { ...state.envelopes };
+  for (const category of ENVELOPE_CATEGORIES) {
+    envelopes[category] = { ...envelopes[category], floorCents: repairFloorFor(category, highestTopTierRepairCostCents) };
+  }
+
+  const plHistory = [...state.plHistory];
+  plHistory[closedIdx] = finalized;
+  plHistory.push(zeroedMonth(closedIdx + 1));
+
+  return {
+    ...state,
+    plHistory,
+    trailing30dRevenueCents: finalized.revenueCents,
+    envelopes,
+    spendThisMonthCents: zeroedByCategory(),
+  };
+}
+
+export const economyRealModule: DomainModule<EconomyState> = {
+  initial: initialEconomyState,
+
+  tick(state, ctx) {
+    const events: DomainEvent[] = [];
+    const rate = ctx.offlineRateMultiplier;
+    let next = state;
+
+    // Guarded on non-zero so a tick with nothing to accrue (e.g. an
+    // all-empty fixture) returns the exact same state reference rather than
+    // a new-but-deep-equal object — same reference-identity discipline
+    // verdigris's real tick() already established (reducer.skeleton.test.ts).
+    const revenueCents = Math.round(tickRevenueCents(ctx) * rate);
+    const powerCostCents = Math.round(tickPowerCostCents(ctx) * rate);
+    if (revenueCents !== 0 || powerCostCents !== 0) {
+      next = creditLiveMonth(next, { revenueCents, powerCents: powerCostCents });
+      next = { ...next, cashCents: next.cashCents + revenueCents - powerCostCents };
+    }
+
+    if (ctx.tick > 0 && ctx.tick % TICKS_PER_DAY === 0) {
+      const leaseCents = Math.round(dailyLeaseCents(ctx) * rate);
+      const salaryCents = Math.round(dailySalaryCents(ctx) * rate);
+      if (leaseCents !== 0 || salaryCents !== 0) {
+        next = creditLiveMonth(next, { leasesCents: leaseCents });
+        next = {
+          ...next,
+          cashCents: next.cashCents - leaseCents - salaryCents,
+          spendThisMonthCents: { ...next.spendThisMonthCents, salaries: next.spendThisMonthCents.salaries + salaryCents },
+        };
+      }
+    }
+
+    const tracked = applyNegativeCashTracking(next, ctx);
+    next = tracked.state;
+    events.push(...tracked.events);
+
+    if (ctx.tick > 0 && ctx.tick % TICKS_PER_MONTH === 0) {
+      next = closeMonth(next, ctx);
+    }
+
+    return { state: next, events };
+  },
+
+  applyAction(state, action, _ctx) {
+    if (action.kind !== 'budget.setEnvelope') return { state, events: [] };
+
+    const sum = ENVELOPE_CATEGORIES.reduce((total, category) => total + action.shares[category], 0);
+    if (Math.abs(sum - 1.0) > 1e-9) return { state, events: [] }; // rejected — must sum to 1.0
+
+    const envelopes = { ...state.envelopes };
+    for (const category of ENVELOPE_CATEGORIES) {
+      envelopes[category] = { ...envelopes[category], shareOfFleetTrailing30dRevenue: action.shares[category] };
+    }
+    return { state: { ...state, envelopes }, events: [] };
+  },
+
+  applyEvent(state, event, ctx) {
+    if (event.kind !== 'economy.spendRequested') return { state, events: [] };
+    const { category, amountCents, refId } = event;
+
+    // Credits (e.g. assets' rack.resell book-value proceeds, task-T1.4)
+    // carry a negative amountCents — always authorized, cash increases by
+    // the credit's magnitude, never counted into spendThisMonthCents, never
+    // a budget.breach (recorded T4.3 dispatch addendum: caps bound
+    // spending, not income).
+    if (amountCents < 0) {
+      return {
+        state: { ...state, cashCents: state.cashCents + Math.abs(amountCents) },
+        events: [{ kind: 'economy.spendAuthorized', category, amountCents, refId }],
+      };
+    }
+
+    const highestTopTierRepairCostCents = ctx.selectors.assets.selectHighestTopTierRepairCostCents(ctx.prevState);
+    const cap = computeEffectiveEnvelopeCapCents(state.envelopes[category], state.trailing30dRevenueCents, category, highestTopTierRepairCostCents);
+    const spentSoFar = state.spendThisMonthCents[category];
+    const wouldBreach = spentSoFar + amountCents > cap;
+
+    const breachIncident: DomainEvent = {
+      kind: 'incident.recorded',
+      siteId: primarySiteId(ctx),
+      incidentKind: 'budget.breach',
+      severity: 'breach',
+      refId,
+      atTick: ctx.tick,
+    };
+
+    // Offline/automated: hard ceiling — reject outright, no ledger change
+    // (design §5.4: "For all automated or offline spending ... they are
+    // hard ceilings — spend simply cannot cross them, regardless of
+    // urgency"). Online: always authorized — a breach just becomes visible
+    // via selectEnvelopeBreached ("Online, they alert — decision support").
+    if (wouldBreach && ctx.isCatchUp) {
+      return { state, events: [{ kind: 'economy.spendRejected', category, amountCents, refId }, breachIncident] };
+    }
+
+    const next: EconomyState = {
+      ...state,
+      cashCents: state.cashCents - amountCents,
+      spendThisMonthCents: { ...state.spendThisMonthCents, [category]: spentSoFar + amountCents },
+    };
+    const events: DomainEvent[] = [{ kind: 'economy.spendAuthorized', category, amountCents, refId }];
+    if (wouldBreach) events.push(breachIncident);
+    return { state: next, events };
+  },
+
+  // Note 4 (file header) on offlineRateMultiplier scaling; note 3 on the
+  // room-enumeration gap (lease charges); day-boundary lease/salary charges
+  // are folded in as an exact count of boundaries crossed (see
+  // daysCrossedIn below) rather than requiring per-tick stepping.
+  advanceContinuous(state, fromTick, toTick, ctx) {
+    if (toTick <= fromTick) return state;
+    const rate = ctx.offlineRateMultiplier;
+    let next = state;
+
+    const elapsedTicks = toTick - fromTick;
+    const revenueCents = Math.round(exactRevenueCentsOverRange(ctx, fromTick, toTick) * rate);
+    const powerCostCents = Math.round(((tickPowerCostMW(ctx) * elapsedTicks * BALANCE.powerRateCentsPerMWh) / 3600) * rate);
+    next = { ...next, cashCents: next.cashCents + revenueCents - powerCostCents };
+
+    const daysCrossed = daysCrossedIn(fromTick, toTick);
+    if (daysCrossed > 0) {
+      const leaseCents = Math.round(dailyLeaseCents(ctx) * daysCrossed * rate);
+      const salaryCents = Math.round(dailySalaryCents(ctx) * daysCrossed * rate);
+      next = {
+        ...next,
+        cashCents: next.cashCents - leaseCents - salaryCents,
+        spendThisMonthCents: { ...next.spendThisMonthCents, salaries: next.spendThisMonthCents.salaries + salaryCents },
+      };
+    }
+
+    // Best-effort negative-cash-streak bookkeeping — see file header: exact
+    // crossing-point detection within a bulk-jumped range would require
+    // sub-range simulation (defeating advanceContinuous's purpose).
+    // Approximates the crossing as having started at fromTick (the
+    // beginning of this jumped segment) when it wasn't already tracked.
+    // advanceContinuous cannot emit events (DomainModule return type is a
+    // bare S) — the catch-up scheduler is expected to bound each call's
+    // span using nextScheduledEventTick and call tick() at that exact
+    // boundary for abandonment to actually fire.
+    if (next.cashCents < 0) {
+      next = { ...next, negativeCashSinceTick: next.negativeCashSinceTick ?? fromTick };
+    } else {
+      next = { ...next, negativeCashSinceTick: null };
+    }
+
+    return next;
+  },
+
+  // Derivable candidates only (see file header note 3 / this file's
+  // day-boundary discussion): the negative-cash abandonment deadline
+  // (directly stored) and the next month boundary (derived from
+  // plHistory.length — see note 1). No day-boundary candidate: EconomyState
+  // has no stored "last processed tick" anchor to derive the next one from
+  // without a current-tick parameter (DomainModule.nextScheduledEventTick
+  // takes only `state`) — daily postings still land correctly because
+  // advanceContinuous folds every day boundary crossed within its own range
+  // into one exact aggregate (daysCrossedIn), and tick() posts them
+  // per-tick during live/fine-resolution play; only a *dedicated*
+  // wake-up-exactly-at-each-day-boundary stop is unavailable pending a
+  // stored anchor field — flagged in task-T4.3-report.md.
+  nextScheduledEventTick(state) {
+    const candidates: number[] = [state.plHistory.length * TICKS_PER_MONTH];
+    if (state.negativeCashSinceTick !== null) {
+      candidates.push(state.negativeCashSinceTick + BALANCE.abandonment.negativeCashSeconds);
+    }
+    return Math.min(...candidates);
+  },
+};
+
+// Exact per-placement revenue over [fromTick, toTick), using the pattern's
+// 60-tick periodicity: one representative cycle (60 selector calls) gives
+// the exact per-cycle total, then `fullCycles × cycleTotal + remainder` is
+// exact for any range length — never averaged (design §3.2).
+function exactRevenueCentsOverRange(ctx: TickContext, fromTick: number, toTick: number): number {
+  let total = 0;
+  for (const placement of ctx.selectors.contracts.selectActivePlacements(ctx.prevState)) {
+    if (placement.suspended) continue;
+    const multiplier = ctx.selectors.contracts.selectRevenueMultiplier(ctx.prevState, placement.contractId);
+    const rateFactor = (BALANCE.powerRateCentsPerMWh * multiplier) / 3600;
+
+    let cycleTotalMW = 0;
+    for (let i = 0; i < 60; i++) {
+      cycleTotalMW += ctx.selectors.contracts.selectPlacementDrawMW(ctx.prevState, placement.id, fromTick + i);
+    }
+
+    const span = toTick - fromTick;
+    const fullCycles = Math.floor(span / 60);
+    const remainder = span % 60;
+    let remainderMW = 0;
+    for (let i = 0; i < remainder; i++) {
+      remainderMW += ctx.selectors.contracts.selectPlacementDrawMW(ctx.prevState, placement.id, fromTick + i);
+    }
+
+    total += (fullCycles * cycleTotalMW + remainderMW) * rateFactor;
+  }
+  return total;
+}
+
+// Count of TICKS_PER_DAY multiples in (fromTick, toTick] — matches tick()'s
+// own `ctx.tick % TICKS_PER_DAY === 0` firing convention (a boundary
+// exactly at toTick counts; one exactly at fromTick doesn't, since it would
+// already have been handled by whichever call produced fromTick).
+function daysCrossedIn(fromTick: number, toTick: number): number {
+  return Math.floor(toTick / TICKS_PER_DAY) - Math.floor(fromTick / TICKS_PER_DAY);
 }
