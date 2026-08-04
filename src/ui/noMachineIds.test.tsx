@@ -13,7 +13,9 @@
 // to target; only visible copy is graded here.
 import { describe, expect, it } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/preact';
+import { FIXTURE_SITE_ID } from '@core/domains/__fixtures__/workforce.realistic';
 import { gameStateMidgame } from '@core/fixtures/gameState.midgame';
+import { staffId } from '@core/ids';
 import type { GameState } from '@core/types';
 import { createStore } from './store/GameStore';
 import { App } from './App';
@@ -103,5 +105,56 @@ describe('no-machine-IDs gate', () => {
     fireEvent.click(screen.getByTestId('asset-ledger-view-refresh-queue'));
     expect(screen.getByTestId('asset-ledger-view-refresh-queue')).toBeTruthy(); // precondition: the tab rendered at all
     expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
+  });
+
+  // Beta B6.1 (StaffPanel goes live, task-B6.1-brief.md): the Staff tab is
+  // now reachable from a fresh game (disclosure.ts's showStaffPanel no
+  // longer waits for a first hire) — a roster WITH a real hired staff
+  // member must be graded, not just the alpha fixture's founder-only
+  // roster. workforce.ts's real staff.hire action names a hire
+  // `${ROLE_LABEL[role]} ${id}` — that raw id would leak into the DOM if
+  // StaffPanel ever rendered `member.name` directly, which is exactly the
+  // regression this case guards against (StaffPanel instead renders role/
+  // skill/salary/progress copy, never the raw name field).
+  it('the Staff tab shows no machine ids, including a roster with a real hired (non-founder) staff member', () => {
+    const hiredTechnicianId = staffId('staff-technician-hired-1');
+    const withHire: GameState = {
+      ...gameStateMidgame,
+      workforce: {
+        ...gameStateMidgame.workforce,
+        staff: {
+          ...gameStateMidgame.workforce.staff,
+          [hiredTechnicianId]: {
+            id: hiredTechnicianId,
+            name: `Technician ${hiredTechnicianId}`, // matches workforce.ts's real staff.hire naming verbatim
+            role: 'technician',
+            skill: 1,
+            siteId: FIXTURE_SITE_ID,
+            salaryPerDayCents: 40_000,
+            jobsCompleted: 3,
+          },
+        },
+      },
+    };
+    createStore(withHire);
+    const { container } = render(<App />);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Staff' }));
+    expect(screen.getByTestId(`staff-row-${hiredTechnicianId}`)).toBeTruthy(); // precondition: the hire actually rendered
+    expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
+  });
+
+  // Beta B6.1 (ToolsPanel, task-B6.1-brief.md): always-mounted left-rail
+  // surface (no nav needed) — the midgame fixture already owns a
+  // diagnosticKit at its one site, so the default render exercises both
+  // the owned and not-yet-owned states at once.
+  it('the Tools shop shows no machine ids, in both owned and not-yet-owned states', () => {
+    createStore(gameStateMidgame);
+    render(<App />);
+
+    expect(screen.getByTestId('tool-owned-diagnosticKit')).toBeTruthy(); // precondition: an owned tool is actually present
+    expect(screen.getByTestId('buy-tool-serverLift').hasAttribute('disabled')).toBe(false); // precondition: a purchasable tool is actually present
+    const toolsPanel = screen.getByRole('region', { name: 'Tools' });
+    expect(toolsPanel.textContent).not.toMatch(MACHINE_ID_PATTERN);
   });
 });

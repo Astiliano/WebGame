@@ -6,12 +6,12 @@ import type { GameState } from '@core/types';
 import { showPUEChip, showRefreshQueue, showStaffPanel } from './disclosure';
 
 describe('showStaffPanel', () => {
-  it('is false when the roster has only the founder (alpha fixture — founder-only labor)', () => {
+  it('is true once the founder alone is on staff (Beta: hiring is a day-1 capability, task-B6.1-brief.md)', () => {
     const state: GameState = { ...stubOnlyState, workforce: workforceRealisticFixture };
-    expect(showStaffPanel(state)).toBe(false);
+    expect(showStaffPanel(state)).toBe(true);
   });
 
-  it('is true once any non-founder staff member exists', () => {
+  it('is true once any non-founder staff member exists too', () => {
     const technicianId = staffId('staff-technician-1');
     const state: GameState = {
       ...stubOnlyState,
@@ -26,7 +26,7 @@ describe('showStaffPanel', () => {
     expect(showStaffPanel(state)).toBe(true);
   });
 
-  it('is false against an empty (stubOnly) roster', () => {
+  it('is false only against a synthetic staff-less (stubOnly) roster — never produced by real play', () => {
     expect(showStaffPanel(stubOnlyState)).toBe(false);
   });
 });

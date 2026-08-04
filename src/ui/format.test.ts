@@ -16,13 +16,20 @@ import {
   eventCopy,
   generationLaunchCopy,
   incidentCopy,
+  jobsToNextLevelCopy,
   moneyFmt,
   offerLabel,
   rackLabel,
   refreshQueueItemLabel,
   roomLabel,
+  salaryPerDayCopy,
+  skillLabel,
   slotLabel,
   spendAuthLabel,
+  staffRoleEffectCopy,
+  staffRoleLabel,
+  toolEffectCopy,
+  toolLabel,
   unacknowledgedIncidentsCopy,
   workOrderCopy,
   workOrderKindLabel,
@@ -213,5 +220,72 @@ describe('generationLaunchCopy', () => {
 
   it('pluralizes a single superseded rack correctly', () => {
     expect(generationLaunchCopy('L1', 1)).toBe('New hardware generation: L1 launched — 1 rack now previous-gen');
+  });
+});
+
+describe('staffRoleLabel', () => {
+  it('labels every StaffRole in plain language', () => {
+    expect(staffRoleLabel('founder')).toBe('Founder');
+    expect(staffRoleLabel('technician')).toBe('Technician');
+    expect(staffRoleLabel('electrician')).toBe('Electrician');
+    expect(staffRoleLabel('pm')).toBe('PM');
+  });
+});
+
+describe('staffRoleEffectCopy', () => {
+  it('keeps the PM stacking note accurate but simple (task-B6.1-brief.md verbatim)', () => {
+    expect(staffRoleEffectCopy('pm')).toBe('Adds +1 concurrent job per tech; site-wide speed bonus.');
+  });
+
+  it('describes technician and electrician labor scope', () => {
+    expect(staffRoleEffectCopy('technician')).toContain('repair');
+    expect(staffRoleEffectCopy('electrician')).toContain('electrical fit-out');
+  });
+});
+
+describe('skillLabel', () => {
+  it('renders a plain "Level N" for every skill value', () => {
+    expect(skillLabel(1)).toBe('Level 1');
+    expect(skillLabel(2)).toBe('Level 2');
+    expect(skillLabel(3)).toBe('Level 3');
+  });
+});
+
+describe('salaryPerDayCopy', () => {
+  it('renders whole-dollar salary with a /day suffix', () => {
+    expect(salaryPerDayCopy(40_000)).toBe('$400/day');
+    expect(salaryPerDayCopy(70_000)).toBe('$700/day');
+  });
+});
+
+describe('jobsToNextLevelCopy', () => {
+  it('renders "8/12 jobs to level 2" style copy at skill 1 (task-B6.1-brief.md verbatim example)', () => {
+    expect(jobsToNextLevelCopy(8, 1)).toBe('8/12 jobs to level 2');
+  });
+
+  it('counts within-level progress relative to the current level\'s own floor', () => {
+    expect(jobsToNextLevelCopy(15, 2)).toBe('3/12 jobs to level 3');
+  });
+
+  it('reads "Max level" at skill 3, never a nonsensical target level 4', () => {
+    expect(jobsToNextLevelCopy(30, 3)).toBe('Max level');
+  });
+});
+
+describe('toolLabel', () => {
+  it('labels every catalog tool key in plain title-case', () => {
+    expect(toolLabel('serverLift')).toBe('Server Lift');
+    expect(toolLabel('palletJack')).toBe('Pallet Jack');
+    expect(toolLabel('diagnosticKit')).toBe('Diagnostic Kit');
+    expect(toolLabel('electricalToolset')).toBe('Electrical Toolset');
+  });
+});
+
+describe('toolEffectCopy', () => {
+  it('composes the catalog multiplier and applicable job kinds into human copy', () => {
+    expect(toolEffectCopy('serverLift')).toBe('+25% speed on Install, Move');
+    expect(toolEffectCopy('palletJack')).toBe('+15% speed on Move');
+    expect(toolEffectCopy('diagnosticKit')).toBe('+25% speed on Repair, Maintenance');
+    expect(toolEffectCopy('electricalToolset')).toBe('+30% speed on Electrical fit-out');
   });
 });
