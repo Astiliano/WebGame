@@ -533,6 +533,31 @@ export const powerRealModule: DomainModule<PowerState> = {
             // placements... so a surge window opens same as any other fresh
             // start"] — this guard leaves that alone and only changes how
             // THIS branch interprets what it finds.)
+            //
+            // Fix round 2 adjudication (ACCEPT AS INTENDED, not a bug): this
+            // same guard also fires mid-recovery if the ALREADY-restored
+            // subset's own pattern-cycled draw (§3.1's periodic
+            // patterns.inference/batch/etc — nothing to do with a NEW
+            // admission) drifts back above the limit on its own — e.g. a
+            // placement admitted during a pattern trough later drawing more
+            // once the cycle rises, with no new candidate involved at all.
+            // When that happens, this guard reads the resulting over-limit
+            // `instantaneousMW` exactly like a fresh trip's leftover state,
+            // wipes `restoredIds`, and re-staggers the WHOLE row from
+            // scratch (shedding to at most one admission next tick, and to
+            // zero for as long as the drifted-up load keeps rejecting the
+            // first candidate). This is intentional, not a flap to
+            // suppress: it's load-shedding on a row that is, right now,
+            // genuinely over its limit — the conservative direction. The
+            // alternative (an episode-scoped signal immune to this kind of
+            // drift, e.g. persisted "trip episode start tick" state) would
+            // keep recommitting that same over-limit set unconditionally
+            // every tick instead, which is strictly worse: it never sheds
+            // load and never re-checks the limit until the NEXT genuinely
+            // new admission. Recovery still converges once the pattern
+            // dips back under the limit (power.test.ts's mid-recovery
+            // drift-flap stress test proves this end to end against the
+            // real pattern machinery, not a hand-computed shortcut).
             const recoveryAlreadyUnderway = (state.rowDraw[row.id]?.instantaneousMW ?? 0) <= row.breakerLimitMW;
             const restoredIds = recoveryAlreadyUnderway ? candidates.filter((id) => existingSurgeByPlacement.has(id)) : [];
             const restoredSet = new Set(restoredIds);

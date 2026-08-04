@@ -618,6 +618,117 @@ describe('powerRealModule.tick — Orchestration staggered breaker auto-restart 
     expect(resetEventTicks).toEqual([11]);
   });
 
+  test('fix round 2 (adjudicated ACCEPT AS INTENDED): a mid-recovery pattern-cycled drift above the limit sheds load and re-staggers, never re-committing an over-limit draw from the recovery path itself, and still reaches full restore once the pattern dips back under', () => {
+    // 3 placements, batch archetype (patterns.batch is an exact 15-tick-flat
+    // step function: 1.0 for ticks 0-14/30-44, 0.25 for 15-29/45-59 — real
+    // production balance data, not a synthetic pattern), maxDrawMW = 10.
+    // breakerLimitMW = 8.5 is chosen (see task-B2.3-report.md's fix-round-2
+    // section for the exact arithmetic, cross-checked against a standalone
+    // simulation before writing this test) so that:
+    //  - a single placement's LOW-pattern (0.25), freshly-surging admission
+    //    fits (~2.97 MW) — recovery can begin and progress during a trough.
+    //  - two already-restored placements' LOW-pattern steady sum
+    //    (~5.45 MW) still fits — so both get admitted before the row ever
+    //    reaches the next pattern peak.
+    //  - those SAME two placements' HIGH-pattern (1.0) steady sum
+    //    (~20.32 MW) does NOT fit — once the pattern cycles up, their real,
+    //    already-admitted draw alone blows straight past the limit with NO
+    //    new admission involved at all. This is the drift.
+    //  - all three placements' LOW-pattern steady+surge sum (~7.93 MW)
+    //    fits — so full restore is still reachable once the pattern dips
+    //    back under.
+    // Tried and rejected: hand-setting a "2 of 3 restored, mid-recovery"
+    // starting PowerState directly (skipping the earlier real admissions)
+    // — that would still exercise the guard's read of `state.rowDraw`/
+    // `state.surges` correctly, but the coordinator's ask was explicit that
+    // the DRAW itself (the drift) must come from the real pattern/jitter
+    // path, not be asserted against fabricated numbers; starting from
+    // `breakerTripped: true` at a chosen tick (t=20, already-precedented by
+    // every other fixture test in this file, including the fix-round-1
+    // test above) and letting every subsequent number — the two early
+    // admissions, the drift, the shed-to-zero retries, the eventual
+    // recovery — come out of real `tick()` calls proved entirely
+    // practical; no impractical part was found.
+    const { state: fixture, placementIds } = makeStaggerFixture({
+      breakerLimitMW: 8.5,
+      maxDrawMW: 10,
+      placementCount: 3,
+      power: { rowDraw: { [ROW]: { instantaneousMW: 999, breakerTripped: true } } },
+    });
+
+    let state = { ...fixture, power: { ...fixture.power } };
+    const restoredCountsByTick: number[] = [];
+    const instantaneousMWByTick: number[] = [];
+    const resetEventTicks: number[] = [];
+
+    for (let t = 20; t <= 57; t++) {
+      const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, t));
+
+      const restoredCount = next.surges.filter((w) => placementIds.includes(w.placementId)).length;
+      restoredCountsByTick.push(restoredCount);
+      instantaneousMWByTick.push(next.rowDraw[ROW]?.instantaneousMW ?? 0);
+      if (events.some((e) => e.kind === 'power.breakerReset')) resetEventTicks.push(t);
+
+      state = { ...state, power: next };
+    }
+
+    const tickAt = (tick: number): number => tick - 20; // index into the per-tick arrays above
+
+    // Two placements genuinely restore during the first LOW-pattern window
+    // (ticks 20 and 25), well before the row is fully restored (3rd still
+    // pending) — this is real staggering via the real admission path, not
+    // hand-set.
+    expect(restoredCountsByTick[tickAt(24)]).toBe(1);
+    expect(restoredCountsByTick[tickAt(29)]).toBe(2);
+    expect(instantaneousMWByTick[tickAt(29)]).toBeLessThanOrEqual(8.5);
+
+    // Tick 30: the pattern cycles from 0.25 to 1.0 — the SAME two already-
+    // restored placements' real draw (no new admission this tick) drifts
+    // to ~20.32 MW, over the limit. This is the accepted drift itself, not
+    // a violation to guard against — asserted here as the test's own
+    // precondition proof that the scenario is real.
+    expect(instantaneousMWByTick[tickAt(30)]).toBeGreaterThan(8.5);
+    expect(restoredCountsByTick[tickAt(30)]).toBe(2); // still 2 — nothing NEW admitted this tick, the drift is the existing set alone
+
+    // From the very next tick onward, the recovery path itself never
+    // re-commits an over-limit draw again — the load-shedding kicks in
+    // immediately (never staying stuck recommitting the drifted-up value).
+    for (let t = 31; t <= 57; t++) {
+      expect(instantaneousMWByTick[tickAt(t)]).toBeLessThanOrEqual(8.5);
+    }
+
+    // Shed to at most one admission (here: shed all the way to zero, the
+    // maximally conservative outcome, comfortably satisfying "at most
+    // one") for as long as the pattern stays at its HIGH block (ticks
+    // 31-44) — the re-admission attempt every tick genuinely fails against
+    // the real (still-high) pattern value, it isn't just stuck.
+    for (let t = 31; t <= 44; t++) {
+      expect(restoredCountsByTick[tickAt(t)]).toBe(0);
+    }
+
+    // No admission ever jumps the restored count by more than 1 in a single
+    // tick (drops — the shed itself — are unbounded; only increases are
+    // capped at exactly one per tick, the whole point of staggering).
+    for (let i = 1; i < restoredCountsByTick.length; i++) {
+      const prev = restoredCountsByTick[i - 1] ?? 0;
+      const curr = restoredCountsByTick[i] ?? 0;
+      expect(curr - prev).toBeLessThanOrEqual(1);
+    }
+
+    // Recovery re-staggers and reaches full restore once the pattern dips
+    // back under the limit (tick 45 onward: re-admits placement 1, then 2,
+    // then the 3rd — never previously admitted at all — at tick 55).
+    expect(restoredCountsByTick[tickAt(45)]).toBe(1);
+    expect(restoredCountsByTick[tickAt(50)]).toBe(2);
+    expect(restoredCountsByTick[tickAt(55)]).toBe(3);
+    expect(instantaneousMWByTick[tickAt(55)]).toBeLessThanOrEqual(8.5);
+
+    // Resolve pair fires exactly once — on tick 55, true full restore —
+    // never on tick 30 (the drift) or anywhere the row only partially
+    // recovered.
+    expect(resetEventTicks).toEqual([55]);
+  });
+
   test('admission is checked against the UNSCALED draw, never the DR-curtailed draw — conservative so recovery can never overshoot once curtailment ends (recorded decision, task-B2.3-brief.md)', () => {
     const jitter = expectedJitter();
     const activeInterval: DrInterval = {
