@@ -20,9 +20,10 @@ export type EnvelopeCategory = 'repairs' | 'maintenance' | 'freight' | 'contract
 // 'power.brownout' is the same kind of plan-level addition (task-T2.2-brief.md): §3.4 requires a
 // site-brownout incident when site draw exceeds feed capacity, and none of the original 5 kinds
 // fit — it is its own depth-1 tick-emission alongside power's primary state change, same as
-// 'breaker.tripped', but auto-clears via siteBrownoutUntilTick expiry rather than a paired
-// incident.resolved (there is no player action that "resolves" a brownout the way breaker.reset
-// resolves a trip).
+// 'breaker.tripped'. Corrected (T2.2 review round 1 / contract-deltas.md): it DOES auto-clear via
+// a paired incident.resolved, fired by power's own tick() on the exact tick the 60-tick
+// siteBrownoutUntilTick window expires — not a bare state-expiry with no companion event, as this
+// comment previously (incorrectly) said.
 export type IncidentKind =
   | 'rack.failed'
   | 'cooling.failed'

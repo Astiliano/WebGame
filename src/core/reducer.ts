@@ -136,12 +136,20 @@ export const EVENT_OWNER: Record<DomainEvent['kind'], DomainKey> = {
   'assets.maintenanceCompleted': 'assets',
   'assets.rackInstalled': 'assets',
   'assets.coolingUnitRegistered': 'assets',
+  // Cross-region move (I1 pairwise-suite fix, same precedent as
+  // construction.completed/economy.spendAuthorized-Rejected above/below):
+  // emitted by thermal, but consumer-owned by assets — assets.ts's
+  // applyOverTempEntered/applyOverTempCleared is what keeps its own
+  // overTempRooms mirror (the condition-decay multiplier's input) in sync.
+  // Previously self-routed to 'thermal', whose applyEvent doesn't handle
+  // either kind — the mirror was dead code until this fix (found by
+  // tests/integration/pairwise/thermal-assets.decay.test.ts).
+  'thermal.overTempEntered': 'assets',
+  'thermal.overTempCleared': 'assets',
   // === power region — append-only ===
   'power.rackDrawZeroed': 'power',
   'power.breakerReset': 'power',
   // === thermal region — append-only ===
-  'thermal.overTempEntered': 'thermal',
-  'thermal.overTempCleared': 'thermal',
   'thermal.coolingCapacityAdded': 'thermal',
   // === workforce region — append-only ===
   'workforce.repairJobRequested': 'workforce',
