@@ -90,6 +90,10 @@ export function attachDrag(el: HTMLElement, opts: DragOptions): () => void {
 
   function onPointerDown(event: PointerEvent): void {
     if (event.button !== 0) return; // only the primary button starts a drag gesture
+    // No el.setPointerCapture(event.pointerId) here — deliberately.
+    // pointermove/pointerup are listened for on `window`, not `el`, so the
+    // gesture keeps tracking the pointer even after it leaves `el`'s
+    // bounds without needing capture at all.
     active = true;
     dragging = false;
     pointerId = event.pointerId;

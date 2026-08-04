@@ -20,7 +20,7 @@ import { useGameSelector } from './store/GameStore';
 
 const SCENE_PADDING = 16;
 
-function computeBounds(entities: SceneEntity[]): { width: number; height: number } {
+export function computeBounds(entities: SceneEntity[]): { width: number; height: number } {
   let maxX = 0;
   let maxY = 0;
   for (const entity of entities) {
@@ -59,11 +59,25 @@ export function RoomScene({ roomId }: { roomId: RoomId }) {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return; // jsdom/older browsers: no real 2D context — DOM overlay still renders regardless
     const dpr = typeof window !== 'undefined' && window.devicePixelRatio ? window.devicePixelRatio : 1;
+
+    // CSS/logical size stays at `bounds` regardless of dpr — only the
+    // backing-store resolution scales. Sizing runs BEFORE the getContext
+    // guard below so it still applies when there's no real 2D context
+    // (jsdom, older browsers): the DOM overlay's labels are positioned in
+    // this same logical/CSS coordinate space (buildScene's entity x/y/w/h),
+    // so without this the canvas element would render dpr× too large and
+    // misalign with them. This also makes toCanvasCoords() correct as-is
+    // (no dpr handling needed there): getBoundingClientRect() reports the
+    // CSS size, which now equals `bounds` — the same logical space entities
+    // live in — not the dpr-scaled backing-store size.
+    canvas.style.width = `${String(bounds.width)}px`;
+    canvas.style.height = `${String(bounds.height)}px`;
     canvas.width = bounds.width * dpr;
     canvas.height = bounds.height * dpr;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return; // jsdom/older browsers: no real 2D context — sizing above still applies; DOM overlay still renders regardless
     renderScene(ctx, visualEntities, dpr);
   }, [visualEntities, bounds]);
 
