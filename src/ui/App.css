@@ -76,8 +76,21 @@
 }
 
 .vg-room-row {
-  color: var(--vg-text-muted);
   padding: var(--vg-space-1) 0;
+}
+
+.vg-room-row button {
+  background: transparent;
+  border: none;
+  color: var(--vg-text-muted);
+  font-family: var(--vg-font-body);
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+}
+
+.vg-room-row button[aria-current='true'] {
+  color: var(--vg-teal);
 }
 
 .vg-site-panel-nav {
@@ -87,8 +100,18 @@
   margin-top: var(--vg-space-4);
 }
 
-.vg-site-panel-nav a {
+.vg-site-panel-nav button {
+  background: transparent;
+  border: none;
   color: var(--vg-text-muted);
+  font-family: var(--vg-font-body);
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+}
+
+.vg-site-panel-nav button[aria-current='true'] {
+  color: var(--vg-teal);
 }
 
 .vg-stage {
@@ -121,6 +144,20 @@
 
 .vg-stage-pane {
   flex: 1;
+}
+
+.vg-stage-destination {
+  overflow-y: auto;
+}
+
+.vg-stage-destination > button {
+  align-self: flex-start;
+  background: var(--vg-surface-2);
+  border: 1px solid var(--vg-border);
+  border-radius: var(--vg-radius);
+  color: var(--vg-text);
+  padding: var(--vg-space-1) var(--vg-space-3);
+  cursor: pointer;
 }
 
 .vg-now-panel-slot {

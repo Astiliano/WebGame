@@ -1,14 +1,19 @@
 // Left rail (design §6.1): fleet nav — sites/rooms tree, plus the named
-// finance destinations BudgetPanel and AssetLedger (not a generic
-// "finances" bucket). Clicking a site swaps the active site, which in turn
-// swaps StatsBar's power/PUE/reputation chips (reputation is tracked
-// per-site, design §3.7). BudgetPanel/AssetLedger are dead links until
-// task T6.7 builds their real panels.
-import type { SiteId } from '@core/ids';
+// finance/settings destinations BudgetPanel/AssetLedger/SettingsPanel (not
+// a generic "finances" bucket). Clicking a site swaps the active site,
+// which in turn swaps StatsBar's power/PUE/reputation chips (reputation is
+// tracked per-site, design §3.7). Clicking a room swaps App's center-stage
+// room. Clicking a destination link swaps App's center-stage content away
+// from Scene/Table entirely (I3 — these were dead `aria-disabled` links
+// through task T6.7, since App had nowhere to route them to yet).
+import type { RoomId, SiteId } from '@core/ids';
 import type { Room } from '@core/domains/topology';
 import { selectAllSiteIds } from '@core/selectors/topology';
 import type { GameState } from '@core/types';
+import { playUiClick } from '@audio/sfx';
+import { onActivateKey } from './keyboardActivation';
 import { useGameSelector } from './store/GameStore';
+import type { CenterDestination } from './App';
 
 function selectSites(s: GameState): GameState['topology']['sites'] {
   return s.topology.sites;
@@ -32,13 +37,34 @@ function roomLabel(room: Room): string {
 export function SitePanel({
   activeSiteId,
   onSelectSite,
+  activeRoomId,
+  onSelectRoom,
+  activeDestination,
+  onSelectDestination,
 }: {
   activeSiteId: SiteId | null;
   onSelectSite: (siteId: SiteId) => void;
+  activeRoomId: RoomId | null;
+  onSelectRoom: (roomId: RoomId) => void;
+  activeDestination: CenterDestination;
+  onSelectDestination: (destination: CenterDestination) => void;
 }) {
   const siteIds = useGameSelector(selectAllSiteIds);
   const sites = useGameSelector(selectSites);
   const rooms = useGameSelector(selectRooms);
+
+  const selectSite = (siteId: SiteId) => () => {
+    playUiClick();
+    onSelectSite(siteId);
+  };
+  const selectRoom = (roomId: RoomId) => () => {
+    playUiClick();
+    onSelectRoom(roomId);
+  };
+  const selectDestination = (destination: CenterDestination) => () => {
+    playUiClick();
+    onSelectDestination(destination);
+  };
 
   return (
     <nav class="vg-site-panel" aria-label="Site navigation">
@@ -54,16 +80,23 @@ export function SitePanel({
                 class="vg-site-row"
                 data-testid={`site-${siteId}`}
                 aria-current={siteId === activeSiteId ? 'true' : undefined}
-                onClick={() => {
-                  onSelectSite(siteId);
-                }}
+                onClick={selectSite(siteId)}
+                onKeyDown={onActivateKey(selectSite(siteId))}
               >
                 {site.name}
               </button>
               <ul class="vg-room-tree">
                 {roomsForSite(rooms, siteId).map((room) => (
-                  <li key={room.id} class="vg-room-row" data-testid={`room-${room.id}`}>
-                    {roomLabel(room)}
+                  <li key={room.id} class="vg-room-row">
+                    <button
+                      type="button"
+                      data-testid={`room-${room.id}`}
+                      aria-current={room.id === activeRoomId ? 'true' : undefined}
+                      onClick={selectRoom(room.id)}
+                      onKeyDown={onActivateKey(selectRoom(room.id))}
+                    >
+                      {roomLabel(room)}
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -72,26 +105,33 @@ export function SitePanel({
         })}
       </ul>
       <div class="vg-site-panel-nav">
-        <a
-          href="#budget"
+        <button
+          type="button"
           data-testid="nav-budget-panel"
-          aria-disabled="true"
-          onClick={(event) => {
-            event.preventDefault();
-          }}
+          aria-current={activeDestination === 'budget' ? 'true' : undefined}
+          onClick={selectDestination('budget')}
+          onKeyDown={onActivateKey(selectDestination('budget'))}
         >
           Budget Panel
-        </a>
-        <a
-          href="#assets"
+        </button>
+        <button
+          type="button"
           data-testid="nav-asset-ledger"
-          aria-disabled="true"
-          onClick={(event) => {
-            event.preventDefault();
-          }}
+          aria-current={activeDestination === 'assets' ? 'true' : undefined}
+          onClick={selectDestination('assets')}
+          onKeyDown={onActivateKey(selectDestination('assets'))}
         >
           Asset Ledger
-        </a>
+        </button>
+        <button
+          type="button"
+          data-testid="nav-settings-panel"
+          aria-current={activeDestination === 'settings' ? 'true' : undefined}
+          onClick={selectDestination('settings')}
+          onKeyDown={onActivateKey(selectDestination('settings'))}
+        >
+          Settings
+        </button>
       </div>
     </nav>
   );

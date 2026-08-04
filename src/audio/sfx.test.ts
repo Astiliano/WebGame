@@ -1,7 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Incident } from '@core/domains/incidents';
+import { incidentId, siteId } from '@core/ids';
 import type { GameState } from '@core/types';
 import { createStore } from '@ui/store/GameStore';
 import { buildTestState } from '@ui/testFixtures';
+
+function fakeIncident(overrides: Partial<Incident> = {}): Incident {
+  return {
+    id: incidentId('incident-sfx-fixture-1'),
+    kind: 'breaker.tripped',
+    siteId: siteId('site-sfx-test'),
+    refId: 'row-sfx-test-1',
+    severity: 'warn',
+    atTick: 0,
+    status: 'active',
+    snoozedUntil: null,
+    resolvedAtTick: null,
+    ...overrides,
+  };
+}
 
 function makeMockAudioParam(): { value: number; setValueAtTime: ReturnType<typeof vi.fn>; linearRampToValueAtTime: ReturnType<typeof vi.fn>; exponentialRampToValueAtTime: ReturnType<typeof vi.fn> } {
   return {
@@ -275,6 +292,142 @@ describe('subscribeSfx (milestone.reached wiring)', () => {
       progression: { ...store.getState().progression, milestones: { ...store.getState().progression.milestones, firstRackPost: 42 } },
     };
     store.replaceState(withMilestone);
+
+    expect(createOscillatorSpy).not.toHaveBeenCalled();
+  });
+});
+
+// I3 (contract-deltas.md SFX WIRING obligation): breaker trip via the
+// incident feed — plays whenever a NEW 'breaker.tripped' incident id
+// appears (not selectActiveIncidents: a reset-then-retripped row must
+// sound again, and an already-resolved trip must still count as "seen"
+// bookkeeping so it doesn't look unseen later).
+describe('subscribeSfx (breaker-trip wiring)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('plays the breaker-trip cue when a NEW breaker.tripped incident appears in the feed', async () => {
+    const { sfx, createOscillatorSpy, createdOscillators } = await freshSfx();
+    sfx.armOnFirstGesture();
+    document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+
+    const store = createStore(freshState());
+    sfx.subscribeSfx(store);
+
+    const tripped = fakeIncident({ id: incidentId('breaker.tripped-row-1-100') });
+    store.replaceState({ ...store.getState(), incidents: { ...store.getState().incidents, feed: [tripped, ...store.getState().incidents.feed] } });
+
+    // playBreakerTrip is a single 110Hz tone — distinguishes it from every
+    // other cue (all multi-tone or a different frequency).
+    expect(createOscillatorSpy).toHaveBeenCalledTimes(1);
+    expect(createdOscillators[0]?.frequency.value).toBe(110);
+  });
+
+  it('does NOT play a cue when a breaker.tripped incident is already present before subscribeSfx() runs', async () => {
+    const { sfx, createOscillatorSpy } = await freshSfx();
+    sfx.armOnFirstGesture();
+    document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+
+    const tripped = fakeIncident({ id: incidentId('breaker.tripped-row-1-100') });
+    const state = freshState();
+    const store = createStore({ ...state, incidents: { ...state.incidents, feed: [tripped] } });
+    sfx.subscribeSfx(store);
+
+    store.replaceState({ ...store.getState(), meta: { ...store.getState().meta, tick: 1 } });
+
+    expect(createOscillatorSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not re-trigger for an id already seen, even when the underlying feed array reference changes', async () => {
+    const { sfx, createOscillatorSpy } = await freshSfx();
+    sfx.armOnFirstGesture();
+    document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+
+    const tripped = fakeIncident({ id: incidentId('breaker.tripped-row-1-100') });
+    const store = createStore(freshState());
+    sfx.subscribeSfx(store);
+    store.replaceState({ ...store.getState(), incidents: { ...store.getState().incidents, feed: [tripped] } });
+    expect(createOscillatorSpy).toHaveBeenCalledTimes(1); // the one real trip above
+
+    // A genuinely different feed array (a new, unrelated incident kind
+    // appended) — the breaker.tripped id SET is unchanged content-wise.
+    const other = fakeIncident({ id: incidentId('rack.failed-rack-1-200'), kind: 'rack.failed', refId: 'rack-1' });
+    store.replaceState({ ...store.getState(), incidents: { ...store.getState().incidents, feed: [other, tripped] } });
+
+    expect(createOscillatorSpy).toHaveBeenCalledTimes(1); // still just the one — no re-trigger
+  });
+
+  it('the returned unsubscribe function stops future breaker-trip triggers', async () => {
+    const { sfx, createOscillatorSpy } = await freshSfx();
+    sfx.armOnFirstGesture();
+    document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+
+    const store = createStore(freshState());
+    const unsubscribe = sfx.subscribeSfx(store);
+    unsubscribe();
+
+    const tripped = fakeIncident({ id: incidentId('breaker.tripped-row-1-100') });
+    store.replaceState({ ...store.getState(), incidents: { ...store.getState().incidents, feed: [tripped] } });
+
+    expect(createOscillatorSpy).not.toHaveBeenCalled();
+  });
+});
+
+// I3 (contract-deltas.md SFX WIRING obligation): repair-complete via
+// assets.lifetimeAggregates.repairs — the only field both
+// assets.rackRepaired and assets.coolingUnitRepaired increment (by
+// exactly 1 each), so an increase is an unambiguous "a repair just
+// completed" signal regardless of which asset kind it was.
+describe('subscribeSfx (repair-complete wiring)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('plays the repair-complete cue when assets.lifetimeAggregates.repairs increases', async () => {
+    const { sfx, createOscillatorSpy, createdOscillators } = await freshSfx();
+    sfx.armOnFirstGesture();
+    document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+
+    const store = createStore(freshState());
+    sfx.subscribeSfx(store);
+
+    const assets = store.getState().assets;
+    store.replaceState({ ...store.getState(), assets: { ...assets, lifetimeAggregates: { ...assets.lifetimeAggregates, repairs: assets.lifetimeAggregates.repairs + 1 } } });
+
+    // playRepairComplete is exactly 2 tones (523.25/659.25Hz).
+    expect(createOscillatorSpy).toHaveBeenCalledTimes(2);
+    expect(createdOscillators.map((o) => o.frequency.value)).toEqual([523.25, 659.25]);
+  });
+
+  it('does NOT play a cue when a different lifetimeAggregates field changes (maintenances, not repairs)', async () => {
+    const { sfx, createOscillatorSpy } = await freshSfx();
+    sfx.armOnFirstGesture();
+    document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+
+    const store = createStore(freshState());
+    sfx.subscribeSfx(store);
+
+    const assets = store.getState().assets;
+    store.replaceState({
+      ...store.getState(),
+      assets: { ...assets, lifetimeAggregates: { ...assets.lifetimeAggregates, maintenances: assets.lifetimeAggregates.maintenances + 1 } },
+    });
+
+    expect(createOscillatorSpy).not.toHaveBeenCalled();
+  });
+
+  it('the returned unsubscribe function stops future repair-complete triggers', async () => {
+    const { sfx, createOscillatorSpy } = await freshSfx();
+    sfx.armOnFirstGesture();
+    document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+
+    const store = createStore(freshState());
+    const unsubscribe = sfx.subscribeSfx(store);
+    unsubscribe();
+
+    const assets = store.getState().assets;
+    store.replaceState({ ...store.getState(), assets: { ...assets, lifetimeAggregates: { ...assets.lifetimeAggregates, repairs: assets.lifetimeAggregates.repairs + 1 } } });
 
     expect(createOscillatorSpy).not.toHaveBeenCalled();
   });

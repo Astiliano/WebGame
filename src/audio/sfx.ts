@@ -8,11 +8,17 @@
 // pointerdown/keydown listener; every cue function is a silent no-op
 // until that fires.
 //
-// subscribeSfx(store) wires the one cue trigger this task owns:
-// milestone.reached. Actual mounting (calling armOnFirstGesture() and
-// subscribeSfx(store) during boot) is I3's job — this module only
-// builds the mechanism, tested in isolation against a mocked
-// AudioContext (jsdom has no real Web Audio API).
+// subscribeSfx(store) wires every state-detectable cue trigger:
+// milestone.reached (T6.8), plus breaker-trip (via the incident feed) and
+// repair-complete (via assets' lifetime repair counter), both added by
+// I3 (contract-deltas.md's SFX WIRING obligation). ui-click is wired
+// directly at its call sites (SitePanel/ScreenRouter/RightRail's own
+// onClick handlers — no state transition to diff, it's a direct user
+// action) and error at SettingsPanel's import-failure catch — neither
+// needs a subscription. Actual mounting (calling armOnFirstGesture() and
+// subscribeSfx(store) during boot) is main.tsx's boot()'s job — this
+// module only builds the mechanisms, tested in isolation against a
+// mocked AudioContext (jsdom has no real Web Audio API).
 import type { MilestoneKind } from '@core/domain-types';
 import type { GameState } from '@core/types';
 import type { GameStore } from '@ui/store/GameStore';
@@ -149,7 +155,7 @@ function cueForMilestone(kind: MilestoneKind): () => void {
 // re-firing for one already reached as of the subscribe() call. Returns
 // an unsubscribe function (leak-free, same contract as GameStore's own
 // subscribe()).
-export function subscribeSfx(store: GameStore): () => void {
+function subscribeMilestoneSfx(store: GameStore): () => void {
   let previous = selectMilestones(store.getState());
 
   return store.subscribe(selectMilestones, (milestones) => {
@@ -160,4 +166,65 @@ export function subscribeSfx(store: GameStore): () => void {
     }
     previous = milestones;
   });
+}
+
+// --- breaker-trip wiring (I3, contract-deltas.md "SFX WIRING") -------------
+
+// Every 'breaker.tripped' incident id ever recorded (any status) — not
+// selectActiveIncidents, deliberately: the cue is "a trip JUST happened",
+// a discrete moment, not a level condition — an already-reset breaker
+// (status resolved/acknowledged) must not be excluded from "already seen"
+// bookkeeping, or resetting and re-tripping the SAME row would look like
+// nothing had ever tripped there before.
+function selectBreakerTrippedIncidentIds(s: GameState): string[] {
+  return s.incidents.feed
+    .filter((incident) => incident.kind === 'breaker.tripped')
+    .map((incident) => incident.id)
+    .sort();
+}
+
+// Plays the cue whenever a breaker.tripped incident id appears that wasn't
+// present in the previous snapshot — same "diff against last-seen" shape
+// subscribeMilestoneSfx uses, generalized to a SET (ids) rather than a
+// per-key null/non-null record, since incidents accumulate rather than
+// having one slot per kind.
+function subscribeBreakerTripSfx(store: GameStore): () => void {
+  let previousIds = new Set(selectBreakerTrippedIncidentIds(store.getState()));
+
+  return store.subscribe(selectBreakerTrippedIncidentIds, (ids) => {
+    const hasNewTrip = ids.some((id) => !previousIds.has(id));
+    if (hasNewTrip) playBreakerTrip();
+    previousIds = new Set(ids);
+  });
+}
+
+// --- repair-complete wiring (I3, contract-deltas.md "SFX WIRING") ----------
+
+// assets.ts increments lifetimeAggregates.repairs by exactly 1 on both
+// assets.rackRepaired and assets.coolingUnitRepaired (the only two writers
+// of this field) — a monotonically-increasing counter is a simpler, more
+// robust "did a repair just complete" signal than trying to diff
+// individual rack/cooling condition or online-state transitions (which
+// also change for other reasons — decay, hazard, maintenance).
+function selectRepairCount(s: GameState): number {
+  return s.assets.lifetimeAggregates.repairs;
+}
+
+function subscribeRepairCompleteSfx(store: GameStore): () => void {
+  let previousCount = selectRepairCount(store.getState());
+
+  return store.subscribe(selectRepairCount, (count) => {
+    if (count > previousCount) playRepairComplete();
+    previousCount = count;
+  });
+}
+
+// The one function main.tsx's boot() calls — wires every state-detectable
+// cue trigger in one subscription bundle. Returns a single unsubscribe
+// function that tears down all of them (leak-free).
+export function subscribeSfx(store: GameStore): () => void {
+  const unsubscribers = [subscribeMilestoneSfx(store), subscribeBreakerTripSfx(store), subscribeRepairCompleteSfx(store)];
+  return () => {
+    for (const unsubscribe of unsubscribers) unsubscribe();
+  };
 }

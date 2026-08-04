@@ -5,6 +5,7 @@
 // browser chrome).
 import { useState } from 'preact/hooks';
 import { SaveMigrationError, clearStorage, exportSave, importSave } from '@core/save';
+import { playError } from '@audio/sfx';
 import { onActivateKey } from './keyboardActivation';
 import { isDebugEnabled } from './debugFlag';
 import { useGameStore } from './store/GameStore';
@@ -38,6 +39,7 @@ export function SettingsPanel() {
         setImportError(null);
       })
       .catch((err: unknown) => {
+        playError(); // I3 SFX wiring (contract-deltas.md): error cue on a rejected import
         setImportError(err instanceof SaveMigrationError ? err.message : 'Import failed: could not read the selected file');
       });
   };

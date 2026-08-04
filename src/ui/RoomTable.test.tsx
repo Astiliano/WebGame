@@ -10,10 +10,12 @@ import {
 import { contractsRealisticState } from '@core/domains/__fixtures__/contracts.realistic';
 import { powerRealisticFixture } from '@core/domains/__fixtures__/power.realistic';
 import { realisticTopologyFixture, ROOM_PDX_1_STARTER, ROW_PDX_1_1, ROW_PDX_1_2, SITE_PDX_1 } from '@core/domains/__fixtures__/topology.realistic';
-import { contractId, offerId, rackId, slotId } from '@core/ids';
+import { contractId, incidentId, offerId, rackId, slotId } from '@core/ids';
 import type { Action, GameState } from '@core/types';
 import type { ActiveContract } from '@core/domains/contracts';
 import type { Rack } from '@core/domains/assets';
+import type { Incident } from '@core/domains/incidents';
+import { initialIncidentsState } from '@core/domains/incidents';
 import { ContractBoard } from './ContractBoard';
 import { createStore, useGameStore } from './store/GameStore';
 import { buildTestState } from './testFixtures';
@@ -187,13 +189,16 @@ describe('RoomTable', () => {
     expectKeyboardDispatchesExactAction(maintainButton, dispatchSpy, expected);
   });
 
-  it('shows a keyboard-reachable Acknowledge action on a hazardous/alert rack (rack-ac1-3 has a scheduled failure)', () => {
-    // Placeholder handler only (RoomTable.tsx's handleAcknowledgePlaceholder
-    // comment / T6.5 report): incidents.ts's IncidentsAction is still
-    // `never` (T4.4 hasn't landed), so there is no real Action to dispatch
-    // here yet — real dispatch wiring lands at CP2/I3 alongside incidents.
-    // This asserts the control is keyboard-reachable (Enter AND Space) and
-    // doesn't throw, not that it dispatches anything (it can't, yet).
+  it('shows a keyboard-reachable Acknowledge action on a hazardous/alert rack (rack-ac1-3 has a scheduled failure), a no-op with no matching incident yet', () => {
+    // I3: incidents.ts's IncidentsAction is real now (T4.4 landed) — the
+    // button dispatches incident.acknowledge against a matching ACTIVE
+    // incident (see RoomTable.tsx's findActiveIncidentId comment). This
+    // fixture (stateWithRoom(), no incidents override) has none — a
+    // hazardous rack with no matching incident yet is the real case where
+    // Signals (tier >= 2) isn't active on the site, so assets.ts never
+    // emitted incident.recorded for it (design: "silent without Signals").
+    // Asserts the control stays keyboard-reachable (Enter AND Space) and
+    // safely no-ops, not that it dispatches anything (there's nothing to).
     const store = createStore(stateWithRoom());
     render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
     const dispatchSpy = vi.spyOn(store, 'dispatch');
@@ -207,6 +212,32 @@ describe('RoomTable', () => {
       fireEvent.click(ackButton);
     }).not.toThrow();
     expect(dispatchSpy).not.toHaveBeenCalled();
+  });
+
+  it('dispatches the real incident.acknowledge action end-to-end when a matching active incident exists — the store state actually changes (I3 — was a placeholder no-op)', () => {
+    const incident: Incident = {
+      id: incidentId('rack.failed-rack-ac1-3-fixture'),
+      kind: 'rack.failed',
+      siteId: SITE_PDX_1,
+      refId: RACK_AC1_3,
+      severity: 'warn',
+      atTick: 0,
+      status: 'active',
+      snoozedUntil: null,
+      resolvedAtTick: null,
+    };
+    const store = createStore({ ...stateWithRoom(), incidents: { ...initialIncidentsState(), feed: [incident] } });
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    const ackButton = screen.getByTestId(`acknowledge-${RACK_AC1_3}`);
+    fireEvent.click(ackButton);
+
+    expect(dispatchSpy).toHaveBeenCalledTimes(1);
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'incident.acknowledge', incidentId: incident.id });
+    // The real reducer ran (vi.spyOn wraps, doesn't replace) — this is the
+    // actual post-dispatch STORE STATE, not just a recorded call shape.
+    expect(store.getState().incidents.feed.find((i) => i.id === incident.id)?.status).toBe('acknowledged');
   });
 
   it('does not show Acknowledge on a healthy rack', () => {

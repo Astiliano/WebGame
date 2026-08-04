@@ -1,20 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import { apply } from '@core/reducer';
+import { initialGameState, NEW_GAME_SITE_ID } from '@core/new-game';
 import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
-import { siteId } from '@core/ids';
 import type { Action } from '@core/types';
 import { hashGameState, importReplay, type ReplayBundle } from './replay';
 
-const SITE = siteId('site-replay');
-
 function purchaseTierAction(tier: 1 | 2 | 3): Action {
-  return { kind: 'verdigris.purchaseTier', siteId: SITE, tier };
+  return { kind: 'verdigris.purchaseTier', siteId: NEW_GAME_SITE_ID, tier };
 }
 
 describe('importReplay', () => {
   it('round-trips: replaying a bundle reproduces the same final state hash as the original run', () => {
     const seed = 'replay-seed-1';
-    const original = { ...stubOnlyState, meta: { ...stubOnlyState.meta, seed } };
+    // I3: importReplay's "fresh state from seed" is the real
+    // initialGameState(seed) (was gameState.stubOnly with an overridden
+    // seed, interim, before this task landed) — reconstructing "the
+    // original run" the same way is what makes this a genuine round-trip
+    // test of importReplay's actual behavior, not a coincidental match
+    // against unrelated stub data.
+    const original = initialGameState(seed);
 
     const actions: Action[] = [purchaseTierAction(1), purchaseTierAction(2)];
     let finalOriginal = original;
@@ -34,7 +38,7 @@ describe('importReplay', () => {
     const replayed = importReplay(bundle);
 
     expect(replayed.meta.seed).toBe('replay-seed-empty');
-    expect(replayed).toEqual({ ...stubOnlyState, meta: { ...stubOnlyState.meta, seed: 'replay-seed-empty' } });
+    expect(replayed).toEqual(initialGameState('replay-seed-empty'));
   });
 });
 

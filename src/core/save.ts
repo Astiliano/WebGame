@@ -244,6 +244,53 @@ export function clearStorage(): void {
   }
 }
 
+// "Last seen" wall-clock marker (task-I3-brief.md, boot §3.2 catch-up):
+// a sibling localStorage key, NOT an addition to SaveFile itself —
+// SaveFile's shape is validated field-by-field on the way in
+// (validateSaveFileShape) and round-tripped through migrate()/deserialize()
+// by explicit destructuring, so an extra field tacked onto the object
+// written to storage would just be silently dropped on the next load,
+// not actually persisted; extending the migration chain to carry a new
+// top-level SaveFile field for one boot-glue timestamp was judged more
+// invasive than this brief's own documented fallback. Written on every
+// save-equivalent moment (autosave interval, backgrounding via
+// visibilitychange/pagehide) — main.tsx's boot() computes the offline
+// wall-clock delta by reading this back against the current time.
+const LAST_SEEN_KEY = 'hyperscale.lastSeen';
+
+export function recordLastSeen(nowMs: number): void {
+  try {
+    globalThis.localStorage.setItem(LAST_SEEN_KEY, String(nowMs));
+  } catch (err) {
+    logger.warn(
+      'save',
+      { reason: err instanceof Error ? err.message : String(err) },
+      'recordLastSeen failed (quota exceeded or storage unavailable) — offline catch-up on next boot will see no prior timestamp',
+      0,
+    );
+  }
+}
+
+// Returns null when nothing was ever recorded (first-ever boot) or the
+// stored value isn't a finite number (corrupt/foreign value) — callers
+// treat both the same way: no offline delta to catch up.
+export function readLastSeenMs(): number | null {
+  try {
+    const raw = globalThis.localStorage.getItem(LAST_SEEN_KEY);
+    if (raw === null) return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  } catch (err) {
+    logger.warn(
+      'save',
+      { reason: err instanceof Error ? err.message : String(err) },
+      'readLastSeenMs failed (storage unavailable or privacy mode) — treating as no prior session',
+      0,
+    );
+    return null;
+  }
+}
+
 export function loadFromStorage(registry: Registry = modules): GameState | null {
   try {
     const json = globalThis.localStorage.getItem(STORAGE_KEY);
