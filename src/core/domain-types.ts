@@ -1,0 +1,30 @@
+/**
+ * Shared cross-domain value vocabularies (task-F6-brief.md). Every domain's
+ * ESLint allow-list includes this file — it exists specifically to break
+ * what would otherwise be illegal domain→domain type imports for value
+ * types that legitimately belong to no single domain (a hardware tier, an
+ * incident kind, a milestone). Data-shape only, no logic.
+ */
+
+export type HardwareTier = 'AC1' | 'G1' | 'G2' | 'L1';
+
+export type Archetype = 'inference' | 'batch' | 'training' | 'researchCpu';
+
+export type WorkloadClass = 'cpu' | 'gpu';
+
+export type EnvelopeCategory = 'repairs' | 'maintenance' | 'freight' | 'contractors' | 'capex' | 'salaries';
+
+// 'cooling.failed' is a plan-level addition to arch §2.10's enumerated 5: design §3.5/§3.8 make
+// cooling units first-class failable assets, and §6.5's away report lists "failures" generically —
+// same depth-1 companion-event + paired-resolution mechanics as 'rack.failed'.
+export type IncidentKind = 'rack.failed' | 'cooling.failed' | 'breaker.tripped' | 'contract.slaBreached' | 'budget.breach' | 'link.cut';
+
+export type MilestoneKind =
+  | 'firstContractRevenue'
+  | 'firstRackPost'
+  | 'firstPreventedFailure'
+  | 'firstMillionMonth'
+  | 'firstMegawatt'
+  | 'fiveNines'
+  | 'threeSites'
+  | 'firstSiteConstruction';
