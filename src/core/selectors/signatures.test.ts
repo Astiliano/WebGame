@@ -68,7 +68,11 @@ const DOMAINS_WITH_SELECTORS: Record<string, { mod: object; names: string[] }> =
   },
   workforce: {
     mod: workforce,
-    names: ['selectQueueForSite', 'selectBlockedJobs', 'selectActiveJobForStaff', 'selectFounder'],
+    names: ['selectQueueForSite', 'selectBlockedJobs', 'selectActiveJobForStaff', 'selectFounder', 'selectConstructionCrew'],
+  },
+  construction: {
+    mod: construction,
+    names: ['selectActiveBuilds', 'selectBuildProgress', 'selectBuildForTarget'],
   },
   contracts: {
     mod: contracts,
@@ -115,7 +119,9 @@ const DOMAINS_WITH_SELECTORS: Record<string, { mod: object; names: string[] }> =
 };
 
 // No consumers named in this plan (task-F9-brief.md) — empty modules.
-const EMPTY_SELECTOR_MODULES: Record<string, object> = { construction, network, events };
+// construction moved out of this list (task-B3.1-brief.md): it now has real
+// selectors (see DOMAINS_WITH_SELECTORS above).
+const EMPTY_SELECTOR_MODULES: Record<string, object> = { network, events };
 
 describe('selector signature stubs (task-F9-brief.md)', () => {
   for (const [domain, { mod, names }] of Object.entries(DOMAINS_WITH_SELECTORS)) {

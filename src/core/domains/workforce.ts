@@ -360,17 +360,16 @@ function completionEvents(order: WorkOrder, ctx: TickContext): DomainEvent[] {
         { kind: 'assets.coolingUnitRegistered', coolingUnitId: payload.coolingUnitId, roomId: payload.roomId },
       ];
     case 'construction':
-      // buildId isn't resolvable yet — construction.ts has no selector to
-      // map targetId -> its Build (it's a no-op stub through alpha,
-      // global-constraints.md); documented placeholder derivation, see
-      // task-T3.2-report.md.
-      return [
-        {
-          kind: 'construction.laborContributed',
-          buildId: buildId(`build-${payload.targetKind}-${String(payload.targetId)}`),
-          ticks: order.requiredTicks,
-        },
-      ];
+      // Unreachable in practice (task-B3.1-brief.md) — tickImpl's
+      // progression loop intercepts every 'construction'-kind order before
+      // it can reach this file's own completion path (see the crew-signal
+      // block below); construction jobs are persistent standing crew
+      // assignments, not one-shot completions (BALANCE.laborHours.construction
+      // is 0 by design — construction's real duration is governed entirely
+      // by construction.ts's own crew-scaling formula, never by this file's
+      // labor-hours-per-job-kind model). Kept only for
+      // WorkOrderPayload['kind'] exhaustiveness.
+      return [];
   }
 }
 
@@ -459,8 +458,51 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
     requested = { ...state, queue: withRequests };
   }
 
+  // 0.5. Release completed-build crew assignments (task-B3.1 fix round 1 —
+  // review-confirmed BLOCKER). A claimed 'construction' order is a
+  // PERSISTENT standing crew assignment (step 2 below) that never completes
+  // through the normal progressTicks path — without this release,
+  // claimJobs' `busy` set (below) would mark that staff member permanently
+  // unavailable for ANY other job forever, even after their build finishes,
+  // because construction.completed is owned/consumed by topology (arch
+  // §2.10) — there's no event path back into workforce's queue to tell it
+  // "this crew assignment is done." Same next-tick-poll pattern
+  // construction.ts itself uses to discover new underConstruction rooms: a
+  // frozen ctx.prevState read via ctx.selectors.construction, checking each
+  // claimed construction order's OWN target build's status. Runs BEFORE
+  // claimJobs (not folded into step 2's loop below) specifically so a
+  // freed-up staff member is eligible to claim a DIFFERENT waiting job in
+  // this SAME tick, not one tick later. A build that doesn't exist YET
+  // (still forming — construction.ts creates it on the tick after
+  // room.build, its own next-tick poll) is left alone: only an EXPLICIT
+  // status:'complete' releases the crew, never "no build found".
+  // Single pass (perf: an extra `.some()` + `.filter()` double-scan here
+  // showed up as measurable overhead in the SAME bot-sim budget round 1's
+  // crew-signal merge was fixed for) — only allocates a new queue array
+  // when a release actually happens; a queue with no claimed construction
+  // orders (the common case) costs one cheap `kind` check per entry and
+  // nothing else.
+  let released = requested;
+  let releasedQueue: WorkOrder[] | null = null;
+  for (let i = 0; i < requested.queue.length; i++) {
+    const order = requested.queue[i];
+    if (!order) continue;
+    const isReleasable =
+      order.payload.kind === 'construction' &&
+      order.claimedBy !== null &&
+      ctx.selectors.construction.selectBuildForTarget(ctx.prevState, order.payload.targetId)?.status === 'complete';
+    if (isReleasable) {
+      releasedQueue ??= requested.queue.slice(0, i);
+    } else if (releasedQueue) {
+      releasedQueue.push(order);
+    }
+  }
+  if (releasedQueue) {
+    released = { ...requested, queue: releasedQueue };
+  }
+
   // 1. Claim — unclaimed, unblocked jobs pick up idle staff.
-  const claimed = claimJobs(requested, ctx);
+  const claimed = claimJobs(released, ctx);
 
   // 2. Progress + complete — every claimed, unblocked job advances by 1
   // tick's worth of work (0.5 for a founder during any isCatchUp tick,
@@ -474,7 +516,46 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
   let queueChanged = false; // tracks whether stillQueued actually diverges from claimed.queue's contents
   let historyBySite: Record<SiteId, WorkOrderHistoryEntry[]> | null = null;
 
+  // Construction crew signal (task-B3.1-brief.md, arch §2.10 construction
+  // row), folded into this same pass over claimed.queue rather than a
+  // separate scan (perf: this loop already runs every tick regardless of
+  // queue size, and doubling it here showed up as a measurable regression
+  // against the 72h-catch-up/bot-sim perf budgets, global-constraints.md).
+  // A claimed 'construction' order never completes through the normal
+  // progressTicks>=requiredTicks path below (BALANCE.laborHours.construction
+  // is 0 by design — construction's own duration is governed entirely by
+  // construction.ts's crew-scaling formula, not a per-job labor-hours
+  // budget). Instead it's a PERSISTENT standing crew assignment: every tick
+  // it stays claimed, it signals labor availability to its target build.
+  // Deduped to exactly ONE construction.laborContributed event per BUILD per
+  // tick (not one per crew member, accumulated below then flushed once the
+  // loop ends) — several staff working the same build shrink the build's
+  // REQUIRED tick count (construction.ts's own crew^exponent divisor), not
+  // the per-tick ACCRUAL rate; emitting one event per crew member here would
+  // double-count that benefit. `rate` still reflects founder catch-up
+  // fatigue (0.5 during isCatchUp), taking the MAX across a build's
+  // simultaneous crew rather than summing, so an offline founder-only build
+  // slows down the same way every other founder-worked job does, without
+  // multiplying the fatigue by crew size.
+  //
+  // Assignments for already-complete builds are released BEFORE this loop
+  // even sees them (step 0.5, above) — a completed build's construction
+  // order never reaches `claimed.queue`, so it never emits a labor signal
+  // here either (task-B3.1 fix round 1 — review-confirmed blocker).
+  let constructionRatesByBuild: Map<string, number> | null = null;
+
   for (const order of claimed.queue) {
+    if (order.payload.kind === 'construction') {
+      stillQueued.push(order); // persistent crew assignment — never goes through the standard completion path below
+      if (order.claimedBy === null || order.spendAuth === 'pending' || order.spendAuth === 'rejected') continue;
+      const claimant = claimed.staff[order.claimedBy];
+      const rate = claimant?.role === 'founder' && ctx.isCatchUp ? ctx.balance.founderOfflineEffectiveness : 1;
+      const key = `build-${String(order.payload.targetId)}`;
+      constructionRatesByBuild ??= new Map();
+      constructionRatesByBuild.set(key, Math.max(constructionRatesByBuild.get(key) ?? 0, rate));
+      continue;
+    }
+
     const claimedBy = order.claimedBy;
     if (claimedBy === null || order.spendAuth === 'pending' || order.spendAuth === 'rejected') {
       stillQueued.push(order);
@@ -519,6 +600,12 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
     historyBySite ??= {};
     const existingBucket = historyBySite[completedOrder.siteId] ?? claimed.history[completedOrder.siteId] ?? [];
     historyBySite[completedOrder.siteId] = trimHistory([...existingBucket, entry], HISTORY_RETENTION_PER_SITE);
+  }
+
+  if (constructionRatesByBuild) {
+    for (const [key, rate] of constructionRatesByBuild) {
+      events.push({ kind: 'construction.laborContributed', buildId: buildId(key), ticks: rate });
+    }
   }
 
   // Reference-identity preserved when nothing actually changed (e.g. an
@@ -631,8 +718,16 @@ function nextScheduledEventTickImpl(state: WorkforceState): number | null {
 // "exact aggregates" (the numeric math) and "discrete completion" (the
 // event-emitting side-effect) cleanly separated, matching what the type
 // signatures actually allow.
+// 'construction'-kind orders are excluded (task-B3.1-brief.md): they're
+// persistent standing crew assignments whose own progressTicks/requiredTicks/
+// dueAtTick fields are meaningless (BALANCE.laborHours.construction is 0 by
+// design) — their real progress lives entirely in construction.ts's own
+// Build.laborTicksContributed/dueAtTick, advanced by construction.ts's own
+// advanceContinuous, not this one. Leaving them out here keeps
+// nextScheduledEventTickImpl from ever reporting a meaningless dueAtTick for
+// a job that never actually completes through this file's own path.
 function isProgressable(order: WorkOrder): boolean {
-  return order.claimedBy !== null && order.spendAuth !== 'pending' && order.spendAuth !== 'rejected';
+  return order.payload.kind !== 'construction' && order.claimedBy !== null && order.spendAuth !== 'pending' && order.spendAuth !== 'rejected';
 }
 
 function advanceContinuousImpl(state: WorkforceState, fromTick: number, toTick: number, ctx: TickContext): WorkforceState {

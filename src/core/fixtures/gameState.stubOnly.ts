@@ -3,8 +3,14 @@
 // core-level tests can exercise reducer.ts's skeleton (and, later, Track
 // 5's real pipeline) against a concrete, always-valid starting state before
 // any domain ships real content.
+//
+// construction is the one exception (task-B3.1-brief.md): its
+// construction.stub.ts was deleted (the brief's explicit instruction, unlike
+// every other now-real domain, which keeps its old *.stub.ts around purely
+// for this fixture) — initialConstructionState() produces the identical
+// `{ builds: {} }` shape the deleted stub's own initial() did.
 import { assetsStubModule } from '../domains/assets.stub';
-import { constructionStubModule } from '../domains/construction.stub';
+import { initialConstructionState } from '../domains/construction';
 import { contractsStubModule } from '../domains/contracts.stub';
 import { economyStubModule } from '../domains/economy.stub';
 import { eventsStubModule } from '../domains/events.stub';
@@ -26,7 +32,7 @@ export const stubOnlyState: GameState = {
   power: powerStubModule.initial(),
   thermal: thermalStubModule.initial(),
   workforce: workforceStubModule.initial(),
-  construction: constructionStubModule.initial(),
+  construction: initialConstructionState(),
   contracts: contractsStubModule.initial(),
   economy: economyStubModule.initial(),
   network: networkStubModule.initial(),

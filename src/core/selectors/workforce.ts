@@ -1,7 +1,7 @@
 // Frozen selector signatures for workforce (task-F9-brief.md, arch §4).
 // Real bodies (task-T3.1-brief.md) — signatures unchanged from the frozen
 // contract.
-import type { SiteId, StaffId } from '../ids';
+import type { RoomId, SiteId, StaffId } from '../ids';
 import type { StaffMember, WorkOrder } from '../domains/workforce';
 import type { GameState } from '../types';
 
@@ -34,4 +34,24 @@ export function selectFounder(s: Readonly<GameState>): StaffMember {
     throw new Error('selectFounder: no founder present in workforce.staff — invariant violation');
   }
   return founder;
+}
+
+// Additive (task-B3.1-brief.md): construction.ts's own crew-scaling formula
+// needs "who is currently assigned to this build's construction work" —
+// counted as CLAIMED, unblocked 'construction'-kind orders whose
+// payload.targetId matches, resolved to their claimant StaffMember (crew
+// SIZE feeds the crew^exponent threshold; crew COMPOSITION — is anyone
+// non-founder — feeds the catch-up founder-fatigue rate). construction.ts
+// never reads s.workforce directly (domain reducers cross domains only via
+// ctx.selectors, arch doctrine) — this is that read path.
+export function selectConstructionCrew(s: Readonly<GameState>, targetId: RoomId | SiteId): StaffMember[] {
+  const crew: StaffMember[] = [];
+  for (const order of s.workforce.queue) {
+    if (order.payload.kind !== 'construction') continue;
+    if (order.payload.targetId !== targetId) continue;
+    if (order.claimedBy === null || order.spendAuth === 'pending' || order.spendAuth === 'rejected') continue;
+    const member = s.workforce.staff[order.claimedBy];
+    if (member) crew.push(member);
+  }
+  return crew;
 }
