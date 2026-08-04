@@ -48,16 +48,16 @@ describe('modules registry', () => {
 
   // verdigris (T1.5), topology (T1.2), assets (T1.4), power (T2.2),
   // thermal (T2.3), economy (T4.3), workforce (T3.2), progression (T6.3),
-  // and contracts (T4.2) are real — their modules are no longer identity
-  // (each interprets its own real action kind(s) and/or polls other
-  // domains' selectors every tick; calling them with `undefined as never`
-  // the way this generic pass does for the remaining all-`never`/stub
-  // domains is not a valid exercise). Their real behavior is covered by
-  // their own domain test files; this loop runs over the domains still on
-  // their F7 stub module.
+  // contracts (T4.2), and incidents (T4.4) are real — their modules are no
+  // longer identity (each interprets its own real action kind(s) and/or
+  // polls other domains' selectors every tick; calling them with
+  // `undefined as never` the way this generic pass does for the remaining
+  // all-`never`/stub domains is not a valid exercise). Their real behavior
+  // is covered by their own domain test files; this loop runs over the
+  // domains still on their F7 stub module.
   const REAL_DOMAINS = new Set<DomainKey>([
     'verdigris', 'topology', 'assets', 'power', 'thermal',
-    'economy', 'workforce', 'progression', 'contracts',
+    'economy', 'workforce', 'progression', 'contracts', 'incidents',
   ]);
   const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => !REAL_DOMAINS.has(key));
 
@@ -242,6 +242,23 @@ describe('modules registry', () => {
     expect(second.state).toBe(first.state);
     expect(second.events).toEqual([]);
   });
+
+  test('incidents module is real: identity on an empty feed, but not the same function as the stub', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.incidents;
+
+    // stubOnlyState.incidents has an empty feed (initialIncidentsState,
+    // task-T4.4-brief.md) — with nothing in the feed, tick()'s selector-poll
+    // auto-clear has nothing to check and legitimately returns the same
+    // reference. The real behavior (dedupe, auto-clear, ack/snooze,
+    // retention) is exercised against realistic fixtures in
+    // src/core/domains/incidents.test.ts.
+    const tickResult = mod.tick(stubOnlyState.incidents, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.incidents);
+    expect(tickResult.events).toEqual([]);
+    expect(mod.nextScheduledEventTick(stubOnlyState.incidents)).toBeNull();
+    expect(mod.advanceContinuous(stubOnlyState.incidents, 0, 100, ctx)).toBe(stubOnlyState.incidents);
+  });
 });
 
 describe('makeTickContext', () => {
@@ -317,8 +334,13 @@ describe('ACTION_OWNER (arch §2.4)', () => {
     expect(ACTION_OWNER['budget.setEnvelope']).toBe('economy');
   });
 
-  test('has exactly 22 entries (5 topology + 1 verdigris + 4 assets + 5 workforce + 5 contracts + 1 power + 1 economy)', () => {
-    expect(Object.keys(ACTION_OWNER)).toHaveLength(22);
+  test('incidents region routes both real kinds to incidents (T4.4)', () => {
+    expect(ACTION_OWNER['incident.acknowledge']).toBe('incidents');
+    expect(ACTION_OWNER['incident.snooze']).toBe('incidents');
+  });
+
+  test('has exactly 24 entries (5 topology + 1 verdigris + 4 assets + 5 workforce + 5 contracts + 1 power + 1 economy + 2 incidents)', () => {
+    expect(Object.keys(ACTION_OWNER)).toHaveLength(24);
   });
 });
 

@@ -10,7 +10,7 @@ import { constructionStubModule } from './domains/construction.stub';
 import { contractsRealModule } from './domains/contracts';
 import { economyRealModule } from './domains/economy';
 import { eventsStubModule } from './domains/events.stub';
-import { incidentsStubModule } from './domains/incidents.stub';
+import { incidentsRealModule } from './domains/incidents';
 import { networkStubModule } from './domains/network.stub';
 import { powerRealModule } from './domains/power';
 import { progressionRealModule } from './domains/progression';
@@ -69,7 +69,7 @@ export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
   // === progression region — append-only ===
   progression: progressionRealModule,
   // === incidents region — append-only ===
-  incidents: incidentsStubModule,
+  incidents: incidentsRealModule,
 };
 
 // Static action→owning-domain routing (arch §2.4). Every domain's Action
@@ -113,6 +113,8 @@ export const ACTION_OWNER: Record<Action['kind'], DomainKey> = {
   // === events region — append-only ===
   // === progression region — append-only ===
   // === incidents region — append-only ===
+  'incident.acknowledge': 'incidents',
+  'incident.snooze': 'incidents',
 };
 
 // Static event→owning-domain routing (arch §2.5/§2.10). Owner = the domain

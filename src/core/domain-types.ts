@@ -32,6 +32,21 @@ export type IncidentKind =
   | 'budget.breach'
   | 'link.cut';
 
+// Source-of-truth runtime vocabulary (task-T4.4-brief.md, same pattern as
+// domain-events.ts's KNOWN_EVENT_KINDS) — incidents.ts's companion-event
+// static test iterates this list (never a hardcoded count) so it can't
+// drift as IncidentKind grows; also used to seed IncidentsState.aggregates'
+// zeroed starting record.
+export const KNOWN_INCIDENT_KINDS = [
+  'rack.failed',
+  'cooling.failed',
+  'breaker.tripped',
+  'power.brownout',
+  'contract.slaBreached',
+  'budget.breach',
+  'link.cut',
+] as const satisfies readonly IncidentKind[];
+
 // Trivial and final (task-F9-brief.md contract-deltas.md exception) — not a
 // placeholder. Track 1's verdigris reducer is the source of truth for what
 // each tier unlocks; the tier numbering itself is fixed by design.
