@@ -46,14 +46,14 @@ describe('modules registry', () => {
     }
   });
 
-  // verdigris (T1.5) and power (T2.2) are real — their modules are no
-  // longer identity (applyAction interprets real action kinds; calling
-  // with `undefined as never` the way this generic pass does for the
-  // remaining all-`never`/stub domains is not a valid exercise of them).
-  // Their own real behavior is covered by src/core/domains/verdigris.test.ts
-  // and src/core/domains/power.test.ts; this loop now runs over the
-  // domains still on their F7 stub module.
-  const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => key !== 'verdigris' && key !== 'power');
+  // verdigris (T1.5), power (T2.2), and thermal (T2.3) are real — their
+  // modules are no longer identity (applyAction interprets real action
+  // kinds; calling with `undefined as never` the way this generic pass
+  // does for the remaining all-`never`/stub domains is not a valid
+  // exercise of them). Their own real behavior is covered by
+  // src/core/domains/verdigris.test.ts, power.test.ts, and thermal.test.ts;
+  // this loop now runs over the domains still on their F7 stub module.
+  const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => key !== 'verdigris' && key !== 'power' && key !== 'thermal');
 
   test('every remaining stub module is identity: no state change, no events, no scheduled jumps', () => {
     const ctx = makeTickContext(stubOnlyState);
@@ -118,6 +118,17 @@ describe('modules registry', () => {
     expect(tickResult.events).toEqual([]);
     expect(mod.nextScheduledEventTick(stubOnlyState.power)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.power, 0, 100, ctx)).toBe(stubOnlyState.power);
+  });
+
+  test('thermal module is real: identity with no sites, but not the same function as the stub', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.thermal;
+
+    const tickResult = mod.tick(stubOnlyState.thermal, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.thermal);
+    expect(tickResult.events).toEqual([]);
+    expect(mod.nextScheduledEventTick(stubOnlyState.thermal)).toBeNull();
+    expect(mod.advanceContinuous(stubOnlyState.thermal, 0, 100, ctx)).toBe(stubOnlyState.thermal);
   });
 });
 
