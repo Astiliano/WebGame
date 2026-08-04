@@ -11,7 +11,7 @@ import { describe, expect, test } from 'vitest';
 import { BALANCE } from '../balance';
 import type { TickContext } from '../domain-module';
 import { stubOnlyState } from '../fixtures/gameState.stubOnly';
-import { contractId, coolingUnitId, jobId, offerId, placementId, rackId, slotId } from '../ids';
+import { contractId, coolingUnitId, jobId, offerId, placementId, rackId, siteId, slotId, toolId } from '../ids';
 import { logger } from '../log';
 import { hashRoll, makeRng } from '../prng';
 import { selectorBag } from '../selectors';
@@ -512,6 +512,88 @@ describe('rack.purchase (named test: rejected when tier not in unlockedTiers)', 
     expect(newRack).toMatchObject({ tier: 'AC1', condition: 100, online: false, purchaseCents: BALANCE.tiers.AC1.costCents, purchasedAtTick: 500 });
     expect(next.nextAssetSeq).toBe(assets.nextAssetSeq + 1);
     expect(events).toEqual([{ kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.tiers.AC1.costCents, refId: newRackIds[0] }]);
+  });
+
+  // Beta B1.2 Step 1: "G2 rack purchase works via existing rack.purchase
+  // (one test: tier 'G2' emits the right capex)" — G2 needs no special
+  // handling beyond being present in unlockedTiers; this exercises that.
+  test('an unlocked tier (G2) mints a new rack into storage and requests the correct capex amount', () => {
+    const assets: AssetsState = { ...initialAssetsState(), unlockedTiers: ['AC1', 'G1', 'G2', 'L1'] };
+    const gs = baseGameState({ assets });
+    const { state: next, events } = assetsRealModule.applyAction(assets, { kind: 'rack.purchase', tier: 'G2', siteId: SITE_PDX_1 }, makeCtx(0, gs));
+
+    const newRackIds = Object.keys(next.racks);
+    expect(newRackIds).toHaveLength(1);
+    expect(next.racks[rackId(newRackIds[0] ?? '')]).toMatchObject({ tier: 'G2', purchaseCents: BALANCE.tiers.G2.costCents });
+    expect(events).toEqual([{ kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.tiers.G2.costCents, refId: newRackIds[0] }]);
+  });
+});
+
+describe('tool.purchase (Beta B1.2, design §4.1)', () => {
+  test('purchasing serverLift adds a Tool and requests economy capex', () => {
+    const assets = initialAssetsState();
+    const gs = baseGameState({ assets });
+    const { state: next, events } = assetsRealModule.applyAction(
+      assets,
+      { kind: 'tool.purchase', siteId: SITE_PDX_1, tool: 'serverLift' },
+      makeCtx(0, gs),
+    );
+
+    const newToolIds = Object.keys(next.tools);
+    expect(newToolIds).toHaveLength(1);
+    const newTool = next.tools[toolId(newToolIds[0] ?? '')];
+    expect(newTool).toMatchObject({
+      siteId: SITE_PDX_1,
+      catalogKey: 'serverLift',
+      speedMultiplier: BALANCE.tools.serverLift.multiplier,
+      name: 'Server Lift',
+    });
+    expect(next.nextAssetSeq).toBe(assets.nextAssetSeq + 1);
+    expect(events).toEqual([
+      { kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.tools.serverLift.costCents, refId: newToolIds[0] },
+    ]);
+  });
+
+  test('rejects a duplicate purchase of the same tool at the same site: unchanged state, zero events', () => {
+    const assets = initialAssetsState();
+    const gs = baseGameState({ assets });
+    const { state: onceOwned } = assetsRealModule.applyAction(
+      assets,
+      { kind: 'tool.purchase', siteId: SITE_PDX_1, tool: 'diagnosticKit' },
+      makeCtx(0, gs),
+    );
+
+    const gs2 = baseGameState({ assets: onceOwned });
+    const { state: next, events } = assetsRealModule.applyAction(
+      onceOwned,
+      { kind: 'tool.purchase', siteId: SITE_PDX_1, tool: 'diagnosticKit' },
+      makeCtx(0, gs2),
+    );
+
+    expect(next).toBe(onceOwned);
+    expect(events).toEqual([]);
+  });
+
+  test('the same tool at a DIFFERENT site is allowed — ownership is per-site', () => {
+    const otherSiteId = siteId('site-other');
+    const assets = initialAssetsState();
+    const gs = baseGameState({ assets });
+    const { state: onceOwned } = assetsRealModule.applyAction(
+      assets,
+      { kind: 'tool.purchase', siteId: SITE_PDX_1, tool: 'palletJack' },
+      makeCtx(0, gs),
+    );
+
+    const gs2 = baseGameState({ assets: onceOwned });
+    const { state: next, events } = assetsRealModule.applyAction(
+      onceOwned,
+      { kind: 'tool.purchase', siteId: otherSiteId, tool: 'palletJack' },
+      makeCtx(0, gs2),
+    );
+
+    expect(Object.keys(next.tools)).toHaveLength(2);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.tools.palletJack.costCents });
   });
 });
 

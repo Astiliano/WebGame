@@ -285,9 +285,9 @@ describe('makeTickContext', () => {
 
 describe('ACTION_OWNER (arch §2.4)', () => {
   // Grows as each track lands its first real Action kinds (contract-deltas.md)
-  // — topology (T1.1), workforce (T3.1), contracts (T4.1), power (T2.1),
-  // verdigris (T1.5), and economy (T4.3) have landed; other domains' regions
-  // stay empty until their own tracks land.
+  // — topology (T1.1 + Beta B1.2), workforce (T3.1), contracts (T4.1), power
+  // (T2.1), verdigris (T1.5), assets (T1.3 + Beta B1.2), and economy (T4.3)
+  // have landed; other domains' regions stay empty until their own tracks land.
   test('every key maps to a valid DomainKey', () => {
     const validKeys = new Set<DomainKey>(DOMAIN_ORDER);
     for (const owner of Object.values(ACTION_OWNER)) {
@@ -295,12 +295,14 @@ describe('ACTION_OWNER (arch §2.4)', () => {
     }
   });
 
-  test('topology region routes all 5 real kinds to topology (T1.1)', () => {
+  test('topology region routes all 7 real kinds to topology (T1.1 + Beta B1.2)', () => {
     expect(ACTION_OWNER['room.abandon']).toBe('topology');
     expect(ACTION_OWNER['room.build']).toBe('topology');
     expect(ACTION_OWNER['room.lease']).toBe('topology');
     expect(ACTION_OWNER['room.purchase']).toBe('topology');
     expect(ACTION_OWNER['row.leaseOpen']).toBe('topology');
+    expect(ACTION_OWNER['row.upgradeBreaker']).toBe('topology');
+    expect(ACTION_OWNER['site.upgradeFeed']).toBe('topology');
   });
 
   test('verdigris region routes its 1 real kind to verdigris (T1.5)', () => {
@@ -327,11 +329,12 @@ describe('ACTION_OWNER (arch §2.4)', () => {
     expect(ACTION_OWNER['breaker.reset']).toBe('power');
   });
 
-  test('assets region routes all 4 real kinds to assets (T1.3)', () => {
+  test('assets region routes all 5 real kinds to assets (T1.3 + Beta B1.2)', () => {
     expect(ACTION_OWNER['rack.purchase']).toBe('assets');
     expect(ACTION_OWNER['rack.resell']).toBe('assets');
     expect(ACTION_OWNER['rack.move']).toBe('assets');
     expect(ACTION_OWNER['cooling.purchase']).toBe('assets');
+    expect(ACTION_OWNER['tool.purchase']).toBe('assets');
   });
 
   test('economy region routes its 1 real kind to economy (T4.3)', () => {
@@ -343,8 +346,8 @@ describe('ACTION_OWNER (arch §2.4)', () => {
     expect(ACTION_OWNER['incident.snooze']).toBe('incidents');
   });
 
-  test('has exactly 24 entries (5 topology + 1 verdigris + 4 assets + 5 workforce + 5 contracts + 1 power + 1 economy + 2 incidents)', () => {
-    expect(Object.keys(ACTION_OWNER)).toHaveLength(24);
+  test('has exactly 27 entries (7 topology + 1 verdigris + 5 assets + 5 workforce + 5 contracts + 1 power + 1 economy + 2 incidents)', () => {
+    expect(Object.keys(ACTION_OWNER)).toHaveLength(27);
   });
 });
 

@@ -60,7 +60,15 @@ export type TopologyAction =
   | { kind: 'room.lease'; siteId: SiteId }
   | { kind: 'room.purchase'; siteId: SiteId } // instant, acquisition 'purchased', no rent — REAL + unit-tested, UI never dispatches in alpha (arch §6)
   | { kind: 'room.build'; siteId: SiteId } // creates room status 'underConstruction'; comes online via construction.completed — REAL + unit-tested, UI-unreachable in alpha
-  | { kind: 'room.abandon'; roomId: RoomId };
+  | { kind: 'room.abandon'; roomId: RoomId }
+  // Beta B1.2 (design §3.5.1): raises one row's breaker to the g2/l1 ceiling.
+  // Same-level re-upgrade is rejected (unchanged state, zero events) — the
+  // level isn't stored anywhere else, so `row.breakerUpgrade === level` is
+  // the only signal available to detect "already there."
+  | { kind: 'row.upgradeBreaker'; rowId: RowId; level: 'g2' | 'l1' }
+  // Beta B1.2 (design §3.5.1): +10MW per purchase, max 2 (site1.feedUpgrade1
+  // then site1.feedUpgrade2's escalating cost); a 3rd request is rejected.
+  | { kind: 'site.upgradeFeed'; siteId: SiteId };
 
 // --- room/row/slot lifecycle reducer (task-T1.2-brief.md) --------------
 
@@ -203,6 +211,51 @@ export const topologyRealModule: DomainModule<TopologyState> = {
             slots: { ...state.slots, ...Object.fromEntries(slots.map((slot) => [slot.id, slot])) },
           },
           events: [],
+        };
+      }
+
+      case 'row.upgradeBreaker': {
+        const row = state.rows[action.rowId];
+        if (!row) return { state, events: [] };
+
+        // Fix round 1 (review adjudication): strict progression, exactly
+        // like verdigris.purchaseTier's `tier !== current.tier + 1` guard —
+        // 'g2' is legal only from 'none', 'l1' only from 'g2'. This also
+        // subsumes the same-level reject (row.breakerUpgrade === action.level
+        // can never be a legal progression) and additionally blocks
+        // skip-ahead (none -> l1, which underpriced the l1 jump at the g2
+        // rate) and downgrade (l1 -> g2, which could cut a row's breaker
+        // capacity below its live draw) — neither was previously guarded.
+        const isLegalProgression =
+          (action.level === 'g2' && row.breakerUpgrade === 'none') || (action.level === 'l1' && row.breakerUpgrade === 'g2');
+        if (!isLegalProgression) return { state, events: [] };
+
+        const breakerLimitMW = action.level === 'g2' ? BALANCE.site1.g2RowBreakerMW : BALANCE.site1.l1RowBreakerMW;
+        const costCents = action.level === 'g2' ? BALANCE.site1.rowBreakerUpgradeCents : BALANCE.site1.l1RowBreakerUpgradeCents;
+        const nextRow: Row = { ...row, breakerUpgrade: action.level, breakerLimitMW };
+
+        return {
+          state: { ...state, rows: { ...state.rows, [action.rowId]: nextRow } },
+          events: [{ kind: 'economy.spendRequested', category: 'capex', amountCents: costCents, refId: action.rowId }],
+        };
+      }
+
+      case 'site.upgradeFeed': {
+        const site = state.sites[action.siteId];
+        if (!site) return { state, events: [] };
+        if (site.feedUpgradesPurchased >= 2) return { state, events: [] }; // max 2 — 3rd request rejected
+
+        const upgrade = site.feedUpgradesPurchased === 0 ? BALANCE.site1.feedUpgrade1 : BALANCE.site1.feedUpgrade2;
+        const nextPurchased: 0 | 1 | 2 = site.feedUpgradesPurchased === 0 ? 1 : 2;
+        const nextSite: Site = {
+          ...site,
+          feedCapacityMW: site.feedCapacityMW + upgrade.addMW,
+          feedUpgradesPurchased: nextPurchased,
+        };
+
+        return {
+          state: { ...state, sites: { ...state.sites, [action.siteId]: nextSite } },
+          events: [{ kind: 'economy.spendRequested', category: 'capex', amountCents: upgrade.costCents, refId: action.siteId }],
         };
       }
 

@@ -126,6 +126,7 @@ export const diagnosticKit: Tool = {
   siteId: SITE_PDX_1,
   name: 'Diagnostic Kit',
   speedMultiplier: 1.25,
+  catalogKey: 'diagnosticKit',
 };
 
 export const assetsRealisticFixture: AssetsState = {

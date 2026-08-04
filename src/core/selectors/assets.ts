@@ -6,6 +6,7 @@ import type { HardwareTier } from '../domain-types';
 import type { RackId, RoomId, SiteId } from '../ids';
 import { ALL_HARDWARE_TIERS } from '../domains/assets';
 import type { Rack } from '../domains/assets';
+import type { WorkOrderPayload } from '../domains/workforce';
 import type { GameState } from '../types';
 
 export function selectRack(s: Readonly<GameState>, rackId: RackId): Rack | null {
@@ -123,4 +124,27 @@ export function selectHighestOwnedTier(s: Readonly<GameState>): HardwareTier | n
     if (highest === null || TIER_RANK[rack.tier] > TIER_RANK[highest]) highest = rack.tier;
   }
   return highest;
+}
+
+// Beta B1.2 (design §4.1): product of every owned tool's multiplier at this
+// site whose catalog entry's appliesTo includes payloadKind — 1.0 baseline
+// (no matching tools owned). B3.2 (workforce's duration formula) consumes
+// this in place of today's TOOL_MULTIPLIER = 1 placeholder constant
+// (domains/workforce.ts).
+export function selectToolMultiplier(s: Readonly<GameState>, siteId: SiteId, payloadKind: WorkOrderPayload['kind']): number {
+  let multiplier = 1;
+  for (const tool of Object.values(s.assets.tools)) {
+    if (tool.siteId !== siteId) continue;
+    const catalogEntry = BALANCE.tools[tool.catalogKey];
+    // Widening cast, not an `any` escape: each tool's appliesTo tuple (e.g.
+    // diagnosticKit's readonly ['repair', 'maintenance']) only covers ITS
+    // OWN slice of WorkOrderPayload['kind'], never the full union — so
+    // `.includes(payloadKind)` wouldn't type-check against the narrower
+    // tuple type directly. Widening to readonly string[] is safe because
+    // every element of every tuple is already a string literal.
+    if ((catalogEntry.appliesTo as readonly string[]).includes(payloadKind)) {
+      multiplier *= catalogEntry.multiplier;
+    }
+  }
+  return multiplier;
 }

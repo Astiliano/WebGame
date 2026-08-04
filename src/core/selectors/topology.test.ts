@@ -2,8 +2,10 @@
 // Every selector is exercised against non-empty, hand-authored data, plus a
 // "selectors never mutate" property test against a deep-frozen GameState.
 import { describe, expect, test } from 'vitest';
+import { BALANCE } from '../balance';
 import {
   selectAllSiteIds,
+  selectFeedUpgradeState,
   selectLeasedRooms,
   selectOpenFloorPositions,
   selectRoomForRow,
@@ -255,6 +257,38 @@ describe('selectRoomsForSite / selectLeasedRooms (T1.4 review round 1 addendum)'
   });
 });
 
+describe('selectFeedUpgradeState (Beta B1.2, design §3.5.1)', () => {
+  test('a fresh site (0 purchased) offers feedUpgrade1 next', () => {
+    expect(selectFeedUpgradeState(testState, SITE_PDX_1)).toEqual({ purchased: 0, nextCostCents: BALANCE.site1.feedUpgrade1.costCents });
+  });
+
+  test('after 1 purchase, offers feedUpgrade2 next', () => {
+    const oneUpgraded: TopologyState = {
+      ...realisticTopologyFixture,
+      sites: { [SITE_PDX_1]: { id: SITE_PDX_1, name: 'PDX-1', feedCapacityMW: 40, feedUpgradesPurchased: 1 } },
+    };
+    expect(selectFeedUpgradeState({ ...testState, topology: oneUpgraded }, SITE_PDX_1)).toEqual({
+      purchased: 1,
+      nextCostCents: BALANCE.site1.feedUpgrade2.costCents,
+    });
+  });
+
+  test('after 2 purchases (max), nextCostCents is null', () => {
+    const bothUpgraded: TopologyState = {
+      ...realisticTopologyFixture,
+      sites: { [SITE_PDX_1]: { id: SITE_PDX_1, name: 'PDX-1', feedCapacityMW: 50, feedUpgradesPurchased: 2 } },
+    };
+    expect(selectFeedUpgradeState({ ...testState, topology: bothUpgraded }, SITE_PDX_1)).toEqual({ purchased: 2, nextCostCents: null });
+  });
+
+  test('an unknown site reads as the 0-purchased default', () => {
+    expect(selectFeedUpgradeState(testState, siteId('site-does-not-exist'))).toEqual({
+      purchased: 0,
+      nextCostCents: BALANCE.site1.feedUpgrade1.costCents,
+    });
+  });
+});
+
 describe('topology selectors never mutate state', () => {
   test('running every selector against a deep-frozen state does not throw and leaves it byte-for-byte unchanged', () => {
     const frozenState: GameState = deepFreeze({
@@ -276,6 +310,7 @@ describe('topology selectors never mutate state', () => {
       selectSiteOfRack(frozenState, rackId('rack-ac1-1'));
       selectRoomsForSite(frozenState, SITE_PDX_1);
       selectLeasedRooms(frozenState);
+      selectFeedUpgradeState(frozenState, SITE_PDX_1);
     }).not.toThrow();
 
     expect(JSON.stringify(frozenState)).toBe(before);
