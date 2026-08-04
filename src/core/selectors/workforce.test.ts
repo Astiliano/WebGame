@@ -57,6 +57,7 @@ describe('selectQueueForSite', () => {
           requiredTicks: 100,
           spendAuth: 'notRequired',
           dueAtTick: null,
+          spendRequestedAtTick: null,
         },
         {
           id: jobId('job-a'),
@@ -68,6 +69,7 @@ describe('selectQueueForSite', () => {
           requiredTicks: 100,
           spendAuth: 'notRequired',
           dueAtTick: null,
+          spendRequestedAtTick: null,
         },
         {
           id: jobId('job-b'),
@@ -79,6 +81,7 @@ describe('selectQueueForSite', () => {
           requiredTicks: 100,
           spendAuth: 'notRequired',
           dueAtTick: null,
+          spendRequestedAtTick: null,
         },
       ],
       history: {},
