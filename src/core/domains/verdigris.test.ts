@@ -115,7 +115,11 @@ describe('verdigrisRealModule.tick — trial countdown (design §3.10)', () => {
 });
 
 describe('verdigrisRealModule.applyAction — verdigris.purchaseTier (design §3.10)', () => {
-  test('purchasing tier 1 from tier 0 (no prior state) succeeds', () => {
+  // task-I7-brief.md: a successful purchase now requests its own spend —
+  // the alpha-blocking gap this task exists to close (nothing dispatched
+  // verdigris.purchaseTier's cost before this, so "Buy EV2 for real" was
+  // unreachable end to end even once a UI button existed).
+  test('purchasing tier 1 from tier 0 (no prior state) succeeds and emits economy.spendRequested for BALANCE.verdigrisTierCents.ev2', () => {
     const state: VerdigrisState = { perSite: {} };
     const { state: next, events } = verdigrisRealModule.applyAction(
       state,
@@ -123,8 +127,50 @@ describe('verdigrisRealModule.applyAction — verdigris.purchaseTier (design §3
       makeCtx(false),
     );
     expect(next.perSite[SITE_TRIAL]).toEqual({ tier: 1, trial: null });
-    expect(events).toEqual([]);
+    expect(events).toEqual([
+      { kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.verdigrisTierCents.ev2, refId: `verdigris-1-${SITE_TRIAL}` },
+    ]);
   });
+
+  test('purchasing tier 2 (Signals) emits economy.spendRequested for BALANCE.verdigrisTierCents.signals', () => {
+    const state: VerdigrisState = { perSite: { [SITE_TRIAL]: { tier: 1, trial: null } } };
+    const { events } = verdigrisRealModule.applyAction(
+      state,
+      { kind: 'verdigris.purchaseTier', siteId: SITE_TRIAL, tier: 2 },
+      makeCtx(false),
+    );
+    expect(events).toEqual([
+      { kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.verdigrisTierCents.signals, refId: `verdigris-2-${SITE_TRIAL}` },
+    ]);
+  });
+
+  test('purchasing tier 3 (Orchestration) emits economy.spendRequested for BALANCE.verdigrisTierCents.orchestration — alpha-unreachable via the UI, but the domain itself supports it correctly', () => {
+    const state: VerdigrisState = { perSite: { [SITE_TRIAL]: { tier: 2, trial: null } } };
+    const { events } = verdigrisRealModule.applyAction(
+      state,
+      { kind: 'verdigris.purchaseTier', siteId: SITE_TRIAL, tier: 3 },
+      makeCtx(false),
+    );
+    expect(events).toEqual([
+      {
+        kind: 'economy.spendRequested',
+        category: 'capex',
+        amountCents: BALANCE.verdigrisTierCents.orchestration,
+        refId: `verdigris-3-${SITE_TRIAL}`,
+      },
+    ]);
+  });
+
+  // "catch: online always authorizes so cash deducts next settle" — this
+  // domain never checks cash itself (economy.ts's own applyEvent is the
+  // sole authority, and per its own header comment an ONLINE spend is
+  // ALWAYS authorized regardless of amount/cap); this is why the UI MUST
+  // gate affordability before ever dispatching the action in the first
+  // place. Not re-tested here (that's economy.ts's own contract, covered
+  // in economy.test.ts) — asserted here only as the reason the UI-gating
+  // requirement exists, so a future reader doesn't "fix" this domain by
+  // adding a cash check that would duplicate/contradict economy's own
+  // authority over cash.
 
   test('a real purchase nulls any running trial immediately, even mid-countdown', () => {
     const state: VerdigrisState = { perSite: { [SITE_TRIAL]: { tier: 0, trial: { remainingTicks: 500 } } } };

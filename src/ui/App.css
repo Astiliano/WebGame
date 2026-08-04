@@ -42,7 +42,18 @@
   padding: 0 var(--vg-space-4) var(--vg-space-4);
 }
 
+/* First .vg-shell grid column (task-I7-brief.md) — stacks SitePanel and
+   MonitoringPanel vertically; MonitoringPanel sits "under SitePanel's
+   nav" simply by DOM order within this flex column. */
+.vg-left-rail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vg-space-3);
+  min-width: 0;
+}
+
 .vg-site-panel,
+.vg-monitoring-panel,
 .vg-right-rail,
 .vg-stage {
   background: var(--vg-surface-1);
@@ -164,4 +175,77 @@
   min-height: var(--vg-space-12);
   border-bottom: 1px solid var(--vg-border);
   margin-bottom: var(--vg-space-3);
+}
+
+/* Verdigris monitoring panel (task-I7-brief.md) — THE Verdigris surface,
+   so teal is the dominant accent here (design §6.7's <=30% coverage
+   budget is a whole-screen constraint, not a per-panel one — this panel
+   is small and this is its entire reason to exist). */
+.vg-monitoring-panel h2 {
+  color: var(--vg-teal);
+}
+
+.vg-monitoring-status {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--vg-space-2);
+  margin: var(--vg-space-2) 0 var(--vg-space-4);
+}
+
+.vg-monitoring-status .vg-mono {
+  color: var(--vg-teal);
+}
+
+.vg-monitoring-purchases {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vg-space-2);
+}
+
+.vg-monitoring-purchases button {
+  background: var(--vg-surface-2);
+  border: 1px solid var(--vg-teal-dim);
+  border-radius: var(--vg-radius);
+  color: var(--vg-teal);
+  padding: var(--vg-space-2) var(--vg-space-3);
+  cursor: pointer;
+  text-align: left;
+}
+
+.vg-monitoring-purchases button:disabled {
+  border-color: var(--vg-border);
+  color: var(--vg-text-muted);
+  cursor: not-allowed;
+}
+
+/* Away report modal overlay (task-I7-brief.md addendum): the element had
+   NO styling at all — it rendered in normal document flow, below the
+   fold, invisible to any real player (confirmed live on the deployed
+   site: correct content, zero overlay treatment). Fixed as a SINGLE
+   element (no separate backdrop wrapper — AwayReportModal.tsx's markup
+   is deliberately left untouched, this is a CSS-only fix): position:fixed
+   + centered via top/left/transform makes the div itself the centered
+   content card (max-width ~560px, --vg-surface-1 background,
+   --vg-radius, 4px-grid padding); a `box-shadow` with a spread far
+   larger than any real viewport (100vmax) simulates the full-viewport
+   rgba(zinc-950, 0.7) backdrop behind it, since a fixed-position element
+   with an oversized shadow spread paints as if a second, full-screen
+   element existed — a standard single-element "one-div modal" technique,
+   not a hack. Body scroll containment not required for alpha (I7's own
+   scope note). */
+.vg-away-report-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1000;
+  width: calc(100% - var(--vg-space-8));
+  max-width: 35rem; /* ~560px */
+  max-height: calc(100vh - var(--vg-space-8));
+  overflow-y: auto;
+  background: var(--vg-surface-1);
+  border-radius: var(--vg-radius);
+  padding: var(--vg-space-6);
+  box-shadow: 0 0 0 100vmax rgba(9, 9, 11, 0.7); /* backdrop — rgba of --vg-surface-0 (zinc-950) at ~70% */
 }

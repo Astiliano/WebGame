@@ -250,6 +250,29 @@ describe('RoomTable', () => {
     createStore(buildTestState());
     expect(() => render(<RoomTable roomId={ROOM_PDX_1_STARTER} />)).not.toThrow();
   });
+
+  // task-I7-brief.md finding: condition decays via a continuous per-tick
+  // float subtraction (assets.ts), so raw values pick up floating-point
+  // noise — 99.99999061018525% was observed live on the deployed site.
+  // Rendered to 1 decimal place, not the raw float.
+  it('formats rack and cooling condition to 1 decimal place, not the raw float', () => {
+    const state = stateWithRoom();
+    const rackWithFloatNoise = { ...state.assets.racks[RACK_AC1_1], condition: 99.99999061018525 };
+    const coolingWithFloatNoise = { ...state.assets.coolingUnits[COOLING_UNIT_2], condition: 84.30000000000001 };
+    createStore({
+      ...state,
+      assets: {
+        ...state.assets,
+        racks: { ...state.assets.racks, [RACK_AC1_1]: rackWithFloatNoise },
+        coolingUnits: { ...state.assets.coolingUnits, [COOLING_UNIT_2]: coolingWithFloatNoise },
+      },
+    });
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+
+    expect(screen.getByTestId(`table-rack-${RACK_AC1_1}`).textContent).toContain('100.0%');
+    expect(screen.getByTestId(`table-rack-${RACK_AC1_1}`).textContent).not.toContain('99.99999061018525');
+    expect(screen.getByTestId(`table-cooling-${COOLING_UNIT_2}`).textContent).toContain('84.3%');
+  });
 });
 
 // Smoke test that useGameStore is actually what powers dispatch here (not
