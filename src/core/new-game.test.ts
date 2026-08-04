@@ -59,7 +59,11 @@ describe('initialGameState — design §2 first-10-minutes preconditions', () =>
     const emptySlotCount = Object.values(state.topology.slots).filter((slot) => slot.rackId === null).length;
     expect(emptySlotCount).toBe(BALANCE.rowSlots - 1);
 
-    expect(state.assets.unlockedTiers).toEqual(['AC1']);
+    // Orchestrator ruling (I5 Finding 1 follow-up): alpha ships with both
+    // AC1 and G1 available from game start (design §9.1's own alpha tier
+    // table) — the "G1 unlocked day 5-6" beat is economic (affordability),
+    // not a gated mechanism, in alpha. G2/L1 stay locked (no alpha path).
+    expect(state.assets.unlockedTiers).toEqual(['AC1', 'G1']);
   });
 
   it('seeds the founder as the sole staff member', () => {

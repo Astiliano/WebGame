@@ -58,12 +58,26 @@ describe('lease-and-abandon nets worse (design §5.3)', () => {
   const churnFinal = must(traceForDay(churn.trace, DAYS), 'churn day-18 entry');
   const baselineFinal = must(traceForDay(baseline.trace, DAYS), 'baseline day-18 entry');
 
-  test('by day 18, a habitual lease-and-abandon churner has strictly less cumulative revenue than the planning baseline', () => {
+  // NOTE (discovered post-G1-unlock, real test-design fix, not a threshold
+  // tweak): `cumulativeRevenueCents` is GROSS revenue only (economy.ts's
+  // live-month accumulator credits `revenueCents` separately from
+  // `leasesCents` — a room's daily lease charge is a cost line, never
+  // netted against revenue). Leasing-and-abandoning a room that never hosts
+  // any capacity earns/costs nothing on the revenue side by construction —
+  // the two runs' gross revenue is IDENTICAL (confirmed: both exactly
+  // 15,534,643c over this exact 18-day run) whenever churn doesn't also
+  // change the underlying purchase/accept schedule, which it stopped doing
+  // once G1 gave the baseline enough ROI headroom to fill capacity on
+  // roughly the same days regardless of the churn's small cash drain. Cash
+  // (`cashCents`) is the metric that actually captures a lease-and-abandon
+  // habit's real cost — it's net of every cost line, lease fees included —
+  // so it's what "nets worse" (design §5.3's own wording) should mean here.
+  test('by day 18, a habitual lease-and-abandon churner ends with strictly less cash than the planning baseline (the lease fees are a pure cost with no offsetting revenue)', () => {
     expect(churn.trace.some((entry) => entry.events.includes('room.lease'))).toBe(true); // sanity: churn actually happened
-    expect(baselineFinal.cumulativeRevenueCents).toBeGreaterThan(churnFinal.cumulativeRevenueCents);
+    expect(baselineFinal.cashCents).toBeGreaterThan(churnFinal.cashCents);
   });
 
-  test('the churner also ends with a smaller (or equal) fleet — capital that went to lease fees never converted into installed capacity', () => {
+  test('the churner never ends up with a LARGER fleet than the baseline either — capital that went to speculative lease fees never converts into extra installed capacity', () => {
     expect(baselineFinal.fleetSize).toBeGreaterThanOrEqual(churnFinal.fleetSize);
   });
 });

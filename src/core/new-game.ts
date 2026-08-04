@@ -175,7 +175,15 @@ export function initialGameState(seed: string): GameState {
       coolingUnits: {},
       tools: {},
       preventedFailureCount: 0,
-      unlockedTiers: ['AC1'],
+      // Orchestrator ruling (I5 Finding 1 follow-up): alpha's own tier table
+      // (design §9.1) lists AC1+G1 as available from game start — the
+      // pacing table's "G1 tier unlocked day 5-6" beat is ECONOMIC (first
+      // G1 becomes affordable off 2 AC1 racks' margin, §3.6's own "bridgeable
+      // in 5-7 days" note), not a gated unlock. The real unlock MECHANISM
+      // (hardware-generation launches gating G1/G2/L1 progressively, §3.6)
+      // is Beta's events system — `unlockedTiers` stays a static seed here
+      // until that lands; G2/L1 remain locked (no alpha path reaches them).
+      unlockedTiers: ['AC1', 'G1'],
       lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
       overTempRooms: {},
       nextAssetSeq: 1,
