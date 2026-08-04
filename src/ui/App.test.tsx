@@ -75,6 +75,21 @@ describe('App — live panel wiring (I3/CP2)', () => {
     expect(screen.getByTestId('table-view')).toBeTruthy();
   });
 
+  it('MonitoringPanel (task-I7-brief.md) mounts live, under SitePanel in the left rail', () => {
+    createStore(gameStateMidgame);
+    const { container } = render(<App />);
+
+    // gameStateMidgame's default active site (site-pdx-1, siteIds[0]) is
+    // verdigris.realistic's SITE_TRIAL — mid-trial, 900 ticks remaining.
+    expect(screen.getByTestId('verdigris-tier-status').textContent).toBe('Trial EV2 active — 15:00');
+    expect(screen.getByTestId('buy-ev2')).toBeTruthy();
+    expect(screen.getByTestId('buy-signals')).toBeTruthy();
+
+    const leftRail = container.querySelector('.vg-left-rail');
+    expect(leftRail?.querySelector('[aria-label="Site navigation"]')).toBeTruthy();
+    expect(leftRail?.querySelector('[aria-label="Verdigris monitoring"]')).toBeTruthy();
+  });
+
   it('NowPanel and AlertFeed mount live in their slots', () => {
     createStore(gameStateMidgame);
     render(<App />);

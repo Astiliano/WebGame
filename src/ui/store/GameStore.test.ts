@@ -40,18 +40,27 @@ describe('createStore', () => {
       expect(unchangedCb).not.toHaveBeenCalled();
     });
 
-    it('does not notify when the selected value is shallow-equal even if a new object is returned', () => {
+    it('does not notify again when a second dispatch does not change the selected value (shallow-equal gate)', () => {
       const store = createStore(freshState());
       const cb = vi.fn();
-      // economy is untouched by verdigris.purchaseTier — selecting a fresh
-      // object shape from it every time still must not fire, because its
-      // contents are unchanged (shallow-equal), even though dispatch()
-      // always produces a new top-level GameState reference.
+      // task-I7-brief.md: verdigris.purchaseTier now emits
+      // economy.spendRequested on a REAL purchase (was a no-op gap this
+      // task closes — see verdigris.ts), so the first dispatch below
+      // genuinely changes cashCents and must fire once. The point of
+      // this test is the shallow-equal gate itself, proven by the SECOND
+      // dispatch: tier 1 is already reached, so per verdigris's own
+      // sequential-purchase rule it's a no-op (no event, no cash
+      // change) — selecting a fresh `{cashCents}` object shape from it
+      // must still not fire again, because its CONTENTS are unchanged,
+      // even though dispatch() always produces a new top-level GameState
+      // reference.
       store.subscribe((s) => ({ cashCents: s.economy.cashCents }), cb);
 
       store.dispatch(purchaseTierAction(1));
+      expect(cb).toHaveBeenCalledTimes(1);
 
-      expect(cb).not.toHaveBeenCalled();
+      store.dispatch(purchaseTierAction(1));
+      expect(cb).toHaveBeenCalledTimes(1);
     });
 
     it('routes through the real apply()/ACTION_OWNER pipeline (state actually changes)', () => {

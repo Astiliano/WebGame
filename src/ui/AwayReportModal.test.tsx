@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/preact';
 import type { AwayReport } from '@core/catchup';
@@ -167,5 +169,29 @@ describe('AwayReportModal', () => {
 
     fireEvent.click(screen.getByTestId('away-report-close'));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+// I7 addendum: verified LIVE on the deployed site that the modal renders
+// with correct content but NO overlay treatment at all — position static,
+// in normal document flow, below the fold, so a real player would never
+// see it despite it "working." jsdom cannot compute real layout/CSS
+// cascade (no rendering engine), so a DOM-level "is it visible" assertion
+// can't catch this class of bug at all — the honest test here is a
+// SOURCE SCAN of the actual stylesheet, not a jsdom layout assertion this
+// environment cannot make meaningful.
+describe('AwayReportModal overlay styling (source scan — jsdom cannot compute real layout/CSS cascade)', () => {
+  it('App.css gives .vg-away-report-modal position: fixed, so it renders as a real viewport overlay instead of in-flow content', () => {
+    // process.cwd() is the project root — vitest.config.ts / package.json's
+    // own scripts always run from there, same assumption
+    // scripts/check-owner-regions.mjs's own tests make.
+    const cssPath = join(process.cwd(), 'src/ui/App.css');
+    const css = readFileSync(cssPath, 'utf8');
+
+    const ruleMatch = /\.vg-away-report-modal\s*\{([^}]*)}/.exec(css);
+    expect(ruleMatch).not.toBeNull();
+
+    const ruleBody = ruleMatch?.[1] ?? '';
+    expect(ruleBody).toMatch(/position:\s*fixed/);
   });
 });

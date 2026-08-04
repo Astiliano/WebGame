@@ -6,6 +6,12 @@
 // 6 of the 8 (assign/migrate live in ContractBoard, since they're
 // contract/placement-scoped, not room-entity-scoped) — the parity test
 // below renders both together to verify full coverage.
+//
+// Condition is rendered via .toFixed(1) (task-I7-brief.md finding):
+// condition decays by a continuous per-tick float subtraction
+// (assets.ts), so raw values accumulate floating-point noise
+// (99.99999061018525% observed live) — 1 decimal place is the real
+// precision this number means anything at, not a display bug tolerance.
 import { Fragment } from 'preact';
 import { useCallback } from 'preact/hooks';
 import { BALANCE } from '@core/balance';
@@ -191,7 +197,7 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
                     {rack.tier} ({rack.id})
                   </td>
                   <td class={`vg-state-${assetVisualState(rack)}`}>{rack.online ? 'Online' : 'Offline'}</td>
-                  <td class="vg-mono">{rack.condition}%</td>
+                  <td class="vg-mono">{rack.condition.toFixed(1)}%</td>
                   <td>
                     {data.siteId !== null && (
                       <>
@@ -268,7 +274,7 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
             <th scope="row">Cooling</th>
             <td>{unit.id}</td>
             <td class={`vg-state-${assetVisualState(unit)}`}>{unit.online ? 'Online' : 'Offline'}</td>
-            <td class="vg-mono">{unit.condition}%</td>
+            <td class="vg-mono">{unit.condition.toFixed(1)}%</td>
             <td>
               {data.siteId !== null && (
                 <button

@@ -3,6 +3,7 @@
 // verdigris.purchaseTier action, and the real DomainModule (tick/
 // applyAction/applyEvent) — this task swaps stub -> real in reducer.ts's
 // modules registry (own-domain registry-line allowance, task-F8-brief.md).
+import { BALANCE } from '../balance';
 import type { SiteId } from '../ids';
 import type { VerdigrisTier } from '../domain-types';
 import type { DomainModule } from '../domain-module';
@@ -35,6 +36,16 @@ export interface VerdigrisAction {
   siteId: SiteId;
   tier: 1 | 2 | 3;
 }
+
+// BALANCE.verdigrisTierCents is keyed by product name, not tier number
+// (@core/balance.ts: { ev2, signals, orchestration }) — this maps the
+// Action's numeric target tier to the matching BALANCE key once, for
+// applyAction's spend-request below (task-I7-brief.md).
+const VERDIGRIS_TIER_BALANCE_KEY = {
+  1: 'ev2',
+  2: 'signals',
+  3: 'orchestration',
+} as const satisfies Record<1 | 2 | 3, keyof typeof BALANCE.verdigrisTierCents>;
 
 // A site with no perSite entry yet is tier 0 / no trial — every read goes
 // through this so "never purchased/granted anything" and "explicitly tier
@@ -71,13 +82,32 @@ export const verdigrisRealModule: DomainModule<VerdigrisState> = {
     return { state: { perSite: nextPerSite }, events };
   },
 
-  // Alpha simplification (recorded, task-T1.5-brief.md dispatch): this
-  // reducer does not check cash at all — economy owns cash, and the UI
-  // never offers a purchase the player can't afford in alpha. What IS
-  // enforced here is the progression rule design §3.10 states directly:
-  // tiers are purchased strictly in sequence (tier N requires the site
-  // already be at tier N-1) and there is no downgrade; any other request
-  // (skip-ahead, downgrade, repurchase of the current tier) is a no-op.
+  // Alpha simplification (recorded, task-T1.5-brief.md dispatch, UPDATED
+  // task-I7-brief.md): this reducer still does not check cash itself —
+  // economy owns cash and is the sole authority on whether a spend is
+  // authorized. Originally (T1.5) that was paired with "the UI never
+  // offers a purchase the player can't afford," on the assumption that
+  // nothing here actually spent anything, so affordability was moot.
+  // That assumption was WRONG in a way that made the purchase surface
+  // itself unreachable end to end (task-I7-brief.md finding): nothing
+  // ever emitted the economy.spendRequested this purchase needs to
+  // actually cost money, so no panel task could wire a correct "Buy
+  // EV2"/"Buy Signals" button against it. Fixed below — a successful
+  // tier purchase now emits economy.spendRequested (capex,
+  // BALANCE.verdigrisTierCents[tier]). Per economy.ts's own applyEvent:
+  // an ONLINE spend (never true during catch-up — this is an Action,
+  // dispatchable only while live) is ALWAYS authorized regardless of
+  // envelope caps or available cash — cash CAN go negative if the UI
+  // ever lets this dispatch through when unaffordable. The UI-must-gate-
+  // affordability requirement from T1.5 therefore still stands, just for
+  // a different, now much more consequential reason: it is the ONLY
+  // thing standing between an underfunded purchase and negative cash.
+  //
+  // The progression rule design §3.10 states directly is still enforced
+  // exactly as before: tiers are purchased strictly in sequence (tier N
+  // requires the site already be at tier N-1) and there is no downgrade;
+  // any other request (skip-ahead, downgrade, repurchase of the current
+  // tier) is a no-op — and a no-op purchase requests no spend at all.
   applyAction(state, action, _ctx) {
     if (action.kind !== 'verdigris.purchaseTier') return { state, events: [] };
 
@@ -89,7 +119,14 @@ export const verdigrisRealModule: DomainModule<VerdigrisState> = {
     const nextSite: SiteVerdigris = { tier, trial: null };
     return {
       state: { perSite: { ...state.perSite, [siteId]: nextSite } },
-      events: [],
+      events: [
+        {
+          kind: 'economy.spendRequested',
+          category: 'capex',
+          amountCents: BALANCE.verdigrisTierCents[VERDIGRIS_TIER_BALANCE_KEY[tier]],
+          refId: `verdigris-${String(tier)}-${siteId}`,
+        },
+      ],
     };
   },
 

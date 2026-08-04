@@ -36,6 +36,7 @@ import { ContractBoard } from './ContractBoard';
 import { DebugPanel } from './DebugPanel';
 import { showStaffPanel } from './disclosure';
 import { onActivateKey } from './keyboardActivation';
+import { MonitoringPanel } from './MonitoringPanel';
 import { NowPanel } from './NowPanel';
 import { ScreenRouter } from './ScreenRouter';
 import { SettingsPanel } from './SettingsPanel';
@@ -167,14 +168,20 @@ export function App() {
         <AlertFeed />
       </div>
       <div class="vg-shell">
-        <SitePanel
-          activeSiteId={activeSiteId}
-          onSelectSite={handleSelectSite}
-          activeRoomId={activeRoomId}
-          onSelectRoom={handleSelectRoom}
-          activeDestination={destination}
-          onSelectDestination={handleSelectDestination}
-        />
+        <div class="vg-left-rail">
+          <SitePanel
+            activeSiteId={activeSiteId}
+            onSelectSite={handleSelectSite}
+            activeRoomId={activeRoomId}
+            onSelectRoom={handleSelectRoom}
+            activeDestination={destination}
+            onSelectDestination={handleSelectDestination}
+          />
+          {/* MonitoringPanel (task-I7-brief.md): the Verdigris tier
+              status + purchase surface — under SitePanel's own nav, in
+              the same left-rail column. */}
+          <MonitoringPanel activeSiteId={activeSiteId} />
+        </div>
         <CenterStage destination={destination} roomId={activeRoomId} onBack={backToStage} />
         <RightRail activeSiteId={activeSiteId} activeRoomId={activeRoomId} />
       </div>
