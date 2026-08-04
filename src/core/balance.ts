@@ -108,6 +108,10 @@ const BALANCE_UNFROZEN = {
     stockFeedMW: 30,
     feedUpgrade1: { addMW: 10, costCents: 2_500_000 },
     feedUpgrade2: { addMW: 10, costCents: 3_500_000 },
+    // Design §3.3/§3.4(b): each room has its own facility (cooling
+    // equipment) power pool, separate from IT row breakers — review round
+    // 1 fix. Tunable; flagged for I6 balance pass.
+    roomFacilityFeedMW: 6,
   },
 
   rowSlots: 5,

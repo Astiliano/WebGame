@@ -29,6 +29,7 @@ const starterRoom: Room = {
   status: 'active',
   openedAtTick: 0,
   isStarterRoom: true,
+  facilityFeedCapacityMW: 6, // review round 1 fix — matches BALANCE.site1.roomFacilityFeedMW
 };
 
 const rowEnergized1: Row = {

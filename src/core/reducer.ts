@@ -12,9 +12,9 @@ import { economyRealModule } from './domains/economy';
 import { eventsStubModule } from './domains/events.stub';
 import { incidentsStubModule } from './domains/incidents.stub';
 import { networkStubModule } from './domains/network.stub';
-import { powerStubModule } from './domains/power.stub';
+import { powerRealModule } from './domains/power';
 import { progressionRealModule } from './domains/progression';
-import { thermalStubModule } from './domains/thermal.stub';
+import { thermalRealModule } from './domains/thermal';
 import { topologyRealModule } from './domains/topology';
 import { verdigrisRealModule } from './domains/verdigris';
 import { workforceRealModule } from './domains/workforce';
@@ -51,9 +51,9 @@ export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
   // === assets region — append-only ===
   assets: assetsRealModule,
   // === power region — append-only ===
-  power: powerStubModule,
+  power: powerRealModule,
   // === thermal region — append-only ===
-  thermal: thermalStubModule,
+  thermal: thermalRealModule,
   // === workforce region — append-only ===
   workforce: workforceRealModule,
   // === construction region — append-only ===

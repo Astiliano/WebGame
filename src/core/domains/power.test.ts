@@ -1,0 +1,553 @@
+// T2.2 named tests (task-T2.2-brief.md) — real PowerState reducer behavior:
+// pattern × jitter draw, surge windows, breaker trips, manual breaker.reset,
+// site brownouts, power.rackDrawZeroed same-tick correction, and the
+// coarse≡fine exact-aggregate billing guarantee (§3.2).
+//
+// Domain files (and their tests, same directory) only get the allow-listed
+// imports (global-constraints.md) — no other domain's file, even a type,
+// even relatively (verdigris.test.ts sets this precedent: TickContext is
+// hand-assembled here, never via @core/reducer's makeTickContext). Cross-
+// domain test state is built from `GameState['topology']`-style indexed
+// types instead of importing topology.ts/assets.ts/contracts.ts directly.
+import { describe, expect, test } from 'vitest';
+import { BALANCE } from '../balance';
+import type { TickContext } from '../domain-module';
+import { stubOnlyState } from '../fixtures/gameState.stubOnly';
+import { contractId, offerId, placementId, rackId, roomId, rowId, siteId, slotId } from '../ids';
+import { hashRoll, makeRng } from '../prng';
+import { selectorBag } from '../selectors';
+import { tickToSeconds } from '../sim-time';
+import type { GameState } from '../types';
+import { initialPowerState, powerRealModule, type PowerState, type SurgeWindow } from './power';
+
+const SITE = siteId('site-1');
+const ROOM = roomId('room-1');
+const ROW = rowId('row-1');
+const SLOT_1 = slotId('slot-1');
+const RACK_1 = rackId('rack-1');
+const OFFER = offerId('offer-1');
+const CONTRACT = contractId('contract-1');
+const PLACEMENT = placementId('placement-1');
+
+function makeCtx(prevState: GameState, tick: number): TickContext {
+  return {
+    tick,
+    simTimeSeconds: tickToSeconds(tick),
+    rng: makeRng(prevState.meta.seed, tick),
+    balance: BALANCE,
+    prevState,
+    selectors: selectorBag,
+    offlineRateMultiplier: 1.0,
+    isCatchUp: false,
+  };
+}
+
+// The exact jitter multiplier power's own reducer derives for PLACEMENT
+// against stubOnlyState's fixture seed ('fixture') — computed the same way
+// the implementation does, so tests can assert against a real number
+// instead of duplicating a magic constant.
+function expectedJitter(): number {
+  const roll = hashRoll('fixture', PLACEMENT, 'jitter', 0);
+  return 1 + (roll * 2 - 1) * BALANCE.contractJitter;
+}
+
+// One site / one room / one row / one slotted online rack / one active
+// unsuspended placement — every dimension override-able so each test
+// isolates exactly the one thing it's exercising. feedCapacityMW and
+// breakerLimitMW default huge so a test opts INTO a trip/brownout rather
+// than tripping one by accident.
+function makeState(
+  overrides: {
+    feedCapacityMW?: number;
+    breakerLimitMW?: number;
+    maxDrawMW?: number;
+    archetype?: 'inference' | 'batch';
+    rackOnline?: boolean;
+    placementSuspended?: boolean;
+    power?: Partial<PowerState>;
+  } = {},
+): GameState {
+  const topology: GameState['topology'] = {
+    sites: { [SITE]: { id: SITE, name: 'Test Site', feedCapacityMW: overrides.feedCapacityMW ?? 1000, feedUpgradesPurchased: 0 } },
+    rooms: {
+      [ROOM]: {
+        id: ROOM,
+        siteId: SITE,
+        acquisition: 'leased',
+        leasePerDayCents: 0,
+        floorPositions: 10,
+        status: 'active',
+        openedAtTick: 0,
+        isStarterRoom: true,
+        facilityFeedCapacityMW: 1000, // power's own tests don't exercise thermal's throttle — generous, non-constraining default
+      },
+    },
+    rows: {
+      [ROW]: { id: ROW, roomId: ROOM, floorPosition: 1, breakerLimitMW: overrides.breakerLimitMW ?? 1000, breakerUpgrade: 'none', energized: true },
+    },
+    slots: { [SLOT_1]: { id: SLOT_1, rowId: ROW, rackId: RACK_1 } },
+  };
+
+  const assets: GameState['assets'] = {
+    racks: {
+      [RACK_1]: {
+        id: RACK_1,
+        tier: 'AC1',
+        condition: 100,
+        ageTicks: 0,
+        purchaseCents: 0,
+        purchasedAtTick: 0,
+        location: { kind: 'slot', slotId: SLOT_1 },
+        online: overrides.rackOnline ?? true,
+        scheduledFailure: null,
+        history: [],
+      },
+    },
+    coolingUnits: {},
+    tools: {},
+    preventedFailureCount: 0,
+    unlockedTiers: ['AC1'],
+    lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+  };
+
+  const contracts: GameState['contracts'] = {
+    board: {},
+    active: {
+      [CONTRACT]: {
+        id: CONTRACT,
+        offer: {
+          id: OFFER,
+          archetype: overrides.archetype ?? 'inference',
+          workloadClass: 'cpu',
+          requiredTier: 'AC1',
+          computeSlots: 1,
+          maxDrawMW: overrides.maxDrawMW ?? 1,
+          ratePerHourCents: 0,
+          durationTicks: null,
+          slaUptimePct: 99,
+          expiresAtTick: 1_000_000,
+          anchor: false,
+        },
+        acceptedAtTick: 0,
+        placements: [PLACEMENT],
+        outages: [],
+        breaches: 0,
+        cancelled: false,
+        anchorVariant: null,
+        anchorBonusStars: null,
+        anchorSignedTier: null,
+      },
+    },
+    placements: {
+      [PLACEMENT]: { id: PLACEMENT, contractId: CONTRACT, rackId: RACK_1, suspended: overrides.placementSuspended ?? false, suspendedReason: null },
+    },
+    repPoints: {},
+    anchorSlot: {},
+    history: [],
+    lifetime: { completed: 0, cancelled: 0, breached: 0 },
+  };
+
+  const power: PowerState = { ...initialPowerState(), ...overrides.power };
+
+  return { ...stubOnlyState, topology, assets, contracts, power };
+}
+
+describe('powerRealModule.tick — pattern evaluation (task-T2.2-brief.md)', () => {
+  test('inference placement at step i draws patterns.inference[i] × maxDraw × its fixed jitter', () => {
+    const tick = 10;
+    // Pre-expired surge window (started well outside the 5-tick window) so
+    // this tick exercises the plain pattern path, not the surge multiplier.
+    const staleSurge: SurgeWindow = { placementId: PLACEMENT, startedAtTick: tick - BALANCE.surge.durationTicks };
+    const state = makeState({ archetype: 'inference', maxDrawMW: 10, power: { surges: [staleSurge] } });
+    const ctx = makeCtx(state, tick);
+
+    const { state: next } = powerRealModule.tick(state.power, ctx);
+
+    const patternStep10 = BALANCE.patterns.inference[10] ?? 0;
+    const expectedMW = patternStep10 * 10 * expectedJitter();
+    expect(next.rowDraw[ROW]?.instantaneousMW).toBeCloseTo(expectedMW, 9);
+    expect(next.rowDraw[ROW]?.breakerTripped).toBe(false);
+  });
+
+  test('jitter is stable across ticks (hashRoll timeIndex is the literal 0, not the tick)', () => {
+    const stateAt0: GameState = makeState({
+      archetype: 'batch',
+      maxDrawMW: 1,
+      power: { surges: [{ placementId: PLACEMENT, startedAtTick: -100 }] },
+    });
+    const stateAt40: GameState = makeState({
+      archetype: 'batch',
+      maxDrawMW: 1,
+      power: { surges: [{ placementId: PLACEMENT, startedAtTick: -100 }] },
+    });
+
+    const resultAt0 = powerRealModule.tick(stateAt0.power, makeCtx(stateAt0, 0));
+    const resultAt40 = powerRealModule.tick(stateAt40.power, makeCtx(stateAt40, 40));
+
+    // patterns.batch[0] === patterns.batch[40] === 1.0 (balance.ts, indices
+    // 0-14 and 30-44 are both the "full load" block) — so if jitter were
+    // re-rolled per tick (e.g. keyed off the tick), these two independent
+    // computations would differ; they must be identical.
+    expect(resultAt0.state.rowDraw[ROW]?.instantaneousMW).toBe(resultAt40.state.rowDraw[ROW]?.instantaneousMW);
+  });
+});
+
+describe('powerRealModule.tick — surge window (task-T2.2-brief.md)', () => {
+  test('first 5 ticks after start draw 115%, tick 6 (elapsed 5) back to pattern', () => {
+    // patterns.batch[0..5] are all 1.0 (balance.ts) — isolates the surge
+    // multiplier from pattern-step variation across the 6 sequential ticks.
+    let state = makeState({ archetype: 'batch', maxDrawMW: 1 });
+    const jitter = expectedJitter();
+    const baseMW = 1 * jitter;
+
+    for (let tick = 0; tick < 5; tick++) {
+      const { state: next } = powerRealModule.tick(state.power, makeCtx(state, tick));
+      expect(next.rowDraw[ROW]?.instantaneousMW).toBeCloseTo(baseMW * BALANCE.surge.multiplier, 9);
+      expect(next.surges).toEqual([{ placementId: PLACEMENT, startedAtTick: 0 }]);
+      state = { ...state, power: next };
+    }
+
+    // 6th tick (tick index 5): elapsed = 5 - 0 = 5, no longer < 5 -> surge over.
+    // The entry itself persists (still continuously drawing, same
+    // startedAtTick) — only the derived `surging` flag flips off; the
+    // entry is dropped only once the placement stops being visited at all
+    // (suspended/offline/tripped), which this steady-state tick isn't.
+    const { state: afterSurge } = powerRealModule.tick(state.power, makeCtx(state, 5));
+    expect(afterSurge.rowDraw[ROW]?.instantaneousMW).toBeCloseTo(baseMW, 9);
+    expect(afterSurge.surges).toEqual([{ placementId: PLACEMENT, startedAtTick: 0 }]);
+  });
+
+  test('a tripped row drops its placements’ surge windows the tick AFTER it trips; resuming later opens a fresh one (restart)', () => {
+    const trippedState = makeState({
+      breakerLimitMW: 0.01, // guarantees an immediate trip this tick
+      archetype: 'batch',
+      maxDrawMW: 1,
+    });
+    const { state: afterTrip } = powerRealModule.tick(trippedState.power, makeCtx(trippedState, 0));
+    expect(afterTrip.rowDraw[ROW]?.breakerTripped).toBe(true);
+    // The tripping tick itself still walked placements (draw had to be
+    // computed to know it exceeded the limit) — so a surge window opens
+    // same as any other fresh start.
+    expect(afterTrip.surges).toEqual([{ placementId: PLACEMENT, startedAtTick: 0 }]);
+
+    // The NEXT tick: the row is now known-tripped, so placements are never
+    // walked at all — the entry is dropped, ready for a fresh window on reset.
+    const nextState = { ...trippedState, power: afterTrip };
+    const { state: afterOneMore } = powerRealModule.tick(afterTrip, makeCtx(nextState, 1));
+    expect(afterOneMore.surges).toEqual([]);
+  });
+});
+
+describe('powerRealModule.tick — breaker-trip threshold (task-T2.2-brief.md)', () => {
+  test('13.01 MW draw on a 13 MW row trips the breaker and records an incident', () => {
+    const jitter = expectedJitter();
+    // patterns.batch[0] === 1.0, no surge (pre-expired window) -> instantaneousMW === maxDrawMW × jitter exactly.
+    const state = makeState({
+      breakerLimitMW: 13,
+      archetype: 'batch',
+      maxDrawMW: 13.01 / jitter,
+      power: { surges: [{ placementId: PLACEMENT, startedAtTick: -100 }] },
+    });
+
+    const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, 0));
+
+    expect(next.rowDraw[ROW]?.instantaneousMW).toBeCloseTo(13.01, 9);
+    expect(next.rowDraw[ROW]?.breakerTripped).toBe(true);
+    expect(events).toEqual([
+      { kind: 'incident.recorded', siteId: SITE, incidentKind: 'breaker.tripped', severity: 'warn', refId: ROW, atTick: 0 },
+    ]);
+  });
+
+  test('12.99 MW draw on a 13 MW row does not trip', () => {
+    const jitter = expectedJitter();
+    const state = makeState({
+      breakerLimitMW: 13,
+      archetype: 'batch',
+      maxDrawMW: 12.99 / jitter,
+      power: { surges: [{ placementId: PLACEMENT, startedAtTick: -100 }] },
+    });
+
+    const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, 0));
+
+    expect(next.rowDraw[ROW]?.instantaneousMW).toBeCloseTo(12.99, 9);
+    expect(next.rowDraw[ROW]?.breakerTripped).toBe(false);
+    expect(events).toEqual([]);
+  });
+
+  test('trip suspends all row placements’ draw to 0 the next tick', () => {
+    const alreadyTripped: PowerState = {
+      ...initialPowerState(),
+      rowDraw: { [ROW]: { instantaneousMW: 13.01, breakerTripped: true } },
+    };
+    const state = makeState({ archetype: 'batch', maxDrawMW: 5, power: alreadyTripped });
+
+    const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, 1));
+
+    expect(next.rowDraw[ROW]).toEqual({ instantaneousMW: 0, breakerTripped: true });
+    expect(events).toEqual([]); // already recorded — no re-fire while still tripped
+  });
+});
+
+describe('powerRealModule.applyAction — breaker.reset (task-T2.2-brief.md)', () => {
+  function trippedFixture(maxDrawMW: number): GameState {
+    const alreadyTripped: PowerState = {
+      ...initialPowerState(),
+      rowDraw: { [ROW]: { instantaneousMW: 999, breakerTripped: true } },
+    };
+    return makeState({ breakerLimitMW: 13, archetype: 'batch', maxDrawMW, power: alreadyTripped });
+  }
+
+  test('rejected while the projected all-restart surge sum exceeds the breaker limit', () => {
+    const jitter = expectedJitter();
+    // At 115% surge, this maxDrawMW alone would draw ~14.95 MW > 13 MW limit.
+    const state = trippedFixture(13 / jitter);
+    const ctx = makeCtx(state, 100);
+
+    const { state: next, events } = powerRealModule.applyAction(state.power, { kind: 'breaker.reset', rowId: ROW }, ctx);
+
+    expect(next).toBe(state.power); // unchanged
+    expect(next.rowDraw[ROW]?.breakerTripped).toBe(true);
+    expect(events).toEqual([]);
+  });
+
+  test('accepted when the projected surge sum stays within the limit — emits power.breakerReset + incident.resolved', () => {
+    const jitter = expectedJitter();
+    // At 115% surge this draws ~5.75 MW, comfortably under the 13 MW limit.
+    const state = trippedFixture(5 / jitter);
+    const ctx = makeCtx(state, 100);
+
+    const { state: next, events } = powerRealModule.applyAction(state.power, { kind: 'breaker.reset', rowId: ROW }, ctx);
+
+    expect(next.rowDraw[ROW]?.breakerTripped).toBe(false);
+    expect(next.rowDraw[ROW]?.instantaneousMW).toBeCloseTo(5 * BALANCE.surge.multiplier, 9);
+    expect(next.surges).toEqual([{ placementId: PLACEMENT, startedAtTick: 100 }]); // restart opens a fresh surge
+    expect(events).toEqual([
+      { kind: 'power.breakerReset', rowId: ROW },
+      { kind: 'incident.resolved', incidentKind: 'breaker.tripped', refId: ROW },
+    ]);
+  });
+
+  test('a no-op action kind and a reset on a row that is not tripped are both no-ops', () => {
+    const state = makeState({ archetype: 'batch', maxDrawMW: 1 });
+    const ctx = makeCtx(state, 0);
+
+    const untripped = powerRealModule.applyAction(state.power, { kind: 'breaker.reset', rowId: ROW }, ctx);
+    expect(untripped.state).toBe(state.power);
+    expect(untripped.events).toEqual([]);
+
+    const unknownRow = powerRealModule.applyAction(state.power, { kind: 'breaker.reset', rowId: rowId('row-does-not-exist') }, ctx);
+    expect(unknownRow.state).toBe(state.power);
+    expect(unknownRow.events).toEqual([]);
+  });
+});
+
+describe('powerRealModule.tick — site brownout (task-T2.2-brief.md)', () => {
+  test('fires only when site draw exceeds site feed, and lasts exactly 60 ticks', () => {
+    const jitter = expectedJitter();
+    const state = makeState({
+      feedCapacityMW: 5,
+      breakerLimitMW: 1000, // no breaker trip in play — isolate brownout
+      archetype: 'batch',
+      maxDrawMW: 6 / jitter, // draws exactly 6 MW > 5 MW feed
+      power: { surges: [{ placementId: PLACEMENT, startedAtTick: -100 }] },
+    });
+
+    // tick 180 (≡ 0 mod 60) lands in patterns.batch's "full load" block, so
+    // the configured maxDrawMW × jitter draws exactly 6 MW, unmodified by
+    // the pattern step.
+    const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, 180));
+
+    expect(next.siteBrownoutUntilTick[SITE]).toBe(180 + BALANCE.brownoutDurationTicks);
+    expect(events).toEqual([
+      { kind: 'incident.recorded', siteId: SITE, incidentKind: 'power.brownout', severity: 'warn', refId: SITE, atTick: 180 },
+    ]);
+  });
+
+  test('does not fire when draw stays within feed capacity', () => {
+    const jitter = expectedJitter();
+    const state = makeState({
+      feedCapacityMW: 5,
+      archetype: 'batch',
+      maxDrawMW: 4 / jitter,
+      power: { surges: [{ placementId: PLACEMENT, startedAtTick: -100 }] },
+    });
+
+    const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, 0));
+
+    expect(next.siteBrownoutUntilTick[SITE] ?? 0).toBe(0);
+    expect(events).toEqual([]);
+  });
+
+  test('an already-active brownout does not re-fire or extend while still over capacity', () => {
+    const jitter = expectedJitter();
+    const active: PowerState = { ...initialPowerState(), siteBrownoutUntilTick: { [SITE]: 260 } };
+    const state = makeState({
+      feedCapacityMW: 5,
+      archetype: 'batch',
+      maxDrawMW: 6 / jitter,
+      power: active,
+    });
+
+    const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, 210));
+
+    expect(next.siteBrownoutUntilTick[SITE]).toBe(260); // untouched, not re-extended
+    expect(events).toEqual([]); // no re-fire while already active
+  });
+
+  test('once the window elapses, a still-overdrawn site resolves the old incident and opens a new one in the same depth-1 array (review round 1 fix)', () => {
+    const jitter = expectedJitter();
+    // 240 (≡ 0 mod 60, "full load" block) doubles as both the prior window's
+    // expiry and this tick — tick === until means no longer active.
+    const expired: PowerState = { ...initialPowerState(), siteBrownoutUntilTick: { [SITE]: 240 } };
+    const state = makeState({
+      feedCapacityMW: 5,
+      archetype: 'batch',
+      maxDrawMW: 6 / jitter,
+      power: expired,
+    });
+
+    const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, 240));
+
+    expect(next.siteBrownoutUntilTick[SITE]).toBe(240 + BALANCE.brownoutDurationTicks);
+    // Resolve-then-reopen: incident.resolved for the expired window always
+    // precedes the fresh incident.recorded, never the reverse.
+    expect(events).toEqual([
+      { kind: 'incident.resolved', incidentKind: 'power.brownout', refId: SITE },
+      { kind: 'incident.recorded', siteId: SITE, incidentKind: 'power.brownout', severity: 'warn', refId: SITE, atTick: 240 },
+    ]);
+  });
+
+  test('once the window elapses, a now-recovered site emits only the resolved incident and clears siteBrownoutUntilTick (review round 1 fix)', () => {
+    const jitter = expectedJitter();
+    const expired: PowerState = { ...initialPowerState(), siteBrownoutUntilTick: { [SITE]: 240 } };
+    const state = makeState({
+      feedCapacityMW: 1000, // draw is now comfortably within feed — recovered
+      archetype: 'batch',
+      maxDrawMW: 6 / jitter,
+      power: expired,
+    });
+
+    const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, 240));
+
+    expect(next.siteBrownoutUntilTick[SITE]).toBe(0); // explicitly cleared, not left stale at 240
+    expect(events).toEqual([{ kind: 'incident.resolved', incidentKind: 'power.brownout', refId: SITE }]);
+  });
+
+  test('the resolved incident fires exactly once — the tick after clearing, nothing re-fires', () => {
+    const jitter = expectedJitter();
+    const expired: PowerState = { ...initialPowerState(), siteBrownoutUntilTick: { [SITE]: 240 } };
+    const recoveredState = makeState({ feedCapacityMW: 1000, archetype: 'batch', maxDrawMW: 6 / jitter, power: expired });
+
+    const { state: afterResolve } = powerRealModule.tick(recoveredState.power, makeCtx(recoveredState, 240));
+    const stateAtNextTick = { ...recoveredState, power: afterResolve };
+    const { events: nextTickEvents } = powerRealModule.tick(afterResolve, makeCtx(stateAtNextTick, 241));
+
+    expect(nextTickEvents).toEqual([]);
+  });
+});
+
+describe('powerRealModule.applyEvent — power.rackDrawZeroed (task-T2.2-brief.md)', () => {
+  test('zeroes exactly this rack’s already-computed contribution to its row', () => {
+    const jitter = expectedJitter();
+    const rowTotal: PowerState = {
+      ...initialPowerState(),
+      rowDraw: { [ROW]: { instantaneousMW: 10, breakerTripped: false } },
+    };
+    const state = makeState({ archetype: 'batch', maxDrawMW: 4 / jitter, power: rowTotal });
+    const ctx = makeCtx(state, 0);
+
+    const { state: next, events } = powerRealModule.applyEvent(state.power, { kind: 'power.rackDrawZeroed', rackId: RACK_1 }, ctx);
+
+    expect(next.rowDraw[ROW]?.instantaneousMW).toBeCloseTo(10 - 4, 9);
+    expect(events).toEqual([]);
+  });
+
+  test('other event kinds are a no-op', () => {
+    const state = makeState();
+    const ctx = makeCtx(state, 0);
+    const result = powerRealModule.applyEvent(state.power, { kind: 'milestone.reached', milestone: 'firstRackPost' }, ctx);
+    expect(result.state).toBe(state.power);
+    expect(result.events).toEqual([]);
+  });
+
+  test('a rack with no current row contribution is a no-op (never goes negative)', () => {
+    const state = makeState({ rackOnline: false }); // rack offline -> not visited by tick(), no row entry at all
+    const ctx = makeCtx(state, 0);
+    const result = powerRealModule.applyEvent(state.power, { kind: 'power.rackDrawZeroed', rackId: RACK_1 }, ctx);
+    expect(result.state).toBe(state.power);
+  });
+});
+
+describe('powerRealModule.nextScheduledEventTick (task-T2.2-brief.md)', () => {
+  test('returns the earliest of any surge end or brownout end', () => {
+    const state: PowerState = {
+      ...initialPowerState(),
+      surges: [
+        { placementId: placementId('p1'), startedAtTick: 100 }, // ends 105
+        { placementId: placementId('p2'), startedAtTick: 50 }, // ends 55
+      ],
+      siteBrownoutUntilTick: { [SITE]: 200, [siteId('site-2')]: 0 },
+    };
+    expect(powerRealModule.nextScheduledEventTick(state)).toBe(55);
+  });
+
+  test('returns null with no surges and no active brownouts', () => {
+    expect(powerRealModule.nextScheduledEventTick(initialPowerState())).toBeNull();
+  });
+});
+
+describe('powerRealModule — exact-aggregate billing (task-T2.2-brief.md, §3.2 coarse≡fine)', () => {
+  test('3600 fine tick() calls ≡ one advanceContinuous(fromTick, fromTick + 3600) call, to the cent', () => {
+    let warm = makeState({ feedCapacityMW: 1000, breakerLimitMW: 1000, archetype: 'batch', maxDrawMW: 1 });
+    // Burn off the initial 5-tick surge (ticks 0-4 are still surging; the
+    // window's elapsed count only reaches 5 — no longer < 5 — starting at
+    // tick 5) so the steady-state window below has no surge transient in
+    // either method (advanceContinuous never models one — see its own
+    // file-level comment) — a fair apples-to-apples window. The tracking
+    // entry itself persists (continuously drawing) — only its derived
+    // `surging` flag is off from here on.
+    for (let t = 0; t <= 5; t++) {
+      const { state: next } = powerRealModule.tick(warm.power, makeCtx(warm, t));
+      warm = { ...warm, power: next };
+    }
+    expect(warm.power.surges).toEqual([{ placementId: PLACEMENT, startedAtTick: 0 }]); // confirms steady state before the comparison starts
+
+    const fromTick = 6;
+    const totalTicks = 3600;
+    const baseline = warm;
+
+    let fine = baseline;
+    for (let t = fromTick; t < fromTick + totalTicks; t++) {
+      const { state: next } = powerRealModule.tick(fine.power, makeCtx(fine, t));
+      fine = { ...fine, power: next };
+    }
+
+    const advanced = powerRealModule.advanceContinuous(baseline.power, fromTick, fromTick + totalTicks, makeCtx(baseline, fromTick));
+
+    expect(advanced.energyBilledCents).toBeCloseTo(fine.power.energyBilledCents, 6);
+    expect(advanced.energyBilledCents).toBeGreaterThan(0); // sanity: not a vacuous 0 === 0 pass
+  });
+
+  test('advanceContinuous is a no-op past a tripped row, and identity when nothing draws', () => {
+    const alreadyTripped: PowerState = {
+      ...initialPowerState(),
+      rowDraw: { [ROW]: { instantaneousMW: 0, breakerTripped: true } },
+    };
+    const state = makeState({ archetype: 'batch', maxDrawMW: 5, power: alreadyTripped });
+    const ctx = makeCtx(state, 0);
+
+    const result = powerRealModule.advanceContinuous(state.power, 0, 3600, ctx);
+    expect(result).toBe(state.power); // identity — tripped row contributes nothing, no cooling units either
+  });
+});
+
+describe('powerRealModule — identity on the all-stub fixture', () => {
+  test('tick/applyAction/applyEvent/advanceContinuous are all no-ops with no sites', () => {
+    const ctx = makeCtx(stubOnlyState, 0);
+    const tickResult = powerRealModule.tick(stubOnlyState.power, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.power);
+    expect(tickResult.events).toEqual([]);
+    expect(powerRealModule.nextScheduledEventTick(stubOnlyState.power)).toBeNull();
+    expect(powerRealModule.advanceContinuous(stubOnlyState.power, 0, 100, ctx)).toBe(stubOnlyState.power);
+  });
+});

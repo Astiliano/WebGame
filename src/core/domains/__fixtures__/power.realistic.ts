@@ -20,6 +20,6 @@ export const powerRealisticFixture: PowerState = {
   },
   siteBrownoutUntilTick: {},
   surges: [{ placementId: FIXTURE_SURGE_PLACEMENT_ID, startedAtTick: FIXTURE_SURGE_STARTED_AT_TICK }],
-  energyBilledWhCents: 428_400,
+  energyBilledCents: 428_400,
   drCurtailment: [],
 };
