@@ -99,8 +99,17 @@ describe('makeTickContext', () => {
 });
 
 describe('ACTION_OWNER (arch §2.4)', () => {
-  test('is empty — every domain Action union is `never` as of F6/F7 (contract-deltas.md)', () => {
-    expect(Object.keys(ACTION_OWNER)).toEqual([]);
+  test('has exactly the topology region\'s 5 kinds — every other domain Action union is still `never` (task-T1.1-brief.md)', () => {
+    expect(Object.keys(ACTION_OWNER).sort()).toEqual(
+      ['room.abandon', 'room.build', 'room.lease', 'room.purchase', 'row.leaseOpen'].sort(),
+    );
+  });
+
+  test('every ACTION_OWNER value is a valid DomainKey', () => {
+    const validKeys = new Set<DomainKey>(DOMAIN_ORDER);
+    for (const owner of Object.values(ACTION_OWNER)) {
+      expect(validKeys.has(owner)).toBe(true);
+    }
   });
 });
 
