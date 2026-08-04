@@ -188,6 +188,9 @@ describe('§3.5.1 site1', () => {
     expect(BALANCE.site1.stockFeedMW).toBe(30);
     expect(BALANCE.site1.feedUpgrade1).toEqual({ addMW: 10, costCents: 2_500_000 });
     expect(BALANCE.site1.feedUpgrade2).toEqual({ addMW: 10, costCents: 3_500_000 });
+    // §3.3/§3.4(b) per-room facility power pool, separate from IT row
+    // breakers (review round 1 fix) — tunable, flagged for I6.
+    expect(BALANCE.site1.roomFacilityFeedMW).toBe(6);
   });
 });
 

@@ -98,6 +98,7 @@ describe('selectPUE', () => {
           status: 'active',
           openedAtTick: 0,
           isStarterRoom: false,
+          facilityFeedCapacityMW: 1000,
         },
       },
       rows: { [row]: { id: row, roomId: room, floorPosition: 1, breakerLimitMW: 13, breakerUpgrade: 'none', energized: true } },
@@ -108,7 +109,7 @@ describe('selectPUE', () => {
       facilityDraw: { [room]: 2 },
       siteBrownoutUntilTick: {},
       surges: [],
-      energyBilledWhCents: 0,
+      energyBilledCents: 0,
       drCurtailment: [],
     };
     const state: GameState = { ...stubOnlyState, topology, power };
@@ -131,6 +132,7 @@ describe('selectPUE', () => {
           status: 'active',
           openedAtTick: 0,
           isStarterRoom: false,
+          facilityFeedCapacityMW: 1000,
         },
       },
       rows: {},
@@ -141,7 +143,7 @@ describe('selectPUE', () => {
       facilityDraw: { [room]: 5 },
       siteBrownoutUntilTick: {},
       surges: [],
-      energyBilledWhCents: 0,
+      energyBilledCents: 0,
       drCurtailment: [],
     };
     const state: GameState = { ...stubOnlyState, topology, power };
@@ -161,7 +163,7 @@ describe('selectSiteBrownedOut', () => {
     facilityDraw: {},
     siteBrownoutUntilTick: { [site]: 100 },
     surges: [],
-    energyBilledWhCents: 0,
+    energyBilledCents: 0,
     drCurtailment: [],
   };
   const state: GameState = { ...stubOnlyState, power };
@@ -186,7 +188,7 @@ describe('selectSiteBrownedOut', () => {
 
 describe('power fixture sanity (task-T2.1-brief.md)', () => {
   test('references the topology fixture\'s ids and carries a non-zero billed total plus one active surge', () => {
-    expect(powerRealisticFixture.energyBilledWhCents).toBeGreaterThan(0);
+    expect(powerRealisticFixture.energyBilledCents).toBeGreaterThan(0);
     expect(powerRealisticFixture.surges).toHaveLength(1);
     expect(powerRealisticFixture.surges[0]?.placementId).toBe(FIXTURE_SURGE_PLACEMENT_ID);
     expect(powerRealisticFixture.surges[0]?.startedAtTick).toBe(FIXTURE_SURGE_STARTED_AT_TICK);

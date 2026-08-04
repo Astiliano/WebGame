@@ -162,8 +162,20 @@ export function catchUp(
     const nextBucketEdge = bucketEdges.length > 0 ? Math.min(...bucketEdges) : Infinity;
     const noEventSpanEnd = Math.min(budgetTick, nextBucketEdge);
 
+    // A candidate that is not strictly after `from` is not "next" anything —
+    // `state` already reflects everything up to `from`, so a domain
+    // reporting <= from is either stale (arch §2.6's contract: "the next
+    // tick something changes", which by definition can't already be behind
+    // where the state is) or a same-tick duplicate. Trusting it verbatim is
+    // catastrophic: `toTick = nextEventTick <= fromTick` makes
+    // advanceContinuousAll's unconditional `meta.tick = toTick` snap the
+    // clock BACKWARD, and `remaining -= toTick - 1 - fromTick` subtracts a
+    // negative number — growing `remaining` instead of draining it — which
+    // stalls the loop forever (v2-alpha vitest-hang regression: power.ts's
+    // surge-window candidates are never invalidated once elapsed, so it
+    // re-offers the same past tick on every iteration once behind).
     const dueTicks = DOMAIN_ORDER.map((d) => domainNextScheduledEventTick(registry, d, s[d]) ?? Infinity);
-    const nextEventTick = Math.min(...dueTicks);
+    const nextEventTick = Math.min(...dueTicks.map((t) => (t > from ? t : Infinity)));
 
     if (nextEventTick === Infinity || nextEventTick > noEventSpanEnd) {
       // Nothing due within this span — arch §2.6's "nothing left to jump

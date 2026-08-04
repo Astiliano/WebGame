@@ -2,6 +2,7 @@
 // bodies (task-T2.1-brief.md) — Track 2 replaces them in place; signatures
 // never change (a signature change is a review-blocking diff).
 import type { RoomId, RowId, SiteId } from '../ids';
+import type { Row } from '../domains/topology';
 import type { GameState } from '../types';
 
 export function selectRowITDraw(s: Readonly<GameState>, rowId: RowId): number {
@@ -52,4 +53,30 @@ export function selectSiteBrownedOut(s: Readonly<GameState>, siteId: SiteId, tic
 // always empty through alpha.
 export function selectDrIntervals(_s: Readonly<GameState>): readonly never[] {
   return [];
+}
+
+// --- Non-frozen additions (task-T2.2-brief.md) ---
+//
+// power's own reducer (domains/power.ts) needs a few pieces of topology data
+// that topology's frozen selector list (task-F9-brief.md) doesn't expose —
+// site feed capacity, "every room id under a site", and "the Row for a given
+// row id" (only selectRowForSlot(s, slotId) exists there). Rather than edit
+// another track's owned file, these live here: selector files may read any
+// GameState slice directly (global-constraints.md), and ctx.selectors is the
+// only legal cross-domain read path for a domain's own reducer (domain-
+// module.ts) — so power's tick()/applyAction() reach these via
+// ctx.selectors.power.<fn>, exactly like every other cross-domain read.
+export function selectSiteFeedCapacityMW(s: Readonly<GameState>, siteId: SiteId): number {
+  return s.topology.sites[siteId]?.feedCapacityMW ?? 0;
+}
+
+export function selectRoomIdsForSite(s: Readonly<GameState>, siteId: SiteId): RoomId[] {
+  return Object.values(s.topology.rooms)
+    .filter((room) => room.siteId === siteId)
+    .map((room) => room.id)
+    .sort();
+}
+
+export function selectRowById(s: Readonly<GameState>, rowId: RowId): Row | null {
+  return s.topology.rows[rowId] ?? null;
 }

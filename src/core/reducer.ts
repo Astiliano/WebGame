@@ -5,16 +5,16 @@
 // in DOMAIN_ORDER against one frozen pre-tick snapshot, fan out emitted
 // events via EVENT_OWNER up to MAX_SETTLE_DEPTH, and route actions via
 // ACTION_OWNER through the identical settle pass.
-import { assetsStubModule } from './domains/assets.stub';
+import { assetsRealModule } from './domains/assets';
 import { constructionStubModule } from './domains/construction.stub';
 import { contractsRealModule } from './domains/contracts';
 import { economyRealModule } from './domains/economy';
 import { eventsStubModule } from './domains/events.stub';
 import { incidentsStubModule } from './domains/incidents.stub';
 import { networkStubModule } from './domains/network.stub';
-import { powerStubModule } from './domains/power.stub';
-import { progressionStubModule } from './domains/progression.stub';
-import { thermalStubModule } from './domains/thermal.stub';
+import { powerRealModule } from './domains/power';
+import { progressionRealModule } from './domains/progression';
+import { thermalRealModule } from './domains/thermal';
 import { topologyRealModule } from './domains/topology';
 import { verdigrisRealModule } from './domains/verdigris';
 import { workforceRealModule } from './domains/workforce';
@@ -49,11 +49,11 @@ export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
   // === verdigris region — append-only ===
   verdigris: verdigrisRealModule,
   // === assets region — append-only ===
-  assets: assetsStubModule,
+  assets: assetsRealModule,
   // === power region — append-only ===
-  power: powerStubModule,
+  power: powerRealModule,
   // === thermal region — append-only ===
-  thermal: thermalStubModule,
+  thermal: thermalRealModule,
   // === workforce region — append-only ===
   workforce: workforceRealModule,
   // === construction region — append-only ===
@@ -67,7 +67,7 @@ export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
   // === events region — append-only ===
   events: eventsStubModule,
   // === progression region — append-only ===
-  progression: progressionStubModule,
+  progression: progressionRealModule,
   // === incidents region — append-only ===
   incidents: incidentsStubModule,
 };

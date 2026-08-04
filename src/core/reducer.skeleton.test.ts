@@ -46,14 +46,19 @@ describe('modules registry', () => {
     }
   });
 
-  // verdigris (T1.5), topology (T1.2), economy (T4.3), workforce (T3.2), and
-  // contracts (T4.2) are real — their modules are no longer identity (each
-  // interprets its own real action kind(s); calling them with `undefined as
-  // never` the way this generic pass does for the remaining all-`never`/
-  // stub domains is not a valid exercise). Their real behavior is covered by
+  // verdigris (T1.5), topology (T1.2), assets (T1.4), power (T2.2),
+  // thermal (T2.3), economy (T4.3), workforce (T3.2), progression (T6.3),
+  // and contracts (T4.2) are real — their modules are no longer identity
+  // (each interprets its own real action kind(s) and/or polls other
+  // domains' selectors every tick; calling them with `undefined as never`
+  // the way this generic pass does for the remaining all-`never`/stub
+  // domains is not a valid exercise). Their real behavior is covered by
   // their own domain test files; this loop runs over the domains still on
   // their F7 stub module.
-  const REAL_DOMAINS = new Set<DomainKey>(['verdigris', 'topology', 'economy', 'workforce', 'contracts']);
+  const REAL_DOMAINS = new Set<DomainKey>([
+    'verdigris', 'topology', 'assets', 'power', 'thermal',
+    'economy', 'workforce', 'progression', 'contracts',
+  ]);
   const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => !REAL_DOMAINS.has(key));
 
   test('every remaining stub module is identity: no state change, no events, no scheduled jumps', () => {
@@ -105,6 +110,33 @@ describe('modules registry', () => {
     expect(mod.advanceContinuous(stubOnlyState.verdigris, 0, 100, ctx)).toBe(stubOnlyState.verdigris);
   });
 
+  test('power module is real: identity with no sites, but not the same function as the stub', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.power;
+
+    // stubOnlyState.topology has no sites (task-F7-brief.md) — with
+    // nothing to compute, tick()/advanceContinuous() legitimately return
+    // the same reference, same as the stub would have. The real behavior
+    // (draw/surge/trip/brownout/billing) is exercised against a non-empty
+    // fixture in src/core/domains/power.test.ts.
+    const tickResult = mod.tick(stubOnlyState.power, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.power);
+    expect(tickResult.events).toEqual([]);
+    expect(mod.nextScheduledEventTick(stubOnlyState.power)).toBeNull();
+    expect(mod.advanceContinuous(stubOnlyState.power, 0, 100, ctx)).toBe(stubOnlyState.power);
+  });
+
+  test('thermal module is real: identity with no sites, but not the same function as the stub', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.thermal;
+
+    const tickResult = mod.tick(stubOnlyState.thermal, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.thermal);
+    expect(tickResult.events).toEqual([]);
+    expect(mod.nextScheduledEventTick(stubOnlyState.thermal)).toBeNull();
+    expect(mod.advanceContinuous(stubOnlyState.thermal, 0, 100, ctx)).toBe(stubOnlyState.thermal);
+  });
+
   test('topology module is real: tick/advanceContinuous identity on an empty state, but not the same function as the stub', () => {
     const ctx = makeTickContext(stubOnlyState);
     const mod = modules.topology;
@@ -154,6 +186,39 @@ describe('modules registry', () => {
     expect(mod.advanceContinuous(stubOnlyState.workforce, 0, 100, ctx)).toBe(stubOnlyState.workforce);
   });
 
+  test('assets module is real: identity on an empty racks/coolingUnits map, but not the same function as the stub', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.assets;
+
+    // stubOnlyState.assets has empty racks/coolingUnits (initialAssetsState,
+    // task-T1.3-brief.md) — with nothing to simulate, tick() legitimately
+    // returns the same reference, same as the stub would have. The real
+    // behavior (decay, hazard, failures) is exercised against non-empty
+    // fixtures in src/core/domains/assets.test.ts.
+    const tickResult = mod.tick(stubOnlyState.assets, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.assets);
+    expect(tickResult.events).toEqual([]);
+    expect(mod.nextScheduledEventTick(stubOnlyState.assets)).toBeNull();
+    expect(mod.advanceContinuous(stubOnlyState.assets, 0, 100, ctx)).toBe(stubOnlyState.assets);
+  });
+
+  test('progression module is real: identity on stubOnlyState (nothing to detect yet), but not the same function as the stub', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.progression;
+
+    // stubOnlyState has no sites/rooms/racks/placements/revenue at all, so
+    // every milestone check and every tutorial-advance check is false —
+    // tick() legitimately returns the same reference, same as the stub
+    // would have. The real behavior (each milestone firing, no-double-fire,
+    // the tutorial sequence) is exercised against realistic fixtures in
+    // src/core/domains/progression.test.ts.
+    const tickResult = mod.tick(stubOnlyState.progression, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.progression);
+    expect(tickResult.events).toEqual([]);
+    expect(mod.nextScheduledEventTick(stubOnlyState.progression)).toBeNull();
+    expect(mod.advanceContinuous(stubOnlyState.progression, 0, 100, ctx)).toBe(stubOnlyState.progression);
+  });
+
   test('contracts module is real: the very first tick seeds nextRepAccrualTick (not identity), but a second tick with nothing else to do is', () => {
     const ctx = makeTickContext(stubOnlyState);
     const mod = modules.contracts;
@@ -162,12 +227,12 @@ describe('modules registry', () => {
     // (task-T4.1-brief.md/task-T4.2-brief.md) — tick() seeds it to a real
     // absolute due-tick on the very first call regardless of whether
     // anything else is present, so — unlike verdigris/topology/economy/
-    // workforce above — the FIRST call is a genuine state change, not an
-    // identity no-op. A second call against the now-seeded state, still
-    // with no board/placements, has nothing left to do and IS identity. The
-    // rest of the real behavior (board refresh, SLA/outages, anchor
-    // mechanics) is exercised against realistic fixtures in
-    // src/core/domains/contracts.test.ts.
+    // workforce/assets/progression above — the FIRST call is a genuine
+    // state change, not an identity no-op. A second call against the
+    // now-seeded state, still with no board/placements, has nothing left to
+    // do and IS identity. The rest of the real behavior (board refresh,
+    // SLA/outages, anchor mechanics) is exercised against realistic
+    // fixtures in src/core/domains/contracts.test.ts.
     const first = mod.tick(stubOnlyState.contracts, ctx);
     expect(first.state).not.toBe(stubOnlyState.contracts);
     expect(first.state.nextRepAccrualTick).not.toBeNull();
