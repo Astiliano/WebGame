@@ -401,6 +401,120 @@ describe('construction.advanceContinuous — exact aggregate progress over a cat
   });
 });
 
+// Fix round 1 (review finding, Medium): the initial B3.2 PR wired
+// siteIdForBuild/pmBonusForBuild into both real call sites but had NO test
+// exercising a PM actually changing a build's duration through either one —
+// exactly the class of wiring bug (prevState-vs-state confusion, a silent
+// null-site 1.0 fallback masking a broken site lookup) that reading the code
+// can't certify. Unlike every OTHER construction.test.ts describe block
+// above, these tests do NOT override `selectPmBonusForSite` — only
+// `selectConstructionCrew` is stubbed (the same established pattern every
+// other describe block already uses to inject a crew without a real
+// workforce.queue). `selectPmBonusForSite` stays the REAL selector, reading
+// a REAL ctx.prevState.workforce.staff roster, so these tests genuinely
+// exercise siteIdForBuild's topology hop (ctx.selectors.topology.
+// selectSiteForRoom) feeding the real cross-domain selector call — not a
+// stand-in for it.
+describe('PM wiring — construction.ts\'s real PM-bonus consumption (fix round 1, review finding)', () => {
+  function prevStateWithStaff(staff: Record<string, StaffMember>): GameState {
+    return {
+      ...stubOnlyState,
+      topology: siteWithUnderConstructionRoom(),
+      workforce: { ...stubOnlyState.workforce, staff },
+    };
+  }
+
+  function selectorsWithCrew(crew: StaffMember[]): SelectorBag {
+    return { ...selectorBag, workforce: { ...selectorBag.workforce, selectConstructionCrew: () => crew } };
+  }
+
+  function buildAt(laborTicksContributed: number): ConstructionState {
+    return {
+      builds: {
+        [BUILD_ID]: {
+          id: BUILD_ID,
+          targetKind: 'room',
+          targetId: ROOM,
+          laborTicksContributed,
+          baselineTicks: BALANCE.roomBuildBaselineTicks,
+          startedAtTick: 0,
+          status: 'inProgress',
+          dueAtTick: null,
+        },
+      },
+    };
+  }
+
+  const tech = makeStaff('tech-1', 'technician');
+  // 1 crew, TOOL_MULTIPLIER_SEAM still 1.0 (B1.2's concern, untouched by this
+  // task) — the only variable between these two thresholds is pmBonus.
+  const requiredNoPm = computeRequiredEffectiveTicks(BALANCE.roomBuildBaselineTicks, 1, 1);
+  const requiredWithPm = computeRequiredEffectiveTicks(BALANCE.roomBuildBaselineTicks, 1, BALANCE.pm.siteSpeedBonus);
+
+  test('sanity: a PM bonus strictly shrinks the threshold below the no-PM baseline', () => {
+    expect(requiredWithPm).toBeLessThan(requiredNoPm);
+  });
+
+  test('tick path (progressAndCompleteBuilds): a PM stationed at the build\'s site shortens completion — the SAME accrued labor completes WITH a PM but not without one', () => {
+    const pm = makeStaff('pm-1', 'pm');
+    // Enough labor for the WITH-pm (smaller) threshold, not enough for the
+    // no-pm (larger) one — the exact crossing point this wiring must resolve.
+    const state = buildAt(requiredWithPm);
+
+    const { state: withoutPm } = constructionRealModule.tick(
+      state,
+      makeCtx({ prevState: prevStateWithStaff({}), selectors: selectorsWithCrew([tech]) }),
+    );
+    expect(withoutPm.builds[BUILD_ID]?.status).toBe('inProgress'); // not enough without the PM bonus
+
+    const { state: withPm, events } = constructionRealModule.tick(
+      state,
+      makeCtx({ prevState: prevStateWithStaff({ [pm.id]: pm }), selectors: selectorsWithCrew([tech]) }),
+    );
+    expect(withPm.builds[BUILD_ID]?.status).toBe('complete'); // same accrued labor, now enough with the PM's bonus applied
+    expect(events).toEqual([{ kind: 'construction.completed', buildId: BUILD_ID, targetKind: 'room', targetId: ROOM }]);
+  });
+
+  test('negative: a PM stationed at a DIFFERENT site does not shorten this build\'s completion (proves real site resolution, not a global PM count)', () => {
+    const OTHER_SITE = siteId('site-elsewhere');
+    const pmElsewhere: StaffMember = { ...makeStaff('pm-1', 'pm'), siteId: OTHER_SITE };
+    const state = buildAt(requiredWithPm); // would complete with THIS site's PM bonus, not without
+
+    const { state: next, events } = constructionRealModule.tick(
+      state,
+      makeCtx({ prevState: prevStateWithStaff({ [pmElsewhere.id]: pmElsewhere }), selectors: selectorsWithCrew([tech]) }),
+    );
+    expect(next.builds[BUILD_ID]?.status).toBe('inProgress'); // the other site's PM contributes nothing here
+    expect(events).toEqual([]);
+  });
+
+  test('catch-up path (advanceContinuousImpl): a PM at the build\'s site produces an EARLIER (smaller) projected dueAtTick than without one, same crew/elapsed/accrual', () => {
+    const pm = makeStaff('pm-1', 'pm');
+    const state = buildAt(0);
+
+    const noPmCtx = makeCtx({ isCatchUp: true, prevState: prevStateWithStaff({}), selectors: selectorsWithCrew([tech]) });
+    const withPmCtx = makeCtx({ isCatchUp: true, prevState: prevStateWithStaff({ [pm.id]: pm }), selectors: selectorsWithCrew([tech]) });
+
+    const nextNoPm = constructionRealModule.advanceContinuous(state, 0, 1_000, noPmCtx);
+    const nextWithPm = constructionRealModule.advanceContinuous(state, 0, 1_000, withPmCtx);
+
+    // pmBonus affects only the THRESHOLD, never the per-tick accrual RATE
+    // (workforce.ts's own construction-crew-signal comment) — both spans
+    // accrue identically...
+    expect(nextNoPm.builds[BUILD_ID]?.laborTicksContributed).toBe(1_000);
+    expect(nextWithPm.builds[BUILD_ID]?.laborTicksContributed).toBe(1_000);
+
+    // ...but the PROJECTED completion tick (dueAtTick) shifts earlier, since
+    // it's derived from the smaller with-PM threshold — hand-computed, same
+    // +1 fire-tick convention as tickImpl's own dueAtTick refresh.
+    const expectedDueNoPm = 1_000 + 1 + Math.ceil(requiredNoPm - 1_000);
+    const expectedDueWithPm = 1_000 + 1 + Math.ceil(requiredWithPm - 1_000);
+    expect(nextNoPm.builds[BUILD_ID]?.dueAtTick).toBe(expectedDueNoPm);
+    expect(nextWithPm.builds[BUILD_ID]?.dueAtTick).toBe(expectedDueWithPm);
+    expect(expectedDueWithPm).toBeLessThan(expectedDueNoPm); // the with-PM projection lands earlier
+  });
+});
+
 describe('migrations[1] — fills status/dueAtTick on a v1 Build (task-B3.1-brief.md)', () => {
   test('a v1 build (no status, no dueAtTick) migrates to status: inProgress, dueAtTick: null', () => {
     const migration = constructionRealModule.migrations?.[1];
