@@ -77,11 +77,19 @@ describe('ContractBoard', () => {
     render(<ContractBoard roomId={ROOM_PDX_1_STARTER} />);
     const dispatchSpy = vi.spyOn(store, 'dispatch');
 
+    // Assert the countdown BEFORE accepting: contracts' real reducer (T4.2)
+    // consumes the offer on contract.accept (board → active), so the row —
+    // and its expiry span — legitimately disappear after the click. The
+    // original stub-era ordering asserted expiry after accept and broke the
+    // moment the domain went real.
+    expect(screen.getByTestId(`offer-expiry-${OFFER_CPU_INFERENCE_1}`).textContent).toMatch(/\d+d \d+h|Expired/);
+
     const acceptButton = screen.getByTestId(`accept-${OFFER_CPU_INFERENCE_1}`);
     fireEvent.click(acceptButton);
 
     expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'contract.accept', offerId: OFFER_CPU_INFERENCE_1 });
-    expect(screen.getByTestId(`offer-expiry-${OFFER_CPU_INFERENCE_1}`).textContent).toMatch(/\d+d \d+h|Expired/);
+    // Real-reducer behavior: the accepted offer leaves the board.
+    expect(screen.queryByTestId(`offer-row-${OFFER_CPU_INFERENCE_1}`)).toBeNull();
   });
 
   it('shows Migrate (not Assign) for an already-placed active contract, and dispatches contract.assign on the selected rack via click AND keyboard', () => {
