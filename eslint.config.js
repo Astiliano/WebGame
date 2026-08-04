@@ -1,0 +1,51 @@
+// @ts-check
+import js from '@eslint/js'
+import tseslint from 'typescript-eslint'
+
+export default tseslint.config(
+  {
+    ignores: ['dist/**', 'node_modules/**', 'coverage/**', 'public/**', 'playwright-report/**', 'test-results/**'],
+  },
+  js.configs.recommended,
+  {
+    files: ['**/*.{ts,tsx}'],
+    extends: [...tseslint.configs.strictTypeChecked, ...tseslint.configs.stylisticTypeChecked],
+    languageOptions: {
+      parserOptions: {
+        projectService: true,
+        tsconfigRootDir: import.meta.dirname,
+      },
+    },
+    rules: {
+      '@typescript-eslint/no-explicit-any': 'error',
+      '@typescript-eslint/no-non-null-assertion': 'error',
+    },
+  },
+  {
+    // Placeholder domain-import fence (Global Constraints / arch §2.2). Domain
+    // reducer files under src/core/domains/** may only import: @core/ids,
+    // @core/domain-events, @core/domain-module, @core/balance, @core/prng,
+    // @core/sim-time, @core/log, their own types/fixtures (relative imports),
+    // and @core/selectors/*. This blocklist enforces the two violations that
+    // are expressible statically; no other domain's files exist yet.
+    files: ['src/core/domains/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@core/domains/*', '@core/domains/**'],
+              message:
+                "A domain file may not import another domain's reducer file directly. Communicate via domain-events or @core/selectors/* (Global Constraints / arch §2.2).",
+            },
+            {
+              group: ['@ui/*', '@ui/**', '@scene/*', '@scene/**', '@charts/*', '@charts/**', '@audio/*', '@audio/**'],
+              message: 'Domain files are core-only and may not import UI/scene/charts/audio code (Global Constraints / arch §2.2).',
+            },
+          ],
+        },
+      ],
+    },
+  },
+)
