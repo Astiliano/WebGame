@@ -1,9 +1,13 @@
 // Asset ledger (design §6.1/§5.5, arch §6, task-T6.7-brief.md +
-// T6.7-review-fix-1 (alpha scope correction)): the fleet-wide asset
-// registry. Alpha scope is racks + cooling units + tools (arch §6), not
-// racks alone — the Type column/filter distinguishes them, since the
-// three kinds don't share a row shape (cooling has no tier/age, tools
-// have neither condition nor age nor a book value; see LedgerRow below).
+// T6.7-review-fix-1 (alpha scope correction) + T6.7-review-fix-2 (cooling
+// repair)): the fleet-wide asset registry. Alpha scope is racks + cooling
+// units + tools (arch §6), not racks alone — the Type column/filter
+// distinguishes them, since the three kinds don't share a row shape
+// (cooling has no tier/age, tools have neither condition nor age nor a
+// book value; see LedgerRow below). Both Maintain and Repair are
+// dispatchable for racks AND cooling units (the domain fully supports
+// cooling repair — see bulkRepair below); only Resell has no cooling
+// equivalent.
 // Hand-rolled virtualization — fixed row height + a scroll-offset slice,
 // no dependency (windowing libraries weigh more than the 200KB total
 // bundle budget affords, same rationale as the hand-rolled canvas
@@ -11,6 +15,7 @@
 // actually in view (+ overscan), never all rows as DOM at once.
 import { useState } from 'preact/hooks';
 import { BALANCE } from '@core/balance';
+import { COOLING_REPAIR_COST_CENTS } from '@core/domains/assets';
 import type { Rack } from '@core/domains/assets';
 import type { CoolingUnitId, RackId, ToolId } from '@core/ids';
 import { selectBookValueCents } from '@core/selectors/assets';
@@ -46,6 +51,11 @@ interface LedgerRow {
   // value can't be derived the same way without fabricating one; shown
   // as "—" rather than a made-up number.
   visualState: ReturnType<typeof assetVisualState> | null; // tools have no online/condition/scheduledFailure shape
+  // racks/cooling only — the cost bulk Repair would dispatch for this
+  // asset (@core/balance.ts's per-tier cost for racks,
+  // @core/domains/assets.ts's COOLING_REPAIR_COST_CENTS for cooling).
+  // null for tools, which have no repair lifecycle at all.
+  repairCostCents: number | null;
 }
 
 function byId(a: LedgerRow, b: LedgerRow): number {
@@ -66,6 +76,7 @@ function selectAllRows(s: GameState): LedgerRow[] {
     location: rackLocationText(rack.location),
     bookValueCents: selectBookValueCents(s, rack.id),
     visualState: assetVisualState(rack),
+    repairCostCents: BALANCE.tiers[rack.tier].repairCostCents,
   }));
   const coolingRows: LedgerRow[] = Object.values(s.assets.coolingUnits).map((unit) => ({
     id: unit.id,
@@ -76,6 +87,7 @@ function selectAllRows(s: GameState): LedgerRow[] {
     location: `room ${unit.roomId}`,
     bookValueCents: null,
     visualState: assetVisualState(unit),
+    repairCostCents: COOLING_REPAIR_COST_CENTS,
   }));
   const toolRows: LedgerRow[] = Object.values(s.assets.tools).map((tool) => ({
     id: tool.id,
@@ -86,6 +98,7 @@ function selectAllRows(s: GameState): LedgerRow[] {
     location: tool.siteId,
     bookValueCents: null,
     visualState: null,
+    repairCostCents: null,
   }));
   return [...rackRows, ...coolingRows, ...toolRows].sort(byId);
 }
@@ -147,25 +160,49 @@ export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: num
     }
   };
 
-  // Repair/Resell are rack-only bulk actions (design §5.5/arch §6:
-  // "cooling rows get Maintain bulk action only") — a cooling id in the
-  // selection is silently skipped rather than erroring, since selection
-  // is shared across both selectable row types.
+  // Repair applies to both racks and cooling units (T6.7-review-fix-2):
+  // the domain already supports it fully —
+  // WorkOrderPayload's repair variant is `targetAssetId: RackId |
+  // CoolingUnitId` (@core/domains/workforce.ts), and cooling.failed
+  // itself emits a real `workforce.repairJobRequested` costed at
+  // COOLING_REPAIR_COST_CENTS (@core/domains/assets.ts) — there is no
+  // "cooling can't be repaired" constraint anywhere in the domain. This
+  // bulk action dispatches the same event shape for either kind, just
+  // sourcing the cost from the tier table (racks) or the flat cooling
+  // constant.
   const bulkRepair = (): void => {
     const state = store.getState();
     for (const assetId of selected) {
       const rack = state.assets.racks[assetId as RackId];
-      if (!rack) continue;
-      const siteId = selectSiteOfRack(state, rack.id);
-      if (siteId === null) continue;
-      store.dispatch({
-        kind: 'job.enqueue',
-        siteId,
-        payload: { kind: 'repair', targetAssetId: rack.id, costCents: BALANCE.tiers[rack.tier].repairCostCents },
-      });
+      if (rack) {
+        const siteId = selectSiteOfRack(state, rack.id);
+        if (siteId !== null) {
+          store.dispatch({
+            kind: 'job.enqueue',
+            siteId,
+            payload: { kind: 'repair', targetAssetId: rack.id, costCents: BALANCE.tiers[rack.tier].repairCostCents },
+          });
+        }
+        continue;
+      }
+      const unit = state.assets.coolingUnits[assetId as CoolingUnitId];
+      if (!unit) continue;
+      const siteId = selectSiteForRoom(state, unit.roomId);
+      if (siteId !== null) {
+        store.dispatch({
+          kind: 'job.enqueue',
+          siteId,
+          payload: { kind: 'repair', targetAssetId: unit.id, costCents: COOLING_REPAIR_COST_CENTS },
+        });
+      }
     }
   };
 
+  // Resell has no cooling equivalent — `rack.resell` (@core/reducer) is
+  // a rack-specific action; there is no domain concept of reselling a
+  // cooling unit or tool. A cooling id in the selection is silently
+  // skipped here (selection is shared across both selectable row
+  // types), not erroring.
   const bulkResell = (): void => {
     const state = store.getState();
     for (const assetId of selected) {
@@ -174,6 +211,13 @@ export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: num
       store.dispatch({ kind: 'rack.resell', rackId: rack.id });
     }
   };
+
+  const rowsById = new Map(rows.map((row) => [row.id, row]));
+  let selectedRepairCostCents = 0;
+  for (const assetId of selected) {
+    const cost = rowsById.get(assetId)?.repairCostCents;
+    if (cost !== null && cost !== undefined) selectedRepairCostCents += cost;
+  }
 
   return (
     <section class="vg-asset-ledger" aria-label="Asset ledger">
@@ -212,6 +256,13 @@ export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: num
         <button type="button" data-testid="bulk-repair" disabled={selected.size === 0} onClick={bulkRepair} onKeyDown={onActivateKey(bulkRepair)}>
           Repair Selected
         </button>
+        {/* Summed cost of the current selection's Repair dispatch — racks
+            (BALANCE per-tier cost) + cooling units (COOLING_REPAIR_COST_CENTS),
+            T6.7-review-fix-2. Tools contribute nothing (repairCostCents is
+            null for them). */}
+        <span class="vg-mono" data-testid="bulk-repair-total-cost">
+          ${(selectedRepairCostCents / 100).toFixed(2)}
+        </span>
         <button type="button" data-testid="bulk-resell" disabled={selected.size === 0} onClick={bulkResell} onKeyDown={onActivateKey(bulkResell)}>
           Resell Selected
         </button>

@@ -3,7 +3,7 @@ import type { GameState } from '@core/types';
 import { createStore } from '@ui/store/GameStore';
 import { buildTestState } from '@ui/testFixtures';
 
-function makeMockAudioParam() {
+function makeMockAudioParam(): { value: number; setValueAtTime: ReturnType<typeof vi.fn>; linearRampToValueAtTime: ReturnType<typeof vi.fn>; exponentialRampToValueAtTime: ReturnType<typeof vi.fn> } {
   return {
     value: 0,
     setValueAtTime: vi.fn(),
@@ -12,14 +12,38 @@ function makeMockAudioParam() {
   };
 }
 
-function makeMockAudioContext() {
-  const createOscillatorSpy = vi.fn(() => ({
-    type: 'sine',
-    frequency: makeMockAudioParam(),
-    connect: vi.fn(),
-    start: vi.fn(),
-    stop: vi.fn(),
-  }));
+interface MockOscillatorNode {
+  type: string;
+  frequency: ReturnType<typeof makeMockAudioParam>;
+  connect: ReturnType<typeof vi.fn>;
+  start: ReturnType<typeof vi.fn>;
+  stop: ReturnType<typeof vi.fn>;
+}
+
+function makeMockAudioContext(): {
+  MockAudioContext: new () => unknown;
+  createOscillatorSpy: ReturnType<typeof vi.fn>;
+  createGainSpy: ReturnType<typeof vi.fn>;
+  createdOscillators: MockOscillatorNode[];
+} {
+  // Tracked in a plainly-typed array (rather than read back off
+  // `createOscillatorSpy.mock.results`) — vitest's MockResult union
+  // includes a `MockResultThrow` branch typed `value: any`, which widens
+  // `.mock.results[i].value` to `any` on access even though every call in
+  // these tests actually returns (never throws); tracking our own array
+  // inside the mock implementation sidesteps that entirely.
+  const createdOscillators: MockOscillatorNode[] = [];
+  const createOscillatorSpy = vi.fn(() => {
+    const oscillator: MockOscillatorNode = {
+      type: 'sine',
+      frequency: makeMockAudioParam(),
+      connect: vi.fn(),
+      start: vi.fn(),
+      stop: vi.fn(),
+    };
+    createdOscillators.push(oscillator);
+    return oscillator;
+  });
   const createGainSpy = vi.fn(() => ({
     gain: makeMockAudioParam(),
     connect: vi.fn(),
@@ -31,7 +55,7 @@ function makeMockAudioContext() {
     createGain = createGainSpy;
     close = vi.fn();
   }
-  return { MockAudioContext, createOscillatorSpy, createGainSpy };
+  return { MockAudioContext, createOscillatorSpy, createGainSpy, createdOscillators };
 }
 
 // sfx.ts's armed/AudioContext state is a module-level singleton (by
@@ -44,10 +68,10 @@ function makeMockAudioContext() {
 // EVERY test in this file needs "not yet armed" as its starting point).
 async function freshSfx() {
   vi.resetModules();
-  const { MockAudioContext, createOscillatorSpy, createGainSpy } = makeMockAudioContext();
+  const { MockAudioContext, createOscillatorSpy, createGainSpy, createdOscillators } = makeMockAudioContext();
   vi.stubGlobal('AudioContext', MockAudioContext);
   const sfx = await import('./sfx');
-  return { sfx, createOscillatorSpy, createGainSpy };
+  return { sfx, createOscillatorSpy, createGainSpy, createdOscillators };
 }
 
 function freshState(): GameState {
@@ -186,10 +210,55 @@ describe('subscribeSfx (milestone.reached wiring)', () => {
     const store = createStore(alreadyReached);
     sfx.subscribeSfx(store);
 
-    // A tick with nothing NEW reached — no cue.
+    // A tick with nothing NEW reached — no cue. `progression` itself is
+    // NOT respread here (only `meta` is), which is deliberate: it's the
+    // no-op case where GameStore's shallow-equal-gated subscribe correctly
+    // never even invokes the callback (progression.milestones is the exact
+    // same reference as before) — the case below is what actually proves
+    // the null->non-null diffing logic inside the callback.
     store.replaceState({ ...store.getState(), meta: { ...store.getState().meta, tick: 1 } });
 
     expect(createOscillatorSpy).not.toHaveBeenCalled();
+  });
+
+  // T6.8 review round 1, Minor: the test above only respreads `meta`, so
+  // `progression` (and therefore `progression.milestones`) keeps the same
+  // object reference — GameStore's subscribe() shallow-equal-gates on
+  // that reference, so the callback never runs at all, and the assertion
+  // passes vacuously (it would pass even if the null->non-null diffing
+  // logic inside subscribeSfx's callback were broken or absent). This
+  // test forces a REAL milestones change — a genuinely new `milestones`
+  // object with a DIFFERENT milestone (firstMegawatt) newly reached,
+  // while firstRackPost stays at its already-reached value — and asserts
+  // by cue identity (oscillator count + exact frequencies) that only
+  // firstMegawatt's cue (the generic 3-tone fanfare) fires, not a re-fire
+  // of firstRackPost's cue (a 2-tone chime at a different frequency set).
+  it('does not re-trigger the already-reached milestone\'s cue when a DIFFERENT milestone newly reaches', async () => {
+    const { sfx, createOscillatorSpy, createdOscillators } = await freshSfx();
+    sfx.armOnFirstGesture();
+    document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+
+    const state = freshState();
+    const alreadyReached: GameState = {
+      ...state,
+      progression: { ...state.progression, milestones: { ...state.progression.milestones, firstRackPost: 10 } },
+    };
+    const store = createStore(alreadyReached);
+    sfx.subscribeSfx(store);
+
+    const newMilestones = { ...store.getState().progression.milestones, firstMegawatt: 20 };
+    store.replaceState({
+      ...store.getState(),
+      progression: { ...store.getState().progression, milestones: newMilestones },
+    });
+
+    // playMilestoneFanfare is exactly 3 tones (523.25/659.25/783.99Hz). If
+    // firstRackPost's 2-tone chime (440/880Hz) had ALSO refired, this
+    // would be 5 oscillators, not 3, and the frequency set below would
+    // include 440/880.
+    expect(createOscillatorSpy).toHaveBeenCalledTimes(3);
+    const frequencies = createdOscillators.map((oscillator) => oscillator.frequency.value);
+    expect(frequencies).toEqual([523.25, 659.25, 783.99]);
   });
 
   it('the returned unsubscribe function stops future cue triggers', async () => {

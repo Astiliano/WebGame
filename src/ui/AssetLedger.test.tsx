@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/preact';
+import { COOLING_REPAIR_COST_CENTS } from '@core/domains/assets';
 import {
   assetsRealisticFixture,
   COOLING_UNIT_1,
@@ -224,15 +225,72 @@ describe('AssetLedger asset scope (racks + cooling + tools)', () => {
     });
   });
 
-  it('bulk Repair/Resell silently skip a selected cooling unit — rack-only bulk actions', () => {
+  // T6.7-review-fix-2: the domain fully supports cooling repair
+  // (WorkOrderPayload's repair variant is `targetAssetId: RackId |
+  // CoolingUnitId`; cooling.failed itself emits a real
+  // workforce.repairJobRequested costed at COOLING_REPAIR_COST_CENTS) —
+  // bulk Repair must dispatch for a selected cooling unit, not skip it.
+  it('bulk Repair dispatches for a selected cooling unit too, at COOLING_REPAIR_COST_CENTS', () => {
     const store = createStore(buildTestState({ topology: realisticTopologyFixture, assets: assetsRealisticFixture }));
     render(<AssetLedger viewportHeightPx={480} />);
     const dispatchSpy = vi.spyOn(store, 'dispatch');
 
     fireEvent.click(screen.getByTestId(`select-${COOLING_UNIT_1}`));
     fireEvent.click(screen.getByTestId('bulk-repair'));
+
+    expect(dispatchSpy).toHaveBeenCalledTimes(1);
+    expect(dispatchSpy).toHaveBeenCalledWith({
+      kind: 'job.enqueue',
+      siteId: SITE_PDX_1,
+      payload: { kind: 'repair', targetAssetId: COOLING_UNIT_1, costCents: COOLING_REPAIR_COST_CENTS },
+    });
+  });
+
+  it('bulk Repair over a mixed rack+cooling selection dispatches both kinds with correct costs', () => {
+    const store = createStore(buildTestState({ topology: realisticTopologyFixture, assets: assetsRealisticFixture }));
+    render(<AssetLedger viewportHeightPx={480} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    fireEvent.click(screen.getByTestId(`select-${RACK_AC1_1}`));
+    fireEvent.click(screen.getByTestId(`select-${COOLING_UNIT_1}`));
+    fireEvent.click(screen.getByTestId('bulk-repair'));
+
+    expect(dispatchSpy).toHaveBeenCalledTimes(2);
+    expect(dispatchSpy).toHaveBeenCalledWith({
+      kind: 'job.enqueue',
+      siteId: SITE_PDX_1,
+      payload: { kind: 'repair', targetAssetId: RACK_AC1_1, costCents: 80_000 },
+    });
+    expect(dispatchSpy).toHaveBeenCalledWith({
+      kind: 'job.enqueue',
+      siteId: SITE_PDX_1,
+      payload: { kind: 'repair', targetAssetId: COOLING_UNIT_1, costCents: COOLING_REPAIR_COST_CENTS },
+    });
+  });
+
+  // Resell has no cooling equivalent (no `rack.resell`-like action exists
+  // for cooling units in the domain) — still correctly skipped.
+  it('bulk Resell silently skips a selected cooling unit — no cooling equivalent exists', () => {
+    const store = createStore(buildTestState({ topology: realisticTopologyFixture, assets: assetsRealisticFixture }));
+    render(<AssetLedger viewportHeightPx={480} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    fireEvent.click(screen.getByTestId(`select-${COOLING_UNIT_1}`));
     fireEvent.click(screen.getByTestId('bulk-resell'));
 
     expect(dispatchSpy).not.toHaveBeenCalled();
+  });
+
+  it('the Repair cost display sums racks (tier cost) and cooling (COOLING_REPAIR_COST_CENTS) in the current selection', () => {
+    createStore(buildTestState({ topology: realisticTopologyFixture, assets: assetsRealisticFixture }));
+    render(<AssetLedger viewportHeightPx={480} />);
+
+    expect(screen.getByTestId('bulk-repair-total-cost').textContent).toBe('$0.00');
+
+    fireEvent.click(screen.getByTestId(`select-${RACK_AC1_1}`)); // AC1 tier repair cost: 80_000c
+    fireEvent.click(screen.getByTestId(`select-${COOLING_UNIT_1}`)); // + COOLING_REPAIR_COST_CENTS
+
+    const expectedTotal = 80_000 + COOLING_REPAIR_COST_CENTS;
+    expect(screen.getByTestId('bulk-repair-total-cost').textContent).toBe(`$${(expectedTotal / 100).toFixed(2)}`);
   });
 });
