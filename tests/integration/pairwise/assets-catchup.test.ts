@@ -52,4 +52,35 @@ describe('assets x catchup pairwise — a real catchUp() spanning a generation-l
     expect(after.meta.tick).toBeLessThan(G2_LAUNCH.atTick);
     expect(after.assets.generationLaunches.fired).toEqual([]);
   });
+
+  // Fix round 1 (review escalation, confirmed hard bug): a v1 save migrated
+  // via migrations[1] (which fills generationLaunches: { fired: [] }
+  // unconditionally, with no tick-aware backfill) can resume at a
+  // meta.tick already PAST a launch's atTick. A strict `ctx.tick ===
+  // launch.atTick` fire guard could never match again going forward (ticks
+  // only increase), and catchup.ts's event-jump loop discards any
+  // nextScheduledEventTick candidate that isn't strictly after `from` from
+  // jump-target selection by design — so it couldn't rescue the miss
+  // either. The `>=` fix (assets.ts's processGenerationLaunches) makes this
+  // self-healing: the very first tick() catchUp() runs (here, inside its
+  // own fine-resolution loop) fires anything already due.
+  test('a migrated-late state (tick already past G2\'s atTick, fired: []) self-heals: G2 fires on the very first resumed tick, L1 stays unfired', () => {
+    const departureTick = G2_LAUNCH.atTick + 5_000; // already past G2's launch
+    const state: GameState = {
+      ...gameStateMinimal,
+      meta: { ...gameStateMinimal.meta, tick: departureTick },
+      assets: { ...gameStateMinimal.assets, generationLaunches: { fired: [] } },
+    };
+    expect(selectTierSuperseded(state, 'AC1')).toBe(false); // pre-condition: not yet superseded
+
+    // A modest 100s offline span — comfortably inside the fine-resolution
+    // loop (BALANCE.catchup.fineResolutionSeconds === 3600), proving this
+    // isn't an event-jump-loop-specific fix; ANY resumed tick fires it.
+    const { state: after } = catchUp(state, 100);
+
+    expect(after.assets.generationLaunches.fired).toEqual([G2_LAUNCH.tier]); // only G2 — L1 is still far in the future
+    expect(selectTierSuperseded(after, 'AC1')).toBe(true);
+    expect(selectTierSuperseded(after, 'G1')).toBe(true);
+    expect(selectTierSuperseded(after, 'G2')).toBe(false);
+  });
 });

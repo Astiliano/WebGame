@@ -681,6 +681,49 @@ describe('generation launches (Beta B1.1, design §3.6): named test — launch f
   });
 });
 
+// Fix round 1 (review escalation, confirmed hard bug): a migrated-late save
+// (migrations[1] fills generationLaunches: { fired: [] } unconditionally,
+// regardless of meta.tick) whose tick is already past a launch's atTick
+// must still fire that launch — a strict `===` guard can never do this
+// (ctx.tick only ever increases; catchup.ts's event-jump loop also
+// discards any nextScheduledEventTick candidate that isn't strictly after
+// `from`, so it can't rescue a missed equality either). `>=` fixes this by
+// construction: whatever tick processing first resumes on fires anything
+// already due.
+describe('generation launches: self-healing catch-up-late-arrival firing (Beta B1.1 fix round 1)', () => {
+  const G2_LAUNCH = BALANCE.generations.launches[0];
+  const L1_LAUNCH = BALANCE.generations.launches[1];
+
+  test('a state with fired: [] ticked well PAST G2\'s atTick fires it on that tick, exactly once', () => {
+    const wellPast = G2_LAUNCH.atTick + 50_000;
+    const assets = initialAssetsState();
+    const gs = baseGameState({ assets });
+
+    const { state: next, events } = assetsRealModule.tick(assets, makeCtx(wellPast, gs));
+    expect(next.generationLaunches.fired).toEqual([G2_LAUNCH.tier]);
+    expect(events).toEqual([{ kind: 'assets.generationLaunched', tier: G2_LAUNCH.tier, atTick: wellPast }]);
+
+    // Ticking again at the same (or a later) tick against the now-fired
+    // state must not re-fire — the fired.includes guard is unchanged.
+    const again = assetsRealModule.tick(next, makeCtx(wellPast + 10, baseGameState({ assets: next })));
+    expect(again.state).toBe(next);
+    expect(again.events).toEqual([]);
+  });
+
+  test('a state with fired: [] ticked well past BOTH launches\' atTicks fires both in the same tick, in launches order', () => {
+    const wellPastBoth = L1_LAUNCH.atTick + 50_000;
+    const assets = initialAssetsState();
+    const gs = baseGameState({ assets });
+
+    const { state: next, events } = assetsRealModule.tick(assets, makeCtx(wellPastBoth, gs));
+    expect(next.generationLaunches.fired).toEqual([G2_LAUNCH.tier, L1_LAUNCH.tier]);
+    expect(events).toEqual([
+      { kind: 'assets.generationLaunched', tier: G2_LAUNCH.tier, atTick: wellPastBoth },
+      { kind: 'assets.generationLaunched', tier: L1_LAUNCH.tier, atTick: wellPastBoth },
+    ]);
+  });
+});
+
 describe('nextScheduledEventTick (Beta B1.1: includes next unfired launch +1)', () => {
   test('a fresh AssetsState schedules the first unfired launch at atTick + 1', () => {
     const G2_LAUNCH = BALANCE.generations.launches[0];

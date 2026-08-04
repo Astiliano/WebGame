@@ -414,14 +414,31 @@ function processCoolingTick(state: AssetsState, unit: CoolingUnit, ctx: TickCont
 
 // Fixed-tick, hashed-roll-free scheduled events (BALANCE.generations.launches
 // — no per-entity id, so no ctx.rng call is needed or appropriate here,
-// unlike scheduledFailure's hazard rolls). Fires each launch EXACTLY at its
-// own atTick (never re-fires — guarded by state.generationLaunches.fired),
-// stamping the fired tier into state AND emitting the sibling event in the
-// same tick() pass; the event's own applyEvent handling (below) is a
-// deliberate no-op — nothing else needs a second write, this domain already
-// made the only state change that matters, and selectSuperseded/
-// selectTierSuperseded (selectors/assets.ts) derive supersession from
-// state.generationLaunches.fired + a rack's tier, not from the event.
+// unlike scheduledFailure's hazard rolls). Fires each launch the first tick
+// ctx.tick reaches or passes its own atTick (never re-fires — guarded by
+// state.generationLaunches.fired), stamping the fired tier into state AND
+// emitting the sibling event in the same tick() pass; the event's own
+// applyEvent handling (below) is a deliberate no-op — nothing else needs a
+// second write, this domain already made the only state change that
+// matters, and selectSuperseded/selectTierSuperseded (selectors/assets.ts)
+// derive supersession from state.generationLaunches.fired + a rack's tier,
+// not from the event.
+//
+// review round 1 (confirmed hard bug, not a soft edge case): a strict
+// `ctx.tick === launch.atTick` guard can never fire retroactively — a v1
+// save migrated (migrations[1] fills generationLaunches: { fired: [] }
+// unconditionally, no tick-aware backfill) at meta.tick already past a
+// launch's atTick would never again see ctx.tick land exactly on that
+// value, and catchup.ts's event-jump loop (line ~179) discards any
+// nextScheduledEventTick candidate that isn't strictly after `from` from
+// jump-target selection by design, so it can't rescue this either — the
+// launch would be permanently stuck unfired. `>=` makes this self-healing:
+// whatever tick play first resumes on (a live tick, or catchup.ts's very
+// first tick() call at a jump boundary) fires any launch whose atTick has
+// already passed, with no change needed to the migration or to
+// nextScheduledEventTick (its `+1` candidate still correctly wakes the
+// event-jump loop for a launch still pending in the FUTURE; it's simply no
+// longer the only path that can make ctx.tick reach an already-past one).
 function processGenerationLaunches(state: AssetsState, ctx: TickContext): { state: AssetsState; events: DomainEvent[] } {
   const events: DomainEvent[] = [];
   let fired = state.generationLaunches.fired;
@@ -429,7 +446,7 @@ function processGenerationLaunches(state: AssetsState, ctx: TickContext): { stat
 
   for (const launch of BALANCE.generations.launches) {
     if (fired.includes(launch.tier)) continue;
-    if (ctx.tick === launch.atTick) {
+    if (ctx.tick >= launch.atTick) {
       fired = [...fired, launch.tier];
       changed = true;
       events.push({ kind: 'assets.generationLaunched', tier: launch.tier, atTick: ctx.tick });
