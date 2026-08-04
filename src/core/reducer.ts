@@ -143,6 +143,12 @@ export const EVENT_OWNER: Record<DomainEvent['kind'], DomainKey> = {
   'thermal.coolingCapacityAdded': 'thermal',
   // === workforce region — append-only ===
   'workforce.repairJobRequested': 'workforce',
+  // Cross-region move (orchestrator-sanctioned, same precedent as
+  // construction.completed living in topology's region): emitted by
+  // economy, but consumer-owned by workforce (arch §2.10) — workforce's
+  // applyEvent is what maps these onto a WorkOrder's spendAuth field.
+  'economy.spendAuthorized': 'workforce',
+  'economy.spendRejected': 'workforce',
   // === construction region — append-only ===
   'construction.laborContributed': 'construction',
   // === contracts region — append-only ===
@@ -150,8 +156,6 @@ export const EVENT_OWNER: Record<DomainEvent['kind'], DomainKey> = {
   'contracts.placementResumed': 'contracts',
   // === economy region — append-only ===
   'economy.spendRequested': 'economy',
-  'economy.spendAuthorized': 'economy',
-  'economy.spendRejected': 'economy',
   // === network region — append-only ===
   'network.fiberLinkActivated': 'network',
   // === events region — append-only ===

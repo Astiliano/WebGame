@@ -124,6 +124,26 @@ export interface WorkforceRepairJobRequestedEvent {
   readonly costCents: number;
 }
 
+// Cross-region move (orchestrator-sanctioned; same precedent as
+// construction.completed living in topology's region above): emitted by
+// economy, owned/consumed by workforce (arch §2.10's consumer-owns
+// convention) — workforce.applyEvent maps these onto a WorkOrder's
+// spendAuth field. Kind strings unchanged from their original economy
+// region placement.
+export interface EconomySpendAuthorizedEvent {
+  readonly kind: 'economy.spendAuthorized';
+  readonly category: EnvelopeCategory;
+  readonly amountCents: number;
+  readonly refId: string;
+}
+
+export interface EconomySpendRejectedEvent {
+  readonly kind: 'economy.spendRejected';
+  readonly category: EnvelopeCategory;
+  readonly amountCents: number;
+  readonly refId: string;
+}
+
 // === construction region — owner: construction — append-only ===
 // construction.completed lives in the topology region above — its consumer/owner is topology.
 export interface ConstructionLaborContributedEvent {
@@ -146,22 +166,10 @@ export interface ContractsPlacementResumedEvent {
 
 // === economy region — owner: economy — append-only ===
 // economy.spendRequested is emitted by workforce to request spend; owned/consumed by economy.
+// economy.spendAuthorized/economy.spendRejected moved to the workforce region above
+// (cross-region move, orchestrator-sanctioned) — economy emits them, workforce owns/consumes them.
 export interface EconomySpendRequestedEvent {
   readonly kind: 'economy.spendRequested';
-  readonly category: EnvelopeCategory;
-  readonly amountCents: number;
-  readonly refId: string;
-}
-
-export interface EconomySpendAuthorizedEvent {
-  readonly kind: 'economy.spendAuthorized';
-  readonly category: EnvelopeCategory;
-  readonly amountCents: number;
-  readonly refId: string;
-}
-
-export interface EconomySpendRejectedEvent {
-  readonly kind: 'economy.spendRejected';
   readonly category: EnvelopeCategory;
   readonly amountCents: number;
   readonly refId: string;
@@ -255,6 +263,8 @@ export const KNOWN_EVENT_KINDS = [
   'thermal.coolingCapacityAdded',
   // workforce
   'workforce.repairJobRequested',
+  'economy.spendAuthorized', // cross-region: emitted by economy, owned/consumed by workforce
+  'economy.spendRejected', // cross-region: emitted by economy, owned/consumed by workforce
   // construction
   'construction.laborContributed',
   // contracts
@@ -262,8 +272,6 @@ export const KNOWN_EVENT_KINDS = [
   'contracts.placementResumed',
   // economy
   'economy.spendRequested',
-  'economy.spendAuthorized',
-  'economy.spendRejected',
   // network
   'network.fiberLinkActivated',
   // events
