@@ -169,3 +169,20 @@ export function selectOnlineRacksAtSiteByTier(s: Readonly<GameState>, siteId: Si
   }
   return racks.sort();
 }
+
+// Beta B4.3 (orchestration auto-assign, §3.10): every owned rack's id,
+// regardless of tier/site/online status — the base candidate universe for
+// contracts.ts's selectBestRackForContract (shared, byte-for-byte, between
+// contracts.tick's auto-assign step and selectAssignmentSuggestion). No
+// tier/site/online filter here — those are the ranking function's own
+// legality gates (mirroring contract.assign's manual legality exactly, which
+// never filters by site either; Beta stays single-site, global-
+// constraints.md). Fills the same "list all racks" gap contracts.ts's own
+// T4.2 header note 5 flagged (selectOnlineRacksAtSiteByTier above only
+// covers an EXACT tier+site match; auto-assign needs the full universe
+// since an unplaced contract has no site of its own yet).
+export function selectAllRackIds(s: Readonly<GameState>): RackId[] {
+  return Object.values(s.assets.racks)
+    .map((rack) => rack.id)
+    .sort();
+}

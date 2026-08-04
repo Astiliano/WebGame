@@ -17,6 +17,7 @@ import { stubOnlyState } from '../fixtures/gameState.stubOnly';
 import { contractId, offerId, placementId, rackId, roomId, rowId, siteId, slotId } from '../ids';
 import { makeRng } from '../prng';
 import { selectorBag } from '../selectors';
+import { selectAssignmentSuggestion } from '../selectors/contracts';
 import { hashRoll } from '../prng';
 import { TICKS_PER_DAY } from '../sim-time';
 import type { GameState } from '../types';
@@ -1532,6 +1533,238 @@ describe('anchor board offer generation (Beta B4.2, §5.1/§2 round-7, task-B4.2
       expect(anchorOffers).toHaveLength(1);
       expect(anchorOffers[0]?.requiredTier).toBe('G1');
     });
+  });
+});
+
+// Beta B4.3 (task-B4.3-brief.md Step 1): orchestration auto-assign.
+describe('tick — Beta B4.3 orchestration auto-assign (§3.10)', () => {
+  const RACK_G1_C = rackId('rack-g1-c');
+  const SLOT_G1_C = slotId('slot-g1-c');
+
+  function unplacedContract(id: string, offer: Offer, overrides: Partial<ActiveContract> = {}): ActiveContract {
+    return {
+      id: contractId(id),
+      offer,
+      acceptedAtTick: 0,
+      placements: [],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+      ...overrides,
+    };
+  }
+
+  function tier3GameState(overrides: Partial<GameState> = {}): GameState {
+    return baseGameState({ verdigris: { perSite: { [SITE_A]: { tier: 3, trial: null } } }, ...overrides });
+  }
+
+  // Adds a third G1 rack (RACK_G1_C) to the standard 2-G1-rack fixture
+  // (RACK_G1, RACK_G1_B, both already wired with slots elsewhere in this
+  // file) — the "3-candidate fixture" the brief's Step 1 asks for, to prove
+  // every ranking tiebreak level in one shared setup.
+  function threeRackTopology(): GameState['topology'] {
+    const base = baseTopology();
+    return { ...base, slots: { ...base.slots, [SLOT_G1_C]: { id: SLOT_G1_C, rowId: ROW_A, rackId: RACK_G1_C } } };
+  }
+
+  function threeRackAssets(): GameState['assets'] {
+    return {
+      ...baseAssets(),
+      racks: {
+        [RACK_AC1]: makeRack(RACK_AC1, 'AC1', SLOT_AC1),
+        [RACK_G1]: makeRack(RACK_G1, 'G1', SLOT_G1),
+        [RACK_G1_B]: makeRack(RACK_G1_B, 'G1', SLOT_G1_B),
+        [RACK_G1_C]: makeRack(RACK_G1_C, 'G1', SLOT_G1_C),
+      },
+    };
+  }
+
+  // An existing G1 contract+placement already occupying `rack`, sized to
+  // produce a specific (free-slots, draw-share) profile for the ranking
+  // fixture below.
+  function existingPlacement(idSuffix: string, rack: ReturnType<typeof rackId>, computeSlots: number, maxDrawMW: number): { contract: ActiveContract; placement: Placement } {
+    const offer = makeOffer({ requiredTier: 'G1', workloadClass: 'gpu', computeSlots, maxDrawMW });
+    const contract: ActiveContract = {
+      id: contractId(`existing-${idSuffix}`),
+      offer,
+      acceptedAtTick: 0,
+      placements: [placementId(`placement-existing-${idSuffix}`)],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const placement: Placement = { id: placementId(`placement-existing-${idSuffix}`), contractId: contract.id, rackId: rack, suspended: false, suspendedReason: null };
+    return { contract, placement };
+  }
+
+  test('tier < 3 never auto-assigns, even with a legal rack freely available', () => {
+    const contract = unplacedContract('contract-unplaced', makeOffer({ requiredTier: 'AC1', computeSlots: 1 }));
+    const state: ContractsState = { ...initialContractsState(), active: { [contract.id]: contract } };
+    const gs = baseGameState(); // tier 0 (default stub state — no verdigris override)
+
+    const { state: next, events } = contractsRealModule.tick(state, makeCtx(gs, { tick: 0 }));
+
+    expect(next.active[contract.id]?.placements).toEqual([]);
+    expect(Object.values(next.placements)).toHaveLength(0);
+    expect(events).toEqual([]);
+  });
+
+  test('tier 3 auto-assigns an accepted-but-unplaced non-anchor contract to a legal rack', () => {
+    const contract = unplacedContract('contract-unplaced', makeOffer({ requiredTier: 'AC1', computeSlots: 1 }));
+    const state: ContractsState = { ...initialContractsState(), active: { [contract.id]: contract } };
+    const gs = tier3GameState();
+
+    const { state: next } = contractsRealModule.tick(state, makeCtx(gs, { tick: 0 }));
+
+    expect(next.active[contract.id]?.placements).toHaveLength(1);
+    const placement = Object.values(next.placements)[0];
+    expect(placement?.rackId).toBe(RACK_AC1); // only legal AC1+ rack in the base fixture
+  });
+
+  test('anchor contracts are never auto-assigned, at any tier (categorical exclusion, §5.1)', () => {
+    const anchorContract = unplacedContract('contract-anchor-unplaced', makeOffer({ requiredTier: 'AC1', computeSlots: 1 }), {
+      anchorVariant: 'standard',
+      anchorBonusStars: 3,
+      anchorSignedTier: 'AC1',
+    });
+    const state: ContractsState = { ...initialContractsState(), active: { [anchorContract.id]: anchorContract } };
+    const gs = tier3GameState();
+
+    const { state: next } = contractsRealModule.tick(state, makeCtx(gs, { tick: 0 }));
+
+    expect(next.active[anchorContract.id]?.placements).toEqual([]);
+    expect(Object.values(next.placements)).toHaveLength(0);
+  });
+
+  test('illegal-tier contracts (no owned rack meets the requirement) stay unassigned — no throw, no error events', () => {
+    const contract = unplacedContract('contract-l1-unplaced', makeOffer({ requiredTier: 'L1', workloadClass: 'gpu', computeSlots: 1 }));
+    const state: ContractsState = { ...initialContractsState(), active: { [contract.id]: contract } };
+    const gs = tier3GameState(); // base fixture only owns AC1/G1 racks
+
+    let result: ReturnType<typeof contractsRealModule.tick> | undefined;
+    expect(() => {
+      result = contractsRealModule.tick(state, makeCtx(gs, { tick: 0 }));
+    }).not.toThrow();
+
+    expect(result?.state.active[contract.id]?.placements).toEqual([]);
+    expect(result?.events).toEqual([]);
+  });
+
+  test('one contract per tick: a second eligible+legal contract waits for the next tick (backlog drains over consecutive ticks)', () => {
+    const c1 = unplacedContract('contract-a', makeOffer({ requiredTier: 'AC1', computeSlots: 1 }));
+    const c2 = unplacedContract('contract-b', makeOffer({ requiredTier: 'AC1', computeSlots: 1 }));
+    const state: ContractsState = { ...initialContractsState(), active: { [c1.id]: c1, [c2.id]: c2 } };
+    const gs = tier3GameState();
+
+    const { state: afterTick0 } = contractsRealModule.tick(state, makeCtx(gs, { tick: 0 }));
+    const assignedAfterTick0 = Object.values(afterTick0.active).filter((c) => c.placements.length > 0);
+    expect(assignedAfterTick0).toHaveLength(1);
+
+    const { state: afterTick1 } = contractsRealModule.tick(afterTick0, makeCtx(gs, { tick: 1 }));
+    const assignedAfterTick1 = Object.values(afterTick1.active).filter((c) => c.placements.length > 0);
+    expect(assignedAfterTick1).toHaveLength(2); // the backlog fully drained by tick 1
+  });
+
+  test('deterministic ranking: prefers most free compute slots, then lowest draw share (3-candidate fixture)', () => {
+    const heavy = existingPlacement('heavy-g1', RACK_G1, 3, 0.1); // RACK_G1 free = 4 - 3 = 1
+    const highDraw = existingPlacement('high-draw-g1b', RACK_G1_B, 1, 2.0); // free = 3, drawShare = 2.0/2.5 = 0.8
+    const lowDraw = existingPlacement('low-draw-g1c', RACK_G1_C, 1, 0.5); // free = 3, drawShare = 0.5/2.5 = 0.2
+
+    const newContract = unplacedContract('contract-new-g1', makeOffer({ requiredTier: 'G1', workloadClass: 'gpu', computeSlots: 1, maxDrawMW: 0.3 }));
+    const state: ContractsState = {
+      ...initialContractsState(),
+      active: {
+        [heavy.contract.id]: heavy.contract,
+        [highDraw.contract.id]: highDraw.contract,
+        [lowDraw.contract.id]: lowDraw.contract,
+        [newContract.id]: newContract,
+      },
+      placements: { [heavy.placement.id]: heavy.placement, [highDraw.placement.id]: highDraw.placement, [lowDraw.placement.id]: lowDraw.placement },
+    };
+    const gs = tier3GameState({ topology: threeRackTopology(), assets: threeRackAssets() });
+
+    const { state: next } = contractsRealModule.tick(state, makeCtx(gs, { tick: 0 }));
+
+    const placement = Object.values(next.placements).find((p) => p.contractId === newContract.id);
+    expect(placement?.rackId).toBe(RACK_G1_C); // RACK_G1 eliminated (fewest free); RACK_G1_B eliminated (higher draw share)
+  });
+
+  test('deterministic ranking: rack-id tiebreak when free slots AND draw share are both equal', () => {
+    // RACK_G1 is untouched by this fixture (free=4, drawShare=0) — strictly
+    // better than the 2 tied candidates on both prior tiebreak levels, so it
+    // must be excluded from the running here (else it would win outright,
+    // not exercise the id tiebreak at all). Filling it to free=1 removes it
+    // from contention, same as the free-slots test above.
+    const heavy = existingPlacement('tie-heavy-g1', RACK_G1, 3, 0.1); // free = 1
+    const g1b = existingPlacement('tie-g1b', RACK_G1_B, 1, 0.5); // free = 3, drawShare = 0.2
+    const g1c = existingPlacement('tie-g1c', RACK_G1_C, 1, 0.5); // free = 3, drawShare = 0.2 — identical profile
+
+    const newContract = unplacedContract('contract-new-tie', makeOffer({ requiredTier: 'G1', workloadClass: 'gpu', computeSlots: 1, maxDrawMW: 0.3 }));
+    const state: ContractsState = {
+      ...initialContractsState(),
+      active: { [heavy.contract.id]: heavy.contract, [g1b.contract.id]: g1b.contract, [g1c.contract.id]: g1c.contract, [newContract.id]: newContract },
+      placements: { [heavy.placement.id]: heavy.placement, [g1b.placement.id]: g1b.placement, [g1c.placement.id]: g1c.placement },
+    };
+    const gs = tier3GameState({ topology: threeRackTopology(), assets: threeRackAssets() });
+
+    const { state: next } = contractsRealModule.tick(state, makeCtx(gs, { tick: 0 }));
+
+    const placement = Object.values(next.placements).find((p) => p.contractId === newContract.id);
+    expect(placement?.rackId).toBe(RACK_G1_B); // 'rack-g1-b' < 'rack-g1-c'
+  });
+
+  test('selectAssignmentSuggestion (selectors/contracts.ts) matches the rack auto-assign actually picks', () => {
+    const heavy = existingPlacement('sugg-heavy-g1', RACK_G1, 3, 0.1);
+    const highDraw = existingPlacement('sugg-high-draw-g1b', RACK_G1_B, 1, 2.0);
+    const lowDraw = existingPlacement('sugg-low-draw-g1c', RACK_G1_C, 1, 0.5);
+
+    const newContract = unplacedContract('contract-suggestion-test', makeOffer({ requiredTier: 'G1', workloadClass: 'gpu', computeSlots: 1, maxDrawMW: 0.3 }));
+    const state: ContractsState = {
+      ...initialContractsState(),
+      active: {
+        [heavy.contract.id]: heavy.contract,
+        [highDraw.contract.id]: highDraw.contract,
+        [lowDraw.contract.id]: lowDraw.contract,
+        [newContract.id]: newContract,
+      },
+      placements: { [heavy.placement.id]: heavy.placement, [highDraw.placement.id]: highDraw.placement, [lowDraw.placement.id]: lowDraw.placement },
+    };
+    const gs = tier3GameState({ topology: threeRackTopology(), assets: threeRackAssets(), contracts: state });
+
+    const suggestion = selectAssignmentSuggestion(gs, newContract.id);
+    expect(suggestion).not.toBeNull();
+
+    const { state: next } = contractsRealModule.tick(state, makeCtx(gs, { tick: 0 }));
+    const placement = Object.values(next.placements).find((p) => p.contractId === newContract.id);
+
+    expect(placement?.rackId).toBe(suggestion);
+  });
+
+  test('selectAssignmentSuggestion returns null for an anchor contract, a placed contract, or an unknown contract', () => {
+    const anchorContract = unplacedContract('contract-suggestion-anchor', makeOffer({ requiredTier: 'AC1', computeSlots: 1 }), {
+      anchorVariant: 'standard',
+      anchorBonusStars: 3,
+      anchorSignedTier: 'AC1',
+    });
+    const placedContract: ActiveContract = {
+      ...unplacedContract('contract-suggestion-placed', makeOffer({ requiredTier: 'AC1', computeSlots: 1 })),
+      placements: [placementId('placement-existing-suggestion-test')],
+    };
+    const state: ContractsState = {
+      ...initialContractsState(),
+      active: { [anchorContract.id]: anchorContract, [placedContract.id]: placedContract },
+    };
+    const gs = baseGameState({ contracts: state });
+
+    expect(selectAssignmentSuggestion(gs, anchorContract.id)).toBeNull();
+    expect(selectAssignmentSuggestion(gs, placedContract.id)).toBeNull();
+    expect(selectAssignmentSuggestion(gs, contractId('does-not-exist'))).toBeNull();
   });
 });
 
