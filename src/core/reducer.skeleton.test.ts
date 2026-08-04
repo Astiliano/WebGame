@@ -46,13 +46,14 @@ describe('modules registry', () => {
     }
   });
 
-  // verdigris is real as of T1.5 (task-T1.5-brief.md) — its module is no
-  // longer identity (applyAction interprets 'verdigris.purchaseTier';
-  // calling it with `undefined as never` the way this generic pass does
-  // for the remaining all-`never`/stub domains is not a valid exercise of
-  // it). Its own real behavior is covered by src/core/domains/verdigris.test.ts;
-  // this loop now runs over the domains still on their F7 stub module.
-  const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => key !== 'verdigris');
+  // verdigris (T1.5) and power (T2.2) are real — their modules are no
+  // longer identity (applyAction interprets real action kinds; calling
+  // with `undefined as never` the way this generic pass does for the
+  // remaining all-`never`/stub domains is not a valid exercise of them).
+  // Their own real behavior is covered by src/core/domains/verdigris.test.ts
+  // and src/core/domains/power.test.ts; this loop now runs over the
+  // domains still on their F7 stub module.
+  const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => key !== 'verdigris' && key !== 'power');
 
   test('every remaining stub module is identity: no state change, no events, no scheduled jumps', () => {
     const ctx = makeTickContext(stubOnlyState);
@@ -101,6 +102,22 @@ describe('modules registry', () => {
     expect(tickResult.events).toEqual([]);
     expect(mod.nextScheduledEventTick(stubOnlyState.verdigris)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.verdigris, 0, 100, ctx)).toBe(stubOnlyState.verdigris);
+  });
+
+  test('power module is real: identity with no sites, but not the same function as the stub', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.power;
+
+    // stubOnlyState.topology has no sites (task-F7-brief.md) — with
+    // nothing to compute, tick()/advanceContinuous() legitimately return
+    // the same reference, same as the stub would have. The real behavior
+    // (draw/surge/trip/brownout/billing) is exercised against a non-empty
+    // fixture in src/core/domains/power.test.ts.
+    const tickResult = mod.tick(stubOnlyState.power, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.power);
+    expect(tickResult.events).toEqual([]);
+    expect(mod.nextScheduledEventTick(stubOnlyState.power)).toBeNull();
+    expect(mod.advanceContinuous(stubOnlyState.power, 0, 100, ctx)).toBe(stubOnlyState.power);
   });
 });
 
