@@ -9,9 +9,10 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "test:coverage": "vitest run --coverage",
+    "test": "vitest run --project=ui --project=node",
+    "test:watch": "vitest --project=ui --project=node",
+    "test:coverage": "vitest run --coverage --project=ui --project=node",
+    "test:balance-sim": "vitest run --project=balance-sim",
     "test:scripts": "node --test scripts/*.test.mjs",
     "check:owner-regions": "node scripts/check-owner-regions.mjs",
     "size": "size-limit"

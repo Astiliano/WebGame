@@ -10,7 +10,12 @@ import { expect, type Page } from '@playwright/test';
 // (belt-and-suspenders — the brief calls out "cleared localStorage"
 // explicitly as a precondition, not just an assumption).
 export async function freshBoot(page: Page): Promise<void> {
-  await page.goto('/?debug=1');
+  // Relative (no leading slash) — task-I6-brief.md: baseURL now includes
+  // the /WebGame/ path (GitHub Pages project-site base). A leading-slash
+  // URL resolves against the ORIGIN, discarding baseURL's own path
+  // entirely (WHATWG URL / Playwright's own documented gotcha) — it would
+  // silently 404 against http://host/ instead of http://host/WebGame/.
+  await page.goto('./?debug=1');
   await page.evaluate(() => {
     localStorage.clear();
   });

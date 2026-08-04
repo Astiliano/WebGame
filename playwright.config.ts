@@ -7,7 +7,10 @@ import { defineConfig, devices } from '@playwright/test'
 // to catch. Finished out from F8's config-only stub (browsers installed,
 // specs added, this task).
 const PORT = 4173 // vite preview's own default — pinned explicitly (--strictPort) so baseURL is never ambiguous
-const BASE_URL = `http://localhost:${String(PORT)}`
+// task-I6-brief.md: vite.config.ts now sets base '/WebGame/' (the GitHub
+// Pages project-site path) unconditionally, so `vite preview` serves the
+// built app there too, not at the origin root — baseURL must match.
+const BASE_URL = `http://localhost:${String(PORT)}/WebGame/`
 
 export default defineConfig({
   testDir: './tests/e2e',

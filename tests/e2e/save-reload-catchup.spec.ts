@@ -45,7 +45,9 @@ test('save/reload/catch-up: a mocked +2h gap shows the away report and grows cas
   const twoHoursLaterMs = Date.now() + TWO_HOURS_MS;
   const page2 = await context.newPage();
   await page2.clock.install({ time: twoHoursLaterMs });
-  await page2.goto('/?debug=1');
+  // Relative (no leading slash) — see helpers.ts's freshBoot for why: a
+  // leading-slash URL would discard baseURL's /WebGame/ path segment.
+  await page2.goto('./?debug=1');
 
   // Away report modal visible with duration text — real catch-up ran.
   // AwayReportModal's formatDurationTicks renders "Nd HHh"; a ~2h gap
