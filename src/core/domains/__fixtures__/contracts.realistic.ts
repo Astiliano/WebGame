@@ -234,4 +234,11 @@ export const contractsRealisticState: ContractsState = {
   },
   history: [],
   lifetime: { completed: 0, cancelled: 0, breached: 0 },
+  // T4.2 additions (domains/contracts.ts note 1) — no board refresh/rep
+  // accrual has happened yet against this fixture's "now" (tick 500).
+  nextBoardRefreshTick: {},
+  nextRepAccrualTick: null,
+  // T4.2 review-round-2 addition — no applyEvent(contracts.placementResumed)
+  // has queued a pending breach evaluation against this fixture.
+  pendingBreachEvaluation: [],
 };

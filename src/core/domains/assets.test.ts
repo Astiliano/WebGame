@@ -83,11 +83,27 @@ function fullLoadContractsState(targetRackId: typeof RACK_AC1_1): GameState['con
     anchorSlot: {},
     history: [],
     lifetime: { completed: 0, cancelled: 0, breached: 0 },
+    // Additive contracts fields (task-T4.2-brief.md) — no board refresh/rep
+    // accrual has happened against this synthetic fixture.
+    nextBoardRefreshTick: {},
+    nextRepAccrualTick: null,
+    pendingBreachEvaluation: [],
   };
 }
 
 function emptyContractsState(): GameState['contracts'] {
-  return { board: {}, active: {}, placements: {}, repPoints: {}, anchorSlot: {}, history: [], lifetime: { completed: 0, cancelled: 0, breached: 0 } };
+  return {
+    board: {},
+    active: {},
+    placements: {},
+    repPoints: {},
+    anchorSlot: {},
+    history: [],
+    lifetime: { completed: 0, cancelled: 0, breached: 0 },
+    nextBoardRefreshTick: {},
+    nextRepAccrualTick: null,
+    pendingBreachEvaluation: [],
+  };
 }
 
 function verdigrisState(siteTier: Record<string, 0 | 1 | 2 | 3>): GameState['verdigris'] {

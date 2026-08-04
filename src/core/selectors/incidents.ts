@@ -1,21 +1,33 @@
 // Frozen selector signatures for incidents (task-F9-brief.md, arch §4).
-// Trivial bodies only — Track 4 replaces them in place; signatures never
-// change (a signature change is a review-blocking diff).
+// Real bodies (task-T4.4-brief.md) — Track 4 replaces them in place;
+// signatures never change (a signature change is a review-blocking diff).
 import type { Incident } from '../domains/incidents';
 import type { GameState } from '../types';
 
-export function selectActiveIncidents(_s: Readonly<GameState>, _tick: number): Incident[] {
-  return [];
+function isSnoozedAt(incident: Incident, tick: number): boolean {
+  if (incident.snoozedUntil === null) return false;
+  if (incident.snoozedUntil.kind === 'nextSession') return true; // only clearSessionSnoozes lifts this, never tick passing
+  return tick < incident.snoozedUntil.tick;
 }
 
-export function selectUnacknowledgedCount(_s: Readonly<GameState>): number {
-  return 0;
+// §6.4 alert strip: unresolved AND not currently snoozed as of `tick`.
+export function selectActiveIncidents(s: Readonly<GameState>, tick: number): Incident[] {
+  return s.incidents.feed.filter((incident) => incident.status !== 'resolved' && !isSnoozedAt(incident, tick));
 }
 
-export function selectIncidentsSince(_s: Readonly<GameState>, _tick: number): Incident[] {
-  return [];
+// "Needs attention" — acknowledging or resolving both take it out of this
+// count; snoozing does not (an unacknowledged incident stays unacknowledged
+// while snoozed, it's just hidden from the active list for now).
+export function selectUnacknowledgedCount(s: Readonly<GameState>): number {
+  return s.incidents.feed.filter((incident) => incident.status === 'active').length;
 }
 
-export function selectFeed(_s: Readonly<GameState>): Incident[] {
-  return [];
+// Away-report input (arch §5/§2.6) — everything recorded after departure,
+// regardless of current status.
+export function selectIncidentsSince(s: Readonly<GameState>, tick: number): Incident[] {
+  return s.incidents.feed.filter((incident) => incident.atTick > tick);
+}
+
+export function selectFeed(s: Readonly<GameState>): Incident[] {
+  return [...s.incidents.feed];
 }

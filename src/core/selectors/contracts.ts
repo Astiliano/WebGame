@@ -1,10 +1,13 @@
 // Frozen selector signatures for contracts (task-F9-brief.md, arch §4).
-// Real bodies (task-T4.1-brief.md) — Track 4 replaces them in place;
-// signatures never change (a signature change is a review-blocking diff).
+// Real bodies (task-T4.1-brief.md interfaces, task-T4.2-brief.md reducer +
+// the T4.1 selectRevenueMultiplier follow-up) — Track 4 replaces them in
+// place; signatures never change (a signature change is a review-blocking
+// diff).
 import { BALANCE } from '../balance';
-import type { Archetype, HardwareTier } from '../domain-types';
+import type { Archetype } from '../domain-types';
 import type { ContractId, PlacementId, RackId, SiteId } from '../ids';
-import type { ContractHistoryEntry, Offer, Placement } from '../domains/contracts';
+import { computeRepStars, computeUptimePct, tierMultiplier } from '../domains/contracts';
+import type { ActiveContract, ContractHistoryEntry, Offer, Placement } from '../domains/contracts';
 import type { GameState } from '../types';
 
 // §3.7: uptime % over a trailing window, computed from timestamped outage
@@ -13,37 +16,11 @@ import type { GameState } from '../types';
 export function selectIsSLAHealthy(s: Readonly<GameState>, contractId: ContractId): boolean {
   const contract = s.contracts.active[contractId];
   if (!contract || contract.cancelled) return false;
-
-  const now = s.meta.tick;
-  const windowStart = Math.max(0, now - BALANCE.sla.trailingWindowTicks);
-  const windowLength = now - windowStart;
-  if (windowLength <= 0) return true; // no elapsed time yet to have gone wrong in
-
-  const downtimeTicks = contract.outages.reduce((total, outage) => {
-    if (outage.slaExempt) return total; // DR-exempt intervals never count against SLA (§3.2/R8)
-    const start = Math.max(outage.startTick, windowStart);
-    const end = Math.min(outage.endTick ?? now, now); // still-open outage counts through "now"
-    return total + Math.max(0, end - start);
-  }, 0);
-
-  const uptimePct = ((windowLength - downtimeTicks) / windowLength) * 100;
-  return uptimePct >= contract.offer.slaUptimePct;
+  return computeUptimePct(contract.outages, s.meta.tick) >= contract.offer.slaUptimePct;
 }
 
-// Display-only sub-3★ scale (task-T4.1-brief.md decision, not in balance.ts):
-// below the real 55-point 3★ threshold, 0/1/2 stars step at 0/18/36 points.
-const REP_ONE_STAR_POINTS = 18;
-const REP_TWO_STAR_POINTS = 36;
-
 export function selectRepStars(s: Readonly<GameState>, siteId: SiteId): 0 | 1 | 2 | 3 | 4 | 5 {
-  const points = s.contracts.repPoints[siteId] ?? 0;
-  const thresholds = BALANCE.reputation.starThresholds;
-  if (points >= thresholds[5]) return 5;
-  if (points >= thresholds[4]) return 4;
-  if (points >= thresholds[3]) return 3;
-  if (points >= REP_TWO_STAR_POINTS) return 2;
-  if (points >= REP_ONE_STAR_POINTS) return 1;
-  return 0;
+  return computeRepStars(s.contracts.repPoints[siteId] ?? 0);
 }
 
 function byId<T extends { id: string }>(a: T, b: T): number {
@@ -52,6 +29,16 @@ function byId<T extends { id: string }>(a: T, b: T): number {
 
 export function selectActivePlacements(s: Readonly<GameState>): Placement[] {
   return Object.values(s.contracts.placements).sort(byId);
+}
+
+// Additive (coordinator mid-task addition alongside task-T4.2-brief.md):
+// non-cancelled active contracts, sorted by id. Progression (T6.3) uses
+// this for "any accepted contract exists" tutorial-step detection, in
+// place of its prior placement-based fallback.
+export function selectActiveContracts(s: Readonly<GameState>): ActiveContract[] {
+  return Object.values(s.contracts.active)
+    .filter((contract) => !contract.cancelled)
+    .sort(byId);
 }
 
 export function selectPlacementsForRack(s: Readonly<GameState>, rackId: RackId): Placement[] {
@@ -75,19 +62,28 @@ export function selectAnchorRackIds(s: Readonly<GameState>): RackId[] {
 
 // §5.1: revenue/hr = drawShare_MW × $80/MWh × (marginMultiplier(archetype, tier) + anchorBonus(repStars)).
 // This selector returns just the multiplier factor; drawShare/rate are applied by economy's read path.
-function tierMultiplier(tier: HardwareTier): number {
-  // All CPU-class archetypes are legal only at AC1 (§3.7); GPU-class starts
-  // at G1+. balance.ts's table keys AC1 by class instead of tier for that
-  // reason — G1/G2/L1 apply uniformly above it (design §5.1).
-  if (tier === 'AC1') return BALANCE.marginMultiplier.cpuClassAtAC1;
-  return BALANCE.marginMultiplier[tier];
-}
-
+//
+// T4.1 follow-up (contract-deltas.md): base multiplier keys off the
+// ASSIGNED RACK's tier, not the offer's own requiredTier — design §5.1's
+// formula reads marginMultiplier(archetype, tier) where "tier" is the
+// tier of the hardware actually serving the contract, which can be higher
+// than the offer's stated minimum (e.g. a cpu-inference offer, requiredTier
+// AC1, placed on a G1 rack earns the G1 rate). Reads `s.assets.racks`
+// directly — selector files may read any slice of s (global-constraints.md)
+// — via the contract's first placement (anchor contracts' 2 placements are
+// always same-tier by anchor.sign's own validation). Falls back to
+// offer.requiredTier for a contract with no placement yet (accepted but
+// unassigned) — the best available estimate before a rack is chosen.
 export function selectRevenueMultiplier(s: Readonly<GameState>, contractId: ContractId): number {
   const contract = s.contracts.active[contractId];
   if (!contract) return 0;
 
-  let multiplier = tierMultiplier(contract.offer.requiredTier);
+  const firstPlacementId = contract.placements[0];
+  const firstPlacement = firstPlacementId ? s.contracts.placements[firstPlacementId] : undefined;
+  const assignedRack = firstPlacement ? s.assets.racks[firstPlacement.rackId] : undefined;
+  const tier = assignedRack ? assignedRack.tier : contract.offer.requiredTier;
+
+  let multiplier = tierMultiplier(tier);
   if (contract.offer.archetype === 'training') {
     multiplier *= 1 + BALANCE.trainingPremium;
   }
@@ -99,6 +95,12 @@ export function selectRevenueMultiplier(s: Readonly<GameState>, contractId: Cont
     if (contract.anchorVariant === 'standard') {
       multiplier += BALANCE.anchorStandardVariantDelta;
     }
+  }
+
+  // §3.7: SLA breach ⇒ revenue penalty — live, derived from the current
+  // trailing-window health (task-T4.2-brief.md), not stored reducer state.
+  if (!selectIsSLAHealthy(s, contractId)) {
+    multiplier *= 1 - BALANCE.sla.breachRevenuePenaltyPct / 100;
   }
 
   return multiplier;

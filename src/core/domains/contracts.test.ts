@@ -1,0 +1,1041 @@
+// T4.2 named tests (task-T4.2-brief.md) — real ContractsState/module
+// behavior: accept/assign validation, deterministic board refresh, offer
+// expiry, outage open/close, SLA breach + repeat-breach cancellation, rep
+// accrual, buyout, anchor sign/renew, history retention, advanceContinuous,
+// nextScheduledEventTick, and the contracts.placementResumed applyEvent.
+//
+// Cross-domain fixture data (racks, a site/room/row/slot, row power draw)
+// is built as plain object literals typed via GameState['assets']/
+// GameState['topology']/GameState['power'] rather than importing another
+// domain's __fixtures__/types — same precedent as domains/economy.test.ts.
+import { describe, expect, test } from 'vitest';
+import { BALANCE } from '../balance';
+import type { DomainEvent } from '../domain-events';
+import type { TickContext } from '../domain-module';
+import { stubOnlyState } from '../fixtures/gameState.stubOnly';
+import { contractId, offerId, placementId, rackId, roomId, rowId, siteId, slotId } from '../ids';
+import { makeRng } from '../prng';
+import { selectorBag } from '../selectors';
+import { hashRoll } from '../prng';
+import { TICKS_PER_DAY } from '../sim-time';
+import type { GameState } from '../types';
+import {
+  type ActiveContract,
+  type ContractsState,
+  type Offer,
+  type OutageInterval,
+  type Placement,
+  computeUptimePct,
+  contractsRealModule,
+  initialContractsState,
+} from './contracts';
+
+function makeCtx(prevState: GameState, opts: { tick?: number; isCatchUp?: boolean; offlineRateMultiplier?: number } = {}): TickContext {
+  const tick = opts.tick ?? prevState.meta.tick;
+  return {
+    tick,
+    simTimeSeconds: tick,
+    rng: makeRng(prevState.meta.seed, tick),
+    balance: BALANCE,
+    prevState,
+    selectors: selectorBag,
+    offlineRateMultiplier: opts.offlineRateMultiplier ?? 1.0,
+    isCatchUp: opts.isCatchUp ?? false,
+  };
+}
+
+// --- Self-contained single-site/single-rack fixture builder ---
+
+const SITE_A = siteId('site-a');
+const ROOM_A = roomId('room-a');
+const ROW_A = rowId('row-a');
+const SLOT_AC1 = slotId('slot-ac1');
+const SLOT_G1 = slotId('slot-g1');
+const SLOT_G1_B = slotId('slot-g1-b');
+const RACK_AC1 = rackId('rack-ac1');
+const RACK_G1 = rackId('rack-g1');
+const RACK_G1_B = rackId('rack-g1-b'); // second G1 rack, for anchor-pair tests
+
+function baseTopology(): GameState['topology'] {
+  return {
+    sites: { [SITE_A]: { id: SITE_A, name: 'Site A', feedCapacityMW: 30, feedUpgradesPurchased: 0 } },
+    rooms: {
+      [ROOM_A]: { id: ROOM_A, siteId: SITE_A, acquisition: 'leased', leasePerDayCents: 15_000, floorPositions: 10, status: 'active', openedAtTick: 0, isStarterRoom: true, facilityFeedCapacityMW: 5 },
+    },
+    rows: { [ROW_A]: { id: ROW_A, roomId: ROOM_A, floorPosition: 1, breakerLimitMW: 13, breakerUpgrade: 'none', energized: true } },
+    // selectSiteOfRack (used by anchor.sign/anchor.renew's site resolution)
+    // only ever finds a rack via a topology slot — a "storage"-located rack
+    // (assets.Rack.location.kind === 'storage') has no site path through
+    // topology at all. RACK_G1_B gets its own slot for exactly this reason:
+    // anchor.sign requires 2 INSTALLED racks (an anchor commitment on
+    // warehouse inventory that draws no power and earns nothing wouldn't
+    // make sense anyway), so this matches real reachable state, not just a
+    // test-fixture workaround.
+    slots: {
+      [SLOT_AC1]: { id: SLOT_AC1, rowId: ROW_A, rackId: RACK_AC1 },
+      [SLOT_G1]: { id: SLOT_G1, rowId: ROW_A, rackId: RACK_G1 },
+      [SLOT_G1_B]: { id: SLOT_G1_B, rowId: ROW_A, rackId: RACK_G1_B },
+    },
+  };
+}
+
+type Rack = GameState['assets']['racks'][keyof GameState['assets']['racks']];
+
+function makeRack(id: ReturnType<typeof rackId>, tier: 'AC1' | 'G1' | 'G2' | 'L1', slot: ReturnType<typeof slotId> | null, online = true): Rack {
+  return {
+    id,
+    tier,
+    condition: 100,
+    ageTicks: 0,
+    purchaseCents: BALANCE.tiers[tier].costCents,
+    purchasedAtTick: 0,
+    location: slot ? { kind: 'slot', slotId: slot } : { kind: 'storage', siteId: SITE_A },
+    online,
+    scheduledFailure: null,
+    history: [],
+  };
+}
+
+function baseAssets(): GameState['assets'] {
+  return {
+    racks: {
+      [RACK_AC1]: makeRack(RACK_AC1, 'AC1', SLOT_AC1),
+      [RACK_G1]: makeRack(RACK_G1, 'G1', SLOT_G1),
+    },
+    coolingUnits: {},
+    tools: {},
+    preventedFailureCount: 0,
+    unlockedTiers: ['AC1', 'G1'],
+    lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+    overTempRooms: {},
+    nextAssetSeq: 0,
+  };
+}
+
+function basePower(tripped = false): GameState['power'] {
+  return {
+    rowDraw: { [ROW_A]: { instantaneousMW: tripped ? 0 : 5, breakerTripped: tripped } },
+    facilityDraw: {},
+    siteBrownoutUntilTick: {},
+    surges: [],
+    energyBilledCents: 0,
+    drCurtailment: [],
+  };
+}
+
+function baseGameState(overrides: Partial<GameState> = {}): GameState {
+  return { ...stubOnlyState, topology: baseTopology(), assets: baseAssets(), power: basePower(), ...overrides };
+}
+
+function makeOffer(overrides: Partial<Offer> = {}): Offer {
+  return {
+    id: offerId('offer-test'),
+    archetype: 'inference',
+    workloadClass: 'cpu',
+    requiredTier: 'AC1',
+    computeSlots: 1,
+    maxDrawMW: 0.3,
+    ratePerHourCents: 4_000,
+    durationTicks: null,
+    slaUptimePct: 99.0,
+    expiresAtTick: 100_000,
+    anchor: false,
+    ...overrides,
+  };
+}
+
+describe('ContractsState', () => {
+  test('initialContractsState starts empty with no scheduled due-ticks', () => {
+    const state = initialContractsState();
+    expect(state.board).toEqual({});
+    expect(state.active).toEqual({});
+    expect(state.placements).toEqual({});
+    expect(state.nextBoardRefreshTick).toEqual({});
+    expect(state.nextRepAccrualTick).toBeNull();
+  });
+});
+
+describe('applyAction contract.accept', () => {
+  test('moves the offer from board to a new active contract', () => {
+    const offer = makeOffer();
+    const state: ContractsState = { ...initialContractsState(), board: { [offer.id]: offer } };
+    const ctx = makeCtx(baseGameState(), { tick: 10 });
+
+    const { state: next, events } = contractsRealModule.applyAction(state, { kind: 'contract.accept', offerId: offer.id }, ctx);
+
+    expect(next.board[offer.id]).toBeUndefined();
+    const contracts = Object.values(next.active);
+    expect(contracts).toHaveLength(1);
+    expect(contracts[0]?.offer).toEqual(offer);
+    expect(contracts[0]?.acceptedAtTick).toBe(10);
+    expect(contracts[0]?.placements).toEqual([]);
+    expect(events).toEqual([]);
+  });
+
+  test('accepting an unknown offerId is a no-op', () => {
+    const state = initialContractsState();
+    const { state: next } = contractsRealModule.applyAction(state, { kind: 'contract.accept', offerId: offerId('nope') }, makeCtx(baseGameState()));
+    expect(next).toBe(state);
+  });
+});
+
+describe('applyAction contract.assign — tier legality and capacity (§3.7)', () => {
+  function acceptedContract(offer: Offer): ContractsState {
+    const contract: ActiveContract = {
+      id: contractId('contract-1'),
+      offer,
+      acceptedAtTick: 0,
+      placements: [],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    return { ...initialContractsState(), active: { [contract.id]: contract } };
+  }
+
+  test('cpu-class offer assigns to an AC1 rack', () => {
+    const offer = makeOffer({ workloadClass: 'cpu', requiredTier: 'AC1' });
+    const state = acceptedContract(offer);
+    const { state: next } = contractsRealModule.applyAction(state, { kind: 'contract.assign', contractId: contractId('contract-1'), rackId: RACK_AC1 }, makeCtx(baseGameState()));
+    expect(next.active[contractId('contract-1')]?.placements).toHaveLength(1);
+    expect(Object.values(next.placements)).toHaveLength(1);
+  });
+
+  test('gpu-class offer is rejected on an AC1 rack', () => {
+    const offer = makeOffer({ workloadClass: 'gpu', requiredTier: 'G1' });
+    const state = acceptedContract(offer);
+    const { state: next } = contractsRealModule.applyAction(state, { kind: 'contract.assign', contractId: contractId('contract-1'), rackId: RACK_AC1 }, makeCtx(baseGameState()));
+    expect(next).toBe(state);
+  });
+
+  test('cpu-class offer legally assigns to a HIGHER tier (G1) rack too — AC1+ means minimum, not exact', () => {
+    const offer = makeOffer({ workloadClass: 'cpu', requiredTier: 'AC1' });
+    const state = acceptedContract(offer);
+    const { state: next } = contractsRealModule.applyAction(state, { kind: 'contract.assign', contractId: contractId('contract-1'), rackId: RACK_G1 }, makeCtx(baseGameState()));
+    expect(next.active[contractId('contract-1')]?.placements).toHaveLength(1);
+  });
+
+  test('rejects assigning to an offline rack', () => {
+    const offer = makeOffer();
+    const state = acceptedContract(offer);
+    const gs = baseGameState({ assets: { ...baseAssets(), racks: { ...baseAssets().racks, [RACK_AC1]: makeRack(RACK_AC1, 'AC1', SLOT_AC1, false) } } });
+    const { state: next } = contractsRealModule.applyAction(state, { kind: 'contract.assign', contractId: contractId('contract-1'), rackId: RACK_AC1 }, makeCtx(gs));
+    expect(next).toBe(state);
+  });
+
+  test('rejects assigning when the rack has no remaining compute-slot capacity', () => {
+    // AC1's own capacity is 4 slots (balance.ts). Fill it with an existing placement first.
+    const bigOffer = makeOffer({ computeSlots: BALANCE.tiers.AC1.computeSlots });
+    let state = acceptedContract(bigOffer);
+    const gs = baseGameState();
+    state = contractsRealModule.applyAction(state, { kind: 'contract.assign', contractId: contractId('contract-1'), rackId: RACK_AC1 }, makeCtx(gs)).state;
+    expect(state.active[contractId('contract-1')]?.placements).toHaveLength(1); // sanity: first assign succeeded, rack now full
+
+    const secondOffer = makeOffer({ computeSlots: 1 });
+    const secondContract: ActiveContract = {
+      id: contractId('contract-2'),
+      offer: secondOffer,
+      acceptedAtTick: 0,
+      placements: [],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    state = { ...state, active: { ...state.active, [secondContract.id]: secondContract } };
+
+    const { state: rejected } = contractsRealModule.applyAction(state, { kind: 'contract.assign', contractId: secondContract.id, rackId: RACK_AC1 }, makeCtx(gs));
+    expect(rejected.active[secondContract.id]?.placements).toEqual([]);
+  });
+
+  test('assigning to an unknown contract or with a cancelled contract is a no-op', () => {
+    const state = initialContractsState();
+    const { state: next } = contractsRealModule.applyAction(state, { kind: 'contract.assign', contractId: contractId('nope'), rackId: RACK_AC1 }, makeCtx(baseGameState()));
+    expect(next).toBe(state);
+  });
+});
+
+describe('tick — deterministic board refresh (§3.7)', () => {
+  test('same seed + tick produces the exact same board offers', () => {
+    const gs = baseGameState();
+    const ctx = makeCtx(gs, { tick: 0 });
+    const run1 = contractsRealModule.tick(initialContractsState(), ctx);
+    const run2 = contractsRealModule.tick(initialContractsState(), ctx);
+    expect(run1.state.board).toEqual(run2.state.board);
+    expect(Object.keys(run1.state.board).length).toBeGreaterThan(0);
+  });
+
+  test('a different seed produces a different board', () => {
+    const gsA = baseGameState({ meta: { ...stubOnlyState.meta, seed: 'seed-a', tick: 0 } });
+    const gsB = baseGameState({ meta: { ...stubOnlyState.meta, seed: 'seed-b', tick: 0 } });
+    const a = contractsRealModule.tick(initialContractsState(), makeCtx(gsA, { tick: 0 }));
+    const b = contractsRealModule.tick(initialContractsState(), makeCtx(gsB, { tick: 0 }));
+    expect(a.state.board).not.toEqual(b.state.board);
+  });
+
+  test('every refresh always contains at least 1 guaranteed fill-able offer (1 compute slot, AC1, modest draw)', () => {
+    const gs = baseGameState();
+    const { state: next } = contractsRealModule.tick(initialContractsState(), makeCtx(gs, { tick: 0 }));
+    const fillable = Object.values(next.board).filter((o) => o.requiredTier === 'AC1' && o.computeSlots === 1 && o.maxDrawMW <= BALANCE.tiers.AC1.maxDrawMW);
+    expect(fillable.length).toBeGreaterThanOrEqual(1);
+  });
+
+  test('refreshes again only after refreshTicks have elapsed, per site', () => {
+    const gs = baseGameState();
+    const first = contractsRealModule.tick(initialContractsState(), makeCtx(gs, { tick: 0 }));
+    const dueTick = first.state.nextBoardRefreshTick[SITE_A];
+    expect(dueTick).toBe(BALANCE.board.refreshTicks);
+
+    // one tick before due: board unchanged (same offer ids)
+    const beforeDue = contractsRealModule.tick(first.state, makeCtx(gs, { tick: (dueTick ?? 0) - 1 }));
+    expect(Object.keys(beforeDue.state.board).sort()).toEqual(Object.keys(first.state.board).sort());
+  });
+});
+
+describe('tick — offer expiry and nextScheduledEventTick honoring it', () => {
+  test('an expired offer is removed from the board', () => {
+    const offer = makeOffer({ expiresAtTick: 500 });
+    const state: ContractsState = { ...initialContractsState(), board: { [offer.id]: offer } };
+    const { state: next } = contractsRealModule.tick(state, makeCtx(baseGameState({ topology: { sites: {}, rooms: {}, rows: {}, slots: {} } }), { tick: 500 }));
+    expect(next.board[offer.id]).toBeUndefined();
+  });
+
+  test('nextScheduledEventTick reports a due tick strictly after an unexpired offer\'s expiresAtTick, honored during catch-up', () => {
+    const offer = makeOffer({ expiresAtTick: 5000 });
+    const state: ContractsState = { ...initialContractsState(), board: { [offer.id]: offer } };
+    const due = contractsRealModule.nextScheduledEventTick(state);
+    expect(due).toBe(5001); // dueTick + 1 — see the function's own comment on why
+
+    // advanceContinuous up to (but not through) expiry leaves the offer;
+    // reaching exactly expiresAtTick removes it (right-inclusive range,
+    // matching tick()'s own `<=` check).
+    const advanced = contractsRealModule.advanceContinuous(state, 0, 4999, makeCtx(baseGameState()));
+    expect(advanced.board[offer.id]).toBeDefined();
+    const { state: afterTick } = contractsRealModule.tick(advanced, makeCtx(baseGameState(), { tick: 5000 }));
+    expect(afterTick.board[offer.id]).toBeUndefined();
+  });
+});
+
+describe('tick — outage open/close from live-poll suspension (breaker trip, rack offline)', () => {
+  function contractWithPlacement(rackId_: ReturnType<typeof rackId>, requiredTier: 'AC1' | 'G1' = 'AC1'): { state: ContractsState; contractId: ReturnType<typeof contractId>; placementId: ReturnType<typeof placementId> } {
+    const cId = contractId('contract-1');
+    const pId = placementId('placement-1');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ requiredTier, workloadClass: requiredTier === 'AC1' ? 'cpu' : 'gpu', slaUptimePct: 99.0 }),
+      acceptedAtTick: 0,
+      placements: [pId],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const placement: Placement = { id: pId, contractId: cId, rackId: rackId_, suspended: false, suspendedReason: null };
+    return { state: { ...initialContractsState(), active: { [cId]: contract }, placements: { [pId]: placement } }, contractId: cId, placementId: pId };
+  }
+
+  test('a breaker trip on the rack\'s row opens an outage and suspends the placement', () => {
+    const { state, placementId: pId } = contractWithPlacement(RACK_AC1);
+    const gs = baseGameState({ power: basePower(true) });
+    const { state: next } = contractsRealModule.tick(state, makeCtx(gs, { tick: 100 }));
+
+    expect(next.placements[pId]?.suspended).toBe(true);
+    expect(next.placements[pId]?.suspendedReason).toBe('breakerTrip');
+    const contract = Object.values(next.active)[0];
+    expect(contract?.outages).toHaveLength(1);
+    expect(contract?.outages[0]).toEqual({ placementId: pId, startTick: 100, endTick: null, slaExempt: false });
+  });
+
+  test('an offline rack opens an outage with reason rackFailed', () => {
+    const { state, placementId: pId } = contractWithPlacement(RACK_AC1);
+    const gs = baseGameState({ assets: { ...baseAssets(), racks: { ...baseAssets().racks, [RACK_AC1]: makeRack(RACK_AC1, 'AC1', SLOT_AC1, false) } } });
+    const { state: next } = contractsRealModule.tick(state, makeCtx(gs, { tick: 50 }));
+    expect(next.placements[pId]?.suspendedReason).toBe('rackFailed');
+  });
+
+  test('when the breaker resets, the live poll closes the outage and resumes the placement', () => {
+    const { state: opened } = contractWithPlacement(RACK_AC1);
+    const trippedGs = baseGameState({ power: basePower(true) });
+    const { state: suspended } = contractsRealModule.tick(opened, makeCtx(trippedGs, { tick: 100 }));
+
+    const resetGs = baseGameState({ power: basePower(false) });
+    const { state: resumed } = contractsRealModule.tick(suspended, makeCtx(resetGs, { tick: 150 }));
+
+    const pId = placementId('placement-1');
+    expect(resumed.placements[pId]?.suspended).toBe(false);
+    expect(resumed.placements[pId]?.suspendedReason).toBeNull();
+    const contract = Object.values(resumed.active)[0];
+    expect(contract?.outages[0]).toEqual({ placementId: pId, startTick: 100, endTick: 150, slaExempt: false });
+  });
+
+  test('DR-exempt classification: a synthetic slaExempt outage never counts toward breach detection on close (classifier branch, R8)', () => {
+    // Alpha's DR interval list is always empty (selectDrIntervals) so
+    // contracts never opens a DR-exempt outage itself — this exercises the
+    // classifier's OTHER half directly: an outage the reducer is asked to
+    // close that happens to be marked slaExempt (e.g. seeded by a future DR
+    // source) must not count as downtime.
+    const cId = contractId('contract-1');
+    const pId = placementId('placement-1');
+    const exemptOutage: OutageInterval = { placementId: pId, startTick: 0, endTick: null, slaExempt: true };
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ slaUptimePct: 99.0 }),
+      acceptedAtTick: 0,
+      placements: [pId],
+      outages: [exemptOutage],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const placement: Placement = { id: pId, contractId: cId, rackId: RACK_AC1, suspended: true, suspendedReason: 'breakerTrip' };
+    const state: ContractsState = { ...initialContractsState(), active: { [cId]: contract }, placements: { [pId]: placement } };
+
+    const { state: next } = contractsRealModule.tick(state, makeCtx(baseGameState({ power: basePower(false) }), { tick: 1000 }));
+    expect(next.active[cId]?.breaches).toBe(0); // the closed outage was exempt — no breach recorded despite 1000 ticks of "downtime"
+  });
+});
+
+describe('tick — SLA breach on outage close: penalty (1st) vs. repeat cancellation (2nd)', () => {
+  function healthyContractWithOpenOutage(startTick: number): { state: ContractsState; contractId: ReturnType<typeof contractId>; placementId: ReturnType<typeof placementId> } {
+    const cId = contractId('contract-1');
+    const pId = placementId('placement-1');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ slaUptimePct: 99.0 }),
+      acceptedAtTick: 0,
+      placements: [pId],
+      outages: [{ placementId: pId, startTick, endTick: null, slaExempt: false }],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const placement: Placement = { id: pId, contractId: cId, rackId: RACK_AC1, suspended: true, suspendedReason: 'breakerTrip' };
+    return { state: { ...initialContractsState(), active: { [cId]: contract }, placements: { [pId]: placement } }, contractId: cId, placementId: pId };
+  }
+
+  test('first breach: increments breaches, does not cancel — revenue penalty is a live selector concern (note 3)', () => {
+    const { state, contractId: cId } = healthyContractWithOpenOutage(0);
+    // A long outage (way beyond the 99% target over the trailing window) that closes at tick 100000 — a clear breach.
+    const { state: next, events } = contractsRealModule.tick(state, makeCtx(baseGameState({ power: basePower(false) }), { tick: 100_000 }));
+
+    expect(next.active[cId]?.breaches).toBe(1);
+    expect(next.active[cId]?.cancelled).toBe(false);
+    expect(events).toEqual([]);
+  });
+
+  test('repeat (2nd) breach: cancels, capped rep hit, contract.slaBreached + incident.recorded in one array', () => {
+    const repSite: ContractsState['repPoints'] = { [SITE_A]: 50 };
+    let { state } = healthyContractWithOpenOutage(0);
+    state = { ...state, repPoints: repSite };
+    const contract = state.active[contractId('contract-1')];
+    if (!contract) throw new Error('setup');
+    state = { ...state, active: { ...state.active, [contract.id]: { ...contract, breaches: 1 } } }; // already breached once
+
+    const gs = baseGameState({ power: basePower(false) });
+    const { state: next, events } = contractsRealModule.tick(state, makeCtx(gs, { tick: 100_000 }));
+
+    expect(next.active[contractId('contract-1')]).toBeUndefined(); // closed out of active
+    expect(next.repPoints[SITE_A]).toBe(50 - BALANCE.sla.repLossCapPerEvent);
+    expect(events).toEqual([
+      { kind: 'contract.slaBreached', contractId: contractId('contract-1'), siteId: SITE_A },
+      { kind: 'incident.recorded', siteId: SITE_A, incidentKind: 'contract.slaBreached', severity: 'breach', refId: contractId('contract-1'), atTick: 100_000 },
+    ]);
+  });
+
+  test('rep loss is capped: starting rep below the cap never goes negative', () => {
+    let { state } = healthyContractWithOpenOutage(0);
+    state = { ...state, repPoints: { [SITE_A]: 5 } }; // below repLossCapPerEvent (10)
+    const contract = state.active[contractId('contract-1')];
+    if (!contract) throw new Error('setup');
+    state = { ...state, active: { ...state.active, [contract.id]: { ...contract, breaches: 1 } } };
+
+    const { state: next } = contractsRealModule.tick(state, makeCtx(baseGameState({ power: basePower(false) }), { tick: 100_000 }));
+    expect(next.repPoints[SITE_A]).toBe(0); // clamped, never negative
+  });
+
+  // Review-round regression (post-T4.2): a 2-placement contract (every
+  // anchor has 2) whose placements suspend and resume TOGETHER on a shared
+  // cause (one row-breaker trip covering both racks) must evaluate breach
+  // ONCE, not once per closing placement — the bug this guards against
+  // jumped 0->2 breaches in a single tick, firing repeat-breach
+  // cancellation instantly and skipping the first-breach grace entirely.
+  test('a 2-placement contract whose placements suspend+resume together (same trip/restore ticks) increments breaches exactly once, no cancellation', () => {
+    const cId = contractId('anchor-pair-1');
+    const pIdA = placementId('anchor-pair-placement-a');
+    const pIdB = placementId('anchor-pair-placement-b');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ workloadClass: 'gpu', requiredTier: 'G1', slaUptimePct: 99.0 }),
+      acceptedAtTick: 0,
+      placements: [pIdA, pIdB],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: 'standard',
+      anchorBonusStars: 3,
+      anchorSignedTier: 'G1',
+    };
+    const placementA: Placement = { id: pIdA, contractId: cId, rackId: RACK_G1, suspended: false, suspendedReason: null };
+    const placementB: Placement = { id: pIdB, contractId: cId, rackId: RACK_G1_B, suspended: false, suspendedReason: null };
+    let state: ContractsState = { ...initialContractsState(), active: { [cId]: contract }, placements: { [pIdA]: placementA, [pIdB]: placementB } };
+
+    // RACK_G1 and RACK_G1_B share ROW_A (baseTopology) — one row-breaker
+    // trip suspends both placements in the same tick() call, and resetting
+    // it resumes both in the same tick() call too.
+    const trippedGs = baseGameState({ power: basePower(true) });
+    state = contractsRealModule.tick(state, makeCtx(trippedGs, { tick: 0 })).state;
+    expect(state.active[cId]?.outages).toHaveLength(2); // both opened together
+
+    // A long-enough outage (well beyond the 99% target over the trailing
+    // window) that both placements' outages close in the SAME tick() call.
+    const restoredGs = baseGameState({ power: basePower(false) });
+    const { state: resumed, events } = contractsRealModule.tick(state, makeCtx(restoredGs, { tick: 100_000 }));
+
+    expect(resumed.active[cId]?.breaches).toBe(1); // exactly 1, not 2
+    expect(resumed.active[cId]?.cancelled).toBe(false);
+    expect(resumed.active[cId]).toBeDefined(); // still active — not cancelled/removed
+    expect(events).toEqual([]); // no repeat-breach siblings — first breach is silent (live revenue penalty only)
+  });
+});
+
+describe('computeUptimePct — overlapping intervals are unioned, not summed (review-round regression)', () => {
+  test('two placements\' outages covering the identical window count as ONE window of downtime, not double', () => {
+    const now = 1000;
+    const singleOutage: OutageInterval[] = [{ placementId: placementId('p1'), startTick: 0, endTick: 500, slaExempt: false }];
+    const duplicatedOverlap: OutageInterval[] = [
+      { placementId: placementId('p1'), startTick: 0, endTick: 500, slaExempt: false },
+      { placementId: placementId('p2'), startTick: 0, endTick: 500, slaExempt: false }, // identical window, different placement
+    ];
+
+    const singleUptime = computeUptimePct(singleOutage, now);
+    const duplicatedUptime = computeUptimePct(duplicatedOverlap, now);
+
+    expect(duplicatedUptime).toBe(singleUptime); // union, not sum — a raw sum would halve uptime again
+    expect(singleUptime).toBeCloseTo(50); // 500 downtime / 1000 window
+  });
+
+  test('partially overlapping intervals merge to their union span, not their combined length', () => {
+    const now = 1000;
+    // [0,300) and [200,500) overlap on [200,300) — union is [0,500) = 500
+    // ticks; a raw sum would (incorrectly) count 300 + 300 = 600.
+    const overlapping: OutageInterval[] = [
+      { placementId: placementId('p1'), startTick: 0, endTick: 300, slaExempt: false },
+      { placementId: placementId('p2'), startTick: 200, endTick: 500, slaExempt: false },
+    ];
+    expect(computeUptimePct(overlapping, now)).toBeCloseTo(50); // (1000 - 500) / 1000 * 100
+  });
+
+  test('non-overlapping intervals still sum normally', () => {
+    const now = 1000;
+    const disjoint: OutageInterval[] = [
+      { placementId: placementId('p1'), startTick: 0, endTick: 100, slaExempt: false },
+      { placementId: placementId('p2'), startTick: 200, endTick: 300, slaExempt: false },
+    ];
+    expect(computeUptimePct(disjoint, now)).toBeCloseTo(80); // (1000 - 200) / 1000 * 100
+  });
+});
+
+describe('tick — rep accrual (1 pt / active-clean-rack-day) at day boundaries', () => {
+  function twoCleanPlacementsAtSite(): ContractsState {
+    const c1: ActiveContract = {
+      id: contractId('c1'),
+      offer: makeOffer(),
+      acceptedAtTick: 0,
+      placements: [placementId('p1')],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const c2: ActiveContract = {
+      id: contractId('c2'),
+      offer: makeOffer({ workloadClass: 'gpu', requiredTier: 'G1' }),
+      acceptedAtTick: 0,
+      placements: [placementId('p2')],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const p1: Placement = { id: placementId('p1'), contractId: c1.id, rackId: RACK_AC1, suspended: false, suspendedReason: null };
+    const p2: Placement = { id: placementId('p2'), contractId: c2.id, rackId: RACK_G1, suspended: false, suspendedReason: null };
+    return { ...initialContractsState(), active: { [c1.id]: c1, [c2.id]: c2 }, placements: { [p1.id]: p1, [p2.id]: p2 } };
+  }
+
+  test('exactly activeCleanRacks × 1 accrues at the day boundary; nothing accrues before it', () => {
+    const gs = baseGameState();
+    const state = twoCleanPlacementsAtSite();
+
+    const seeded = contractsRealModule.tick(state, makeCtx(gs, { tick: 0 })).state; // seeds nextRepAccrualTick = TICKS_PER_DAY
+    expect(seeded.repPoints[SITE_A] ?? 0).toBe(0);
+
+    const beforeBoundary = contractsRealModule.tick(seeded, makeCtx(gs, { tick: TICKS_PER_DAY - 1 })).state;
+    expect(beforeBoundary.repPoints[SITE_A] ?? 0).toBe(0);
+
+    const atBoundary = contractsRealModule.tick(beforeBoundary, makeCtx(gs, { tick: TICKS_PER_DAY })).state;
+    expect(atBoundary.repPoints[SITE_A]).toBe(2); // 2 active clean racks × 1
+  });
+
+  test('a suspended placement does not count toward accrual', () => {
+    // Both fixture racks share ROW_A, so tripping its breaker suspends both
+    // placements at once — a clean way to assert "0 clean racks -> 0
+    // accrual" without needing a second, untripped row.
+    const gs = baseGameState({ power: basePower(true) });
+    let state = twoCleanPlacementsAtSite();
+    state = contractsRealModule.tick(state, makeCtx(gs, { tick: 0 })).state;
+    state = contractsRealModule.tick(state, makeCtx(gs, { tick: TICKS_PER_DAY - 1 })).state;
+    const atBoundary = contractsRealModule.tick(state, makeCtx(gs, { tick: TICKS_PER_DAY })).state;
+    expect(atBoundary.repPoints[SITE_A] ?? 0).toBe(0);
+  });
+});
+
+describe('applyAction contract.buyout (§3.7 voluntary exit)', () => {
+  test('cash cost + a small rep hit strictly less than the breach cap; contract closes as boughtOut', () => {
+    const cId = contractId('contract-1');
+    const pId = placementId('placement-1');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ ratePerHourCents: 10_000 }),
+      acceptedAtTick: 0,
+      placements: [pId],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const placement: Placement = { id: pId, contractId: cId, rackId: RACK_AC1, suspended: false, suspendedReason: null };
+    const state: ContractsState = { ...initialContractsState(), active: { [cId]: contract }, placements: { [pId]: placement }, repPoints: { [SITE_A]: 50 } };
+
+    const { state: next, events } = contractsRealModule.applyAction(state, { kind: 'contract.buyout', contractId: cId }, makeCtx(baseGameState(), { tick: 10 }));
+
+    expect(next.active[cId]).toBeUndefined();
+    expect(next.placements[pId]).toBeUndefined();
+    expect(next.history[0]).toMatchObject({ contractId: cId, outcome: 'boughtOut' });
+
+    const repLoss = 50 - (next.repPoints[SITE_A] ?? 0);
+    expect(repLoss).toBeGreaterThan(0);
+    expect(repLoss).toBeLessThan(BALANCE.sla.repLossCapPerEvent); // "small rep hit < breach hit"
+
+    expect(events).toHaveLength(1);
+    const event = events[0];
+    expect(event?.kind).toBe('economy.spendRequested');
+    if (event?.kind === 'economy.spendRequested') {
+      expect(event.amountCents).toBeGreaterThan(0);
+      expect(event.category).toBe('contractors');
+      expect(event.refId).toBe(cId);
+    }
+  });
+});
+
+describe('applyAction anchor.sign (§5.1)', () => {
+  function twoFreeG1Racks(): GameState {
+    return baseGameState({
+      assets: {
+        ...baseAssets(),
+        racks: {
+          [RACK_G1]: makeRack(RACK_G1, 'G1', SLOT_G1),
+          [RACK_G1_B]: makeRack(RACK_G1_B, 'G1', SLOT_G1_B),
+        },
+      },
+    });
+  }
+
+  test('signs successfully with 2 dedicated G1+ racks: records variant, anchorSignedTier, initial anchorBonusStars 3', () => {
+    const gs = twoFreeG1Racks();
+    const action = { kind: 'anchor.sign' as const, siteId: SITE_A, variant: 'premium' as const, rackIds: [RACK_G1, RACK_G1_B] as [typeof RACK_G1, typeof RACK_G1_B] };
+    const { state: next } = contractsRealModule.applyAction(initialContractsState(), action, makeCtx(gs, { tick: 5 }));
+
+    const contracts = Object.values(next.active);
+    expect(contracts).toHaveLength(1);
+    const contract = contracts[0];
+    expect(contract?.anchorVariant).toBe('premium');
+    expect(contract?.anchorSignedTier).toBe('G1');
+    expect(contract?.anchorBonusStars).toBe(3);
+    expect(contract?.placements).toHaveLength(2);
+    expect(next.anchorSlot[SITE_A]).toBe(contract?.id);
+  });
+
+  test('rejected without 2 dedicated top-tier (G1+) racks — an AC1 pair fails', () => {
+    const gs = baseGameState({ assets: { ...baseAssets(), racks: { [RACK_AC1]: makeRack(RACK_AC1, 'AC1', SLOT_AC1), [RACK_G1]: makeRack(RACK_G1, 'AC1', SLOT_G1) } } });
+    const action = { kind: 'anchor.sign' as const, siteId: SITE_A, variant: 'premium' as const, rackIds: [RACK_AC1, RACK_G1] as [typeof RACK_AC1, typeof RACK_G1] };
+    const state = initialContractsState();
+    const { state: next } = contractsRealModule.applyAction(state, action, makeCtx(gs));
+    expect(next).toBe(state);
+  });
+
+  test('rejected when the racks are not dedicated (one already carries a placement)', () => {
+    const gs = twoFreeG1Racks();
+    const existingPlacement: Placement = { id: placementId('existing'), contractId: contractId('other'), rackId: RACK_G1, suspended: false, suspendedReason: null };
+    const existingContract: ActiveContract = {
+      id: contractId('other'),
+      offer: makeOffer({ workloadClass: 'gpu', requiredTier: 'G1' }),
+      acceptedAtTick: 0,
+      placements: [existingPlacement.id],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const state: ContractsState = { ...initialContractsState(), active: { [existingContract.id]: existingContract }, placements: { [existingPlacement.id]: existingPlacement } };
+
+    const action = { kind: 'anchor.sign' as const, siteId: SITE_A, variant: 'standard' as const, rackIds: [RACK_G1, RACK_G1_B] as [typeof RACK_G1, typeof RACK_G1_B] };
+    const { state: next } = contractsRealModule.applyAction(state, action, makeCtx(gs));
+    expect(next).toBe(state);
+  });
+
+  test('rejected when the site\'s anchor slot is already filled', () => {
+    const gs = twoFreeG1Racks();
+    const state: ContractsState = { ...initialContractsState(), anchorSlot: { [SITE_A]: contractId('existing-anchor') } };
+    const action = { kind: 'anchor.sign' as const, siteId: SITE_A, variant: 'premium' as const, rackIds: [RACK_G1, RACK_G1_B] as [typeof RACK_G1, typeof RACK_G1_B] };
+    const { state: next } = contractsRealModule.applyAction(state, action, makeCtx(gs));
+    expect(next).toBe(state);
+  });
+});
+
+describe('applyAction anchor.renew (§5.1 round-8 gating)', () => {
+  function anchorContract(anchorSignedTier: 'G1' | 'G2' | 'L1', anchorBonusStars: 3 | 4 | 5, rackTier: 'G1' | 'G2' | 'L1'): { state: ContractsState; contractId: ReturnType<typeof contractId> } {
+    const cId = contractId('anchor-1');
+    const pId = placementId('anchor-p1');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ workloadClass: 'gpu', requiredTier: anchorSignedTier, anchor: true }),
+      acceptedAtTick: 0,
+      placements: [pId],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: 'standard',
+      anchorBonusStars,
+      anchorSignedTier,
+    };
+    const placement: Placement = { id: pId, contractId: cId, rackId: RACK_G1, suspended: false, suspendedReason: null };
+    void rackTier;
+    return { state: { ...initialContractsState(), active: { [cId]: contract }, placements: { [pId]: placement } }, contractId: cId };
+  }
+
+  function gsWithRackTier(tier: 'G1' | 'G2' | 'L1'): GameState {
+    return baseGameState({ assets: { ...baseAssets(), racks: { [RACK_G1]: makeRack(RACK_G1, tier, SLOT_G1) } } });
+  }
+
+  test('rejected at 4★ rep with only a G1 pair', () => {
+    const { state, contractId: cId } = anchorContract('G1', 3, 'G1');
+    const withRep = { ...state, repPoints: { [SITE_A]: BALANCE.reputation.starThresholds[4] } }; // 4★
+    const { state: next } = contractsRealModule.applyAction(withRep, { kind: 'anchor.renew', contractId: cId }, makeCtx(gsWithRackTier('G1')));
+    expect(next.active[cId]?.anchorBonusStars).toBe(3); // unchanged
+  });
+
+  test('accepted with a G2+ pair: steps anchorBonusStars 3 → 4', () => {
+    const { state, contractId: cId } = anchorContract('G1', 3, 'G1');
+    const withRep = { ...state, repPoints: { [SITE_A]: BALANCE.reputation.starThresholds[4] } };
+    const { state: next } = contractsRealModule.applyAction(withRep, { kind: 'anchor.renew', contractId: cId }, makeCtx(gsWithRackTier('G2')));
+    expect(next.active[cId]?.anchorBonusStars).toBe(4);
+  });
+
+  test('rejected at 5★ rep without an L1 pair (G2 pair caps out at 4★)', () => {
+    const { state, contractId: cId } = anchorContract('G1', 4, 'G1');
+    const withRep = { ...state, repPoints: { [SITE_A]: BALANCE.reputation.starThresholds[5] } }; // 5★
+    const { state: next } = contractsRealModule.applyAction(withRep, { kind: 'anchor.renew', contractId: cId }, makeCtx(gsWithRackTier('G2')));
+    expect(next.active[cId]?.anchorBonusStars).toBe(4); // capped by pair tier, not rep
+  });
+
+  test('accepted with an L1 pair at 5★ rep: steps to 5', () => {
+    const { state, contractId: cId } = anchorContract('G1', 4, 'G1');
+    const withRep = { ...state, repPoints: { [SITE_A]: BALANCE.reputation.starThresholds[5] } };
+    const { state: next } = contractsRealModule.applyAction(withRep, { kind: 'anchor.renew', contractId: cId }, makeCtx(gsWithRackTier('L1')));
+    expect(next.active[cId]?.anchorBonusStars).toBe(5);
+  });
+});
+
+describe('§5.1 round-8 no-auto-scale regression: rep climbing alone never changes anchorBonusStars', () => {
+  test('anchorBonusStars is untouched by tick() regardless of how high repPoints climbs', () => {
+    const cId = contractId('anchor-1');
+    const pId = placementId('anchor-p1');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ workloadClass: 'gpu', requiredTier: 'G1', anchor: true }),
+      acceptedAtTick: 0,
+      placements: [pId],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: 'premium',
+      anchorBonusStars: 3,
+      anchorSignedTier: 'G1',
+    };
+    const placement: Placement = { id: pId, contractId: cId, rackId: RACK_G1, suspended: false, suspendedReason: null };
+    const state: ContractsState = { ...initialContractsState(), active: { [cId]: contract }, placements: { [pId]: placement }, repPoints: { [SITE_A]: 500 } };
+
+    const { state: next } = contractsRealModule.tick(state, makeCtx(baseGameState({ assets: { ...baseAssets(), racks: { [RACK_G1]: makeRack(RACK_G1, 'L1', SLOT_G1) } } }), { tick: 1 }));
+    expect(next.active[cId]?.anchorBonusStars).toBe(3); // only anchor.renew moves this — tick() never does
+  });
+});
+
+describe('history retention (§5.5, 100-entry rolling window)', () => {
+  test('pushing a 101st history entry drops the oldest, keeping exactly 100', () => {
+    // history is newest-first (pushHistory prepends) — index 0 is the most
+    // recently closed of the pre-existing 100 (closedAtTick 99, descending
+    // to closedAtTick 0 at the end, the true oldest, which the 101st push
+    // must evict).
+    const history = Array.from({ length: BALANCE.retention.contracts }, (_, i) => ({
+      contractId: contractId(`old-${String(BALANCE.retention.contracts - 1 - i)}`),
+      archetype: 'inference' as const,
+      outcome: 'completed' as const,
+      closedAtTick: BALANCE.retention.contracts - 1 - i,
+      lifetimeRevenueCents: 0,
+      breaches: 0,
+    }));
+    const cId = contractId('contract-new');
+    const pId = placementId('placement-new');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer(),
+      acceptedAtTick: 0,
+      placements: [pId],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const placement: Placement = { id: pId, contractId: cId, rackId: RACK_AC1, suspended: false, suspendedReason: null };
+    const state: ContractsState = { ...initialContractsState(), active: { [cId]: contract }, placements: { [pId]: placement }, history };
+
+    const { state: next } = contractsRealModule.applyAction(state, { kind: 'contract.buyout', contractId: cId }, makeCtx(baseGameState(), { tick: 999 }));
+
+    expect(next.history).toHaveLength(BALANCE.retention.contracts);
+    expect(next.history[0]).toMatchObject({ contractId: cId }); // newest first
+    expect(next.history.some((h) => h.contractId === contractId('old-0'))).toBe(false); // oldest dropped
+  });
+});
+
+describe('applyEvent contracts.placementResumed', () => {
+  test('un-suspends the placement and closes its open outage', () => {
+    const cId = contractId('contract-1');
+    const pId = placementId('placement-1');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer(),
+      acceptedAtTick: 0,
+      placements: [pId],
+      outages: [{ placementId: pId, startTick: 10, endTick: null, slaExempt: false }],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const placement: Placement = { id: pId, contractId: cId, rackId: RACK_AC1, suspended: true, suspendedReason: 'rackFailed' };
+    const state: ContractsState = { ...initialContractsState(), active: { [cId]: contract }, placements: { [pId]: placement } };
+
+    const event: DomainEvent = { kind: 'contracts.placementResumed', placementId: pId };
+    const { state: next, events } = contractsRealModule.applyEvent(state, event, makeCtx(baseGameState(), { tick: 50 }));
+
+    expect(next.placements[pId]?.suspended).toBe(false);
+    expect(next.active[cId]?.outages[0]?.endTick).toBe(50);
+    expect(events).toEqual([]);
+    // Round-2: closing NEVER evaluates breach inline — it only queues the
+    // contract for tick()'s next step-4 pass (see closeOutage's comment).
+    expect(next.pendingBreachEvaluation).toEqual([cId]);
+  });
+
+  test('is a no-op (idempotent) for an unknown or already-resumed placement', () => {
+    const state = initialContractsState();
+    const { state: next } = contractsRealModule.applyEvent(state, { kind: 'contracts.placementResumed', placementId: placementId('nope') }, makeCtx(baseGameState()));
+    expect(next).toBe(state);
+  });
+
+  test('any other event kind is a no-op', () => {
+    const state = initialContractsState();
+    const { state: next, events } = contractsRealModule.applyEvent(state, { kind: 'milestone.reached', milestone: 'firstRackPost' }, makeCtx(baseGameState()));
+    expect(next).toBe(state);
+    expect(events).toEqual([]);
+  });
+
+  // Round-2 regression (re-review finding): the SAME double-count bug round
+  // 1 fixed for tick()'s live-poll path is reachable via a SECOND path —
+  // applyEvent(contracts.placementResumed) dispatched once per event during
+  // settle(). Two staff completing repairs on the same anchor's 2 racks in
+  // one settle pass produce two placementResumed events for the SAME
+  // contract in that pass; each used to call evaluateBreach inline,
+  // producing an instant 0->2 breach jump (see contracts.ts's file-header
+  // note 4 and evaluateBreach's own comment). Fix: applyEvent never
+  // evaluates breach — it only closes the outage and queues the contract
+  // id (deduplicated) into pendingBreachEvaluation, which tick()'s step 4
+  // drains into its once-per-contract batch on the NEXT tick() call.
+  test('two placementResumed events for the same 2-placement contract in one settle pass: no inline breach evaluation, exactly 1 breach after the next tick(), no cancellation', () => {
+    const cId = contractId('anchor-pair-event-1');
+    const pIdA = placementId('anchor-pair-event-placement-a');
+    const pIdB = placementId('anchor-pair-event-placement-b');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ workloadClass: 'gpu', requiredTier: 'G1', slaUptimePct: 99.0 }),
+      acceptedAtTick: 0,
+      // Both placements have been suspended (open outage) since tick 0 — a
+      // long-enough downtime that closing them will read as unhealthy.
+      placements: [pIdA, pIdB],
+      outages: [
+        { placementId: pIdA, startTick: 0, endTick: null, slaExempt: false },
+        { placementId: pIdB, startTick: 0, endTick: null, slaExempt: false },
+      ],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: 'standard',
+      anchorBonusStars: 3,
+      anchorSignedTier: 'G1',
+    };
+    const placementA: Placement = { id: pIdA, contractId: cId, rackId: RACK_G1, suspended: true, suspendedReason: 'breakerTrip' };
+    const placementB: Placement = { id: pIdB, contractId: cId, rackId: RACK_G1_B, suspended: true, suspendedReason: 'breakerTrip' };
+    const state: ContractsState = { ...initialContractsState(), active: { [cId]: contract }, placements: { [pIdA]: placementA, [pIdB]: placementB } };
+
+    // Power restored — two staff each complete a repair "in the same
+    // settle pass": two separate applyEvent calls at the same tick, second
+    // one built on the first's output state (exactly how settle() folds a
+    // depth-1 event array through a domain's applyEvent sequentially).
+    const restoredGs = baseGameState({ power: basePower(false) });
+    const ctxAtClose = makeCtx(restoredGs, { tick: 100_000 });
+
+    const afterA = contractsRealModule.applyEvent(state, { kind: 'contracts.placementResumed', placementId: pIdA }, ctxAtClose);
+    expect(afterA.events).toEqual([]);
+    expect(afterA.state.active[cId]?.breaches).toBe(0); // no inline evaluation
+    expect(afterA.state.pendingBreachEvaluation).toEqual([cId]);
+
+    const afterB = contractsRealModule.applyEvent(afterA.state, { kind: 'contracts.placementResumed', placementId: pIdB }, ctxAtClose);
+    expect(afterB.events).toEqual([]);
+    expect(afterB.state.active[cId]?.breaches).toBe(0); // still no inline evaluation
+    expect(afterB.state.active[cId]?.cancelled).toBe(false);
+    // Idempotent queuing — second close of the SAME contract doesn't duplicate the id.
+    expect(afterB.state.pendingBreachEvaluation).toEqual([cId]);
+    expect(afterB.state.placements[pIdA]?.suspended).toBe(false);
+    expect(afterB.state.placements[pIdB]?.suspended).toBe(false);
+
+    // tick()'s step 4 drains the queue on its NEXT call (accepted 1-tick
+    // delay) — both placements are already resumed and the rack/breaker
+    // state is healthy, so the live-poll loop itself makes no further
+    // changes; only the drained queue drives evaluation.
+    const { state: afterTick, events: tickEvents } = contractsRealModule.tick(afterB.state, makeCtx(restoredGs, { tick: 100_001 }));
+
+    expect(afterTick.active[cId]?.breaches).toBe(1); // exactly 1, not 2
+    expect(afterTick.active[cId]?.cancelled).toBe(false);
+    expect(afterTick.active[cId]).toBeDefined(); // still active — not cancelled/removed
+    expect(tickEvents).toEqual([]); // first breach is silent (live revenue penalty only)
+    expect(afterTick.pendingBreachEvaluation).toEqual([]); // queue drained and cleared
+  });
+});
+
+describe('advanceContinuous (exact aggregates)', () => {
+  test('accrues rep exactly (days crossed × active-clean-racks) across a multi-day jump', () => {
+    const c1: ActiveContract = {
+      id: contractId('c1'),
+      offer: makeOffer(),
+      acceptedAtTick: 0,
+      placements: [placementId('p1')],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const p1: Placement = { id: placementId('p1'), contractId: c1.id, rackId: RACK_AC1, suspended: false, suspendedReason: null };
+    let state: ContractsState = { ...initialContractsState(), active: { [c1.id]: c1 }, placements: { [p1.id]: p1 } };
+    state = contractsRealModule.tick(state, makeCtx(baseGameState(), { tick: 0 })).state; // seeds nextRepAccrualTick = TICKS_PER_DAY
+
+    const jumped = contractsRealModule.advanceContinuous(state, 0, 3 * TICKS_PER_DAY, makeCtx(baseGameState()));
+    expect(jumped.repPoints[SITE_A]).toBe(3); // 3 days × 1 clean rack
+    expect(jumped.nextRepAccrualTick).toBeGreaterThan(3 * TICKS_PER_DAY);
+  });
+
+  test('removes offers that expire within the jumped range', () => {
+    const offer = makeOffer({ expiresAtTick: 1000 });
+    const state: ContractsState = { ...initialContractsState(), board: { [offer.id]: offer } };
+    const jumped = contractsRealModule.advanceContinuous(state, 0, 2000, makeCtx(baseGameState()));
+    expect(jumped.board[offer.id]).toBeUndefined();
+  });
+
+  test('a no-op range (toTick <= fromTick) returns the exact same reference', () => {
+    const state = initialContractsState();
+    expect(contractsRealModule.advanceContinuous(state, 100, 100, makeCtx(baseGameState()))).toBe(state);
+    expect(contractsRealModule.advanceContinuous(state, 100, 50, makeCtx(baseGameState()))).toBe(state);
+  });
+});
+
+describe('nextScheduledEventTick', () => {
+  test('returns null when there is nothing scheduled', () => {
+    expect(contractsRealModule.nextScheduledEventTick(initialContractsState())).toBeNull();
+  });
+
+  test('is the minimum of offer expiry, board refresh, fixed-term completion, and rep-accrual candidates (+1 each — see the function\'s own comment)', () => {
+    const offer = makeOffer({ expiresAtTick: 9000 });
+    const fixedTermContract: ActiveContract = {
+      id: contractId('fixed'),
+      offer: makeOffer({ durationTicks: 500 }),
+      acceptedAtTick: 100, // completes at 600
+      placements: [],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const state: ContractsState = {
+      ...initialContractsState(),
+      board: { [offer.id]: offer },
+      active: { [fixedTermContract.id]: fixedTermContract },
+      nextBoardRefreshTick: { [SITE_A]: 3000 },
+      nextRepAccrualTick: 400,
+    };
+    // candidates: 9000, 600, 3000, 400 -> min is 400 -> +1 = 401
+    expect(contractsRealModule.nextScheduledEventTick(state)).toBe(401);
+  });
+
+  test('a cancelled fixed-term contract is never a candidate', () => {
+    const contract: ActiveContract = {
+      id: contractId('cancelled'),
+      offer: makeOffer({ durationTicks: 10 }),
+      acceptedAtTick: 0,
+      placements: [],
+      outages: [],
+      breaches: 2,
+      cancelled: true,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const state: ContractsState = { ...initialContractsState(), active: { [contract.id]: contract } };
+    expect(contractsRealModule.nextScheduledEventTick(state)).toBeNull();
+  });
+});
+
+// Sanity check that hashRoll itself is imported/used correctly by the
+// generator (guards against a silently-broken import breaking determinism
+// without any test noticing).
+describe('hashRoll sanity', () => {
+  test('is a pure function of its 4 args, in [0, 1)', () => {
+    const a = hashRoll('seed', 'entity', 'purpose', 0);
+    const b = hashRoll('seed', 'entity', 'purpose', 0);
+    expect(a).toBe(b);
+    expect(a).toBeGreaterThanOrEqual(0);
+    expect(a).toBeLessThan(1);
+  });
+});

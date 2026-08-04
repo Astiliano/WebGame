@@ -47,16 +47,17 @@ describe('modules registry', () => {
   });
 
   // verdigris (T1.5), topology (T1.2), assets (T1.4), power (T2.2),
-  // thermal (T2.3), economy (T4.3), workforce (T3.2), and progression (T6.3)
-  // are real — their modules are no longer identity (each interprets its own
-  // real action kind(s) and/or polls other domains' selectors every tick;
-  // calling them with `undefined as never` the way this generic pass does
-  // for the remaining all-`never`/stub domains is not a valid exercise).
-  // Their real behavior is covered by their own domain test files; this loop
-  // runs over the domains still on their F7 stub module.
+  // thermal (T2.3), economy (T4.3), workforce (T3.2), progression (T6.3),
+  // contracts (T4.2), and incidents (T4.4) are real — their modules are no
+  // longer identity (each interprets its own real action kind(s) and/or
+  // polls other domains' selectors every tick; calling them with
+  // `undefined as never` the way this generic pass does for the remaining
+  // all-`never`/stub domains is not a valid exercise). Their real behavior
+  // is covered by their own domain test files; this loop runs over the
+  // domains still on their F7 stub module.
   const REAL_DOMAINS = new Set<DomainKey>([
     'verdigris', 'topology', 'assets', 'power', 'thermal',
-    'economy', 'workforce', 'progression',
+    'economy', 'workforce', 'progression', 'contracts', 'incidents',
   ]);
   const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => !REAL_DOMAINS.has(key));
 
@@ -217,6 +218,47 @@ describe('modules registry', () => {
     expect(mod.nextScheduledEventTick(stubOnlyState.progression)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.progression, 0, 100, ctx)).toBe(stubOnlyState.progression);
   });
+
+  test('contracts module is real: the very first tick seeds nextRepAccrualTick (not identity), but a second tick with nothing else to do is', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.contracts;
+
+    // stubOnlyState.contracts starts with nextRepAccrualTick: null
+    // (task-T4.1-brief.md/task-T4.2-brief.md) — tick() seeds it to a real
+    // absolute due-tick on the very first call regardless of whether
+    // anything else is present, so — unlike verdigris/topology/economy/
+    // workforce/assets/progression above — the FIRST call is a genuine
+    // state change, not an identity no-op. A second call against the
+    // now-seeded state, still with no board/placements, has nothing left to
+    // do and IS identity. The rest of the real behavior (board refresh,
+    // SLA/outages, anchor mechanics) is exercised against realistic
+    // fixtures in src/core/domains/contracts.test.ts.
+    const first = mod.tick(stubOnlyState.contracts, ctx);
+    expect(first.state).not.toBe(stubOnlyState.contracts);
+    expect(first.state.nextRepAccrualTick).not.toBeNull();
+    expect(first.events).toEqual([]);
+
+    const second = mod.tick(first.state, ctx);
+    expect(second.state).toBe(first.state);
+    expect(second.events).toEqual([]);
+  });
+
+  test('incidents module is real: identity on an empty feed, but not the same function as the stub', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.incidents;
+
+    // stubOnlyState.incidents has an empty feed (initialIncidentsState,
+    // task-T4.4-brief.md) — with nothing in the feed, tick()'s selector-poll
+    // auto-clear has nothing to check and legitimately returns the same
+    // reference. The real behavior (dedupe, auto-clear, ack/snooze,
+    // retention) is exercised against realistic fixtures in
+    // src/core/domains/incidents.test.ts.
+    const tickResult = mod.tick(stubOnlyState.incidents, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.incidents);
+    expect(tickResult.events).toEqual([]);
+    expect(mod.nextScheduledEventTick(stubOnlyState.incidents)).toBeNull();
+    expect(mod.advanceContinuous(stubOnlyState.incidents, 0, 100, ctx)).toBe(stubOnlyState.incidents);
+  });
 });
 
 describe('makeTickContext', () => {
@@ -292,8 +334,13 @@ describe('ACTION_OWNER (arch §2.4)', () => {
     expect(ACTION_OWNER['budget.setEnvelope']).toBe('economy');
   });
 
-  test('has exactly 22 entries (5 topology + 1 verdigris + 4 assets + 5 workforce + 5 contracts + 1 power + 1 economy)', () => {
-    expect(Object.keys(ACTION_OWNER)).toHaveLength(22);
+  test('incidents region routes both real kinds to incidents (T4.4)', () => {
+    expect(ACTION_OWNER['incident.acknowledge']).toBe('incidents');
+    expect(ACTION_OWNER['incident.snooze']).toBe('incidents');
+  });
+
+  test('has exactly 24 entries (5 topology + 1 verdigris + 4 assets + 5 workforce + 5 contracts + 1 power + 1 economy + 2 incidents)', () => {
+    expect(Object.keys(ACTION_OWNER)).toHaveLength(24);
   });
 });
 
@@ -355,9 +402,15 @@ describe('minimal tick() (T5.1 stands up the real pipeline)', () => {
     expect(next.meta.tick).toBe(stubOnlyState.meta.tick + 1);
     expect(next.meta.seed).toBe(stubOnlyState.meta.seed);
     expect(next.meta.saveVersion).toBe(stubOnlyState.meta.saveVersion);
-    for (const key of DOMAIN_ORDER) {
+    // contracts is excluded: its very first tick() call seeds
+    // nextRepAccrualTick from null to a real due-tick regardless of state
+    // shape (task-T4.2-brief.md) — a genuine, expected change, covered by
+    // its own dedicated test above ("contracts module is real").
+    for (const key of DOMAIN_ORDER.filter((k) => k !== 'contracts')) {
       expect(next[key]).toBe(stubOnlyState[key]);
     }
+    expect(next.contracts).not.toBe(stubOnlyState.contracts);
+    expect(next.contracts.nextRepAccrualTick).not.toBeNull();
   });
 });
 
