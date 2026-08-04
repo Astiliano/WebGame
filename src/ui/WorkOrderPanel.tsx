@@ -8,7 +8,7 @@ import { selectQueueForSite } from '@core/selectors/workforce';
 import type { SiteId, StaffId } from '@core/ids';
 import type { StaffMember, WorkOrder } from '@core/domains/workforce';
 import type { GameState } from '@core/types';
-import { spendAuthLabel, workOrderKindLabel } from './format';
+import { spendAuthLabel, staffRoleLabel, workOrderKindLabel } from './format';
 import { useGameSelector } from './store/GameStore';
 
 interface WorkOrderPanelData {
@@ -20,9 +20,20 @@ function selectWorkOrderPanelData(s: GameState, siteId: SiteId): WorkOrderPanelD
   return { orders: selectQueueForSite(s, siteId), staff: s.workforce.staff };
 }
 
+// B6.1 fix round 1 (coordinator finding): reads the claimant's ROLE via
+// format.ts, never `StaffMember.name` directly — workforce.ts's real
+// staff.hire action names a hire `${ROLE_LABEL[role]} ${id}`, embedding the
+// raw staff id (`Technician staff-technician-1`), which rendered here
+// verbatim would leak a machine id straight into the Work Orders tab (the
+// exact regression noMachineIds.test.tsx's own hired-claimant case now
+// guards against). The alpha fixture's hand-authored founder ('Founder')
+// happens to read identically either way (staffRoleLabel('founder') ===
+// 'Founder'), so this is a behavior-preserving fix for every pre-existing
+// fixture/test, not just a leak patch for the new hired-staff case.
 function claimedByName(data: WorkOrderPanelData, order: WorkOrder): string {
   if (order.claimedBy === null) return 'Unclaimed';
-  return data.staff[order.claimedBy]?.name ?? 'Unclaimed';
+  const member = data.staff[order.claimedBy];
+  return member ? staffRoleLabel(member.role) : 'Unclaimed';
 }
 
 export function WorkOrderPanel({ siteId }: { siteId: SiteId }) {

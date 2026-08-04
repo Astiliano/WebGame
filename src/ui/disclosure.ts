@@ -4,11 +4,19 @@
 // rule, rather than each re-deriving its own gating logic.
 import type { GameState } from '@core/types';
 
-// StaffPanel appears at first-hire unlock (design §6.1) — alpha ships
-// founder-only labor (global-constraints.md), so this reads false against
-// every alpha-reachable fixture; real once a track 3+ hire lands.
+// StaffPanel is visible from game start in Beta (task-B6.1-brief.md, design
+// §6.1): hiring is now a day-1 capability, not an unlock — the alpha-era
+// "appears at first-hire" language above described the alpha's founder-only
+// no-hiring world (global-constraints.md), where this predicate could never
+// actually flip true. Still a genuinely DERIVED predicate reading
+// GameState, not a bare `true` flag (contrast showPUEChip below, which is
+// truly exempt from progressive disclosure) — it reads true once ANY staff
+// record exists, which is every reachable state from new-game.ts's own
+// founder seed onward (a fresh game always seeds the founder). Only a
+// synthetic staff-less fixture (stubOnlyState) — never produced by real
+// play — still reads false.
 export function showStaffPanel(s: GameState): boolean {
-  return Object.values(s.workforce.staff).some((member) => member.role !== 'founder');
+  return Object.keys(s.workforce.staff).length > 0;
 }
 
 // Top bar is EXEMPT from progressive disclosure (design §6.6): "always

@@ -10,6 +10,7 @@ import {
   FIXTURE_SITE_ID,
   workforceRealisticFixture,
 } from '@core/domains/__fixtures__/workforce.realistic';
+import { staffId } from '@core/ids';
 import { createStore } from './store/GameStore';
 import { buildTestState } from './testFixtures';
 import { WorkOrderPanel } from './WorkOrderPanel';
@@ -38,6 +39,43 @@ describe('WorkOrderPanel', () => {
 
     expect(screen.getByTestId(`work-order-claimed-${FIXTURE_JOB_REPAIR_ANCHOR_ID}`).textContent).toBe('Founder');
     expect(screen.getByTestId(`work-order-claimed-${FIXTURE_JOB_INSTALL_ID}`).textContent).toBe('Unclaimed');
+  });
+
+  // B6.1 fix round 1 (coordinator finding): a HIRED (non-founder) claimant
+  // is the case that actually exercises the leak — workforce.ts's real
+  // staff.hire action names a hire `${ROLE_LABEL[role]} ${id}`, embedding
+  // the raw staff id. The alpha fixture's hand-authored founder ('Founder')
+  // never caught this because its name was already human-readable and
+  // id-free by construction.
+  it('shows human role copy for a claimed job — never the raw StaffMember.name field (which embeds the staff id for real hires)', () => {
+    const technicianId = staffId('staff-technician-claimed-1');
+    createStore(
+      buildTestState({
+        workforce: {
+          ...workforceRealisticFixture,
+          staff: {
+            ...workforceRealisticFixture.staff,
+            [technicianId]: {
+              id: technicianId,
+              name: `Technician ${technicianId}`, // matches workforce.ts's real staff.hire naming verbatim
+              role: 'technician',
+              skill: 1,
+              siteId: FIXTURE_SITE_ID,
+              salaryPerDayCents: 40_000,
+              jobsCompleted: 0,
+            },
+          },
+          queue: workforceRealisticFixture.queue.map((order) =>
+            order.id === FIXTURE_JOB_INSTALL_ID ? { ...order, claimedBy: technicianId } : order,
+          ),
+        },
+      }),
+    );
+    render(<WorkOrderPanel siteId={FIXTURE_SITE_ID} />);
+
+    const claimed = screen.getByTestId(`work-order-claimed-${FIXTURE_JOB_INSTALL_ID}`);
+    expect(claimed.textContent).toBe('Technician');
+    expect(claimed.textContent).not.toMatch(/staff-technician-claimed-1/);
   });
 
   it('shows a mono progress readout (progressTicks / requiredTicks)', () => {

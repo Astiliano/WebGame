@@ -109,10 +109,14 @@ describe('App — live panel wiring (I3/CP2)', () => {
     expect(screen.getByTestId('work-order-panel-slot').querySelector('.vg-work-order-panel')).toBeTruthy();
   });
 
-  it('the Staff tab is absent against the founder-only midgame fixture (progressive disclosure)', () => {
+  // Beta B6.1 (task-B6.1-brief.md): hiring is a day-1 capability, so the
+  // Staff tab is visible from game start (disclosure.ts's showStaffPanel),
+  // even against the founder-only midgame fixture — this supersedes the
+  // alpha-era "absent until first hire" progressive-disclosure behavior.
+  it('the Staff tab is visible from game start, even against the founder-only midgame fixture', () => {
     createStore(gameStateMidgame);
     render(<App />);
-    expect(screen.queryByRole('tab', { name: 'Staff' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'Staff' })).toBeTruthy();
   });
 
   it('BudgetPanel/AssetLedger/SettingsPanel mount full-width via SitePanel nav, with a working Back control', () => {

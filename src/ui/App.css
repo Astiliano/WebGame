@@ -332,7 +332,10 @@
 .vg-offer-list,
 .vg-active-contract-list,
 .vg-work-order-panel,
-.vg-now-panel-section {
+.vg-now-panel-section,
+.vg-staff-roster,
+.vg-hire-list,
+.vg-tools-list {
   list-style: none;
   margin: 0 0 var(--vg-space-4);
   padding: 0;
@@ -343,7 +346,10 @@
 
 .vg-offer-card,
 .vg-contract-card,
-.vg-work-order-card {
+.vg-work-order-card,
+.vg-staff-card,
+.vg-hire-card,
+.vg-tool-card {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -352,6 +358,20 @@
   border: 1px solid var(--vg-border);
   border-radius: var(--vg-radius);
   padding: var(--vg-space-2) var(--vg-space-3);
+}
+
+/* Hire/Tools shop (task-B6.1-brief.md) — the effect blurb reads quieter
+   than the row's primary label, same muted-text treatment vg-empty-state
+   already uses for secondary copy. */
+.vg-hire-effect {
+  color: var(--vg-text-muted);
+  font-size: 0.8125rem;
+}
+
+.vg-owned-marker {
+  color: var(--vg-teal);
+  font-weight: 600;
+  font-size: 0.8125rem;
 }
 
 .vg-now-panel-section li:not(.vg-empty-state) {

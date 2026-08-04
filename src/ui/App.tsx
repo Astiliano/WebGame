@@ -44,6 +44,7 @@ import { SitePanel } from './SitePanel';
 import { StaffPanel } from './StaffPanel';
 import { StatsBar } from './StatsBar';
 import { useGameSelector } from './store/GameStore';
+import { ToolsPanel } from './ToolsPanel';
 import { WorkOrderPanel } from './WorkOrderPanel';
 import './App.css';
 
@@ -81,10 +82,11 @@ function RightRail({ activeSiteId, activeRoomId }: { activeSiteId: SiteId | null
         <button type="button" role="tab" aria-selected={tab === 'workOrders'} onClick={selectTab('workOrders')} onKeyDown={onActivateKey(selectTab('workOrders'))}>
           Work Orders
         </button>
-        {/* Staff tab only shown once the disclosure predicate unlocks it
-            (task-T6.8-brief.md's showStaffPanel) — alpha ships founder-only
-            labor, so this stays absent through every alpha-reachable
-            session; StaffPanel itself also self-gates defensively. */}
+        {/* Staff tab (task-B6.1-brief.md): visible from game start in Beta
+            — hiring is now a day-1 capability, so showStaffPanel
+            (disclosure.ts) reads true from the founder-seeded fresh-game
+            state onward, not just once a non-founder hire lands (that was
+            the alpha-era founder-only-labor gating). */}
         {showStaff && (
           <button type="button" role="tab" aria-selected={tab === 'staff'} onClick={selectTab('staff')} onKeyDown={onActivateKey(selectTab('staff'))}>
             Staff
@@ -103,7 +105,7 @@ function RightRail({ activeSiteId, activeRoomId }: { activeSiteId: SiteId | null
       )}
       {tab === 'staff' && showStaff && (
         <div class="vg-tab-pane" data-testid="staff-panel-slot">
-          <StaffPanel />
+          {activeSiteId !== null && <StaffPanel siteId={activeSiteId} />}
         </div>
       )}
     </aside>
@@ -181,6 +183,10 @@ export function App() {
               status + purchase surface — under SitePanel's own nav, in
               the same left-rail column. */}
           <MonitoringPanel activeSiteId={activeSiteId} />
+          {/* ToolsPanel (task-B6.1-brief.md): the tools shop — same
+              site-scoped purchase-surface shape as MonitoringPanel, so it
+              mounts as its sibling rather than claiming a right-rail tab. */}
+          {activeSiteId !== null && <ToolsPanel siteId={activeSiteId} />}
         </div>
         <CenterStage destination={destination} roomId={activeRoomId} onBack={backToStage} />
         <RightRail activeSiteId={activeSiteId} activeRoomId={activeRoomId} />

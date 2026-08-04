@@ -16,11 +16,13 @@
 // — rather than duplicating the topology/asset joins in every caller.
 // Functions whose caller already holds the full entity (Offer, Room, a
 // WorkOrder's payload kind) just take that value directly.
+import { BALANCE } from '@core/balance';
 import type { Archetype, HardwareTier } from '@core/domain-types';
+import type { ToolCatalogKey } from '@core/domains/assets';
 import type { ActiveContract, Offer } from '@core/domains/contracts';
 import type { Incident } from '@core/domains/incidents';
 import type { Room, Row } from '@core/domains/topology';
-import type { WorkOrder, WorkOrderPayload } from '@core/domains/workforce';
+import type { HireableStaffRole, StaffRole, WorkOrder, WorkOrderPayload } from '@core/domains/workforce';
 import type { ContractId, CoolingUnitId, RackId, RoomId, RowId, SlotId } from '@core/ids';
 import { selectSlotsForRow } from '@core/selectors/topology';
 import { TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MINUTE } from '@core/sim-time';
@@ -375,4 +377,79 @@ export function refreshQueueItemLabel(count: number): string {
 // queue is worked down.
 export function generationLaunchCopy(tier: HardwareTier, supersededCount: number): string {
   return `New hardware generation: ${tier} launched — ${String(supersededCount)} rack${supersededCount === 1 ? '' : 's'} now previous-gen`;
+}
+
+// --- Staff / hiring (Beta B6.1, design §4.1/§6.1) --------------------------
+
+const STAFF_ROLE_LABEL: Record<StaffRole, string> = {
+  founder: 'Founder',
+  technician: 'Technician',
+  electrician: 'Electrician',
+  pm: 'PM',
+};
+
+export function staffRoleLabel(role: StaffRole): string {
+  return STAFF_ROLE_LABEL[role];
+}
+
+// Short, accurate-but-simple blurbs (task-B6.1-brief.md's PM stacking note
+// verbatim for pm — "multiple PMs stack (linear concurrency, 1.1^n speed) ...
+// keep it accurate but simple"). technician/electrician summarize
+// workforce.ts's own canClaim eligibility rule (electricalFitOut requires an
+// electrician or the founder; every other kind is open to any non-PM role) —
+// electricians are general labor too, not electrical-only.
+const STAFF_ROLE_EFFECT_COPY: Record<HireableStaffRole, string> = {
+  technician: 'General repair, install, and maintenance labor.',
+  electrician: 'Handles electrical fit-out jobs; also does general repair and install work.',
+  pm: 'Adds +1 concurrent job per tech; site-wide speed bonus.',
+};
+
+export function staffRoleEffectCopy(role: HireableStaffRole): string {
+  return STAFF_ROLE_EFFECT_COPY[role];
+}
+
+export function skillLabel(skill: 1 | 2 | 3): string {
+  return `Level ${String(skill)}`;
+}
+
+export function salaryPerDayCopy(salaryPerDayCents: number): string {
+  return `${moneyFmt(salaryPerDayCents, { decimals: false })}/day`;
+}
+
+// "8/12 jobs to level 2" (task-B6.1-brief.md verbatim) — derived from the
+// SAME jobsCompleted -> skill formula workforce.ts's computeSkill uses
+// (BALANCE.skills.jobsPerLevel: level = min(3, 1 + floor(jobsCompleted /
+// jobsPerLevel))), so this copy and the actual skill-up moment can never
+// drift out of sync. Skill 3 is computeSkill's ceiling (never returns
+// higher) — nothing left to progress toward, so this reads as a plain "Max
+// level" rather than a nonsensical "12/12 jobs to level 4".
+export function jobsToNextLevelCopy(jobsCompleted: number, skill: 1 | 2 | 3): string {
+  if (skill >= 3) return 'Max level';
+  const perLevel = BALANCE.skills.jobsPerLevel;
+  const withinLevel = jobsCompleted - (skill - 1) * perLevel;
+  return `${String(withinLevel)}/${String(perLevel)} jobs to level ${String(skill + 1)}`;
+}
+
+// --- Tools shop (Beta B6.1, design §4.1) -----------------------------------
+
+const TOOL_LABEL: Record<ToolCatalogKey, string> = {
+  serverLift: 'Server Lift',
+  palletJack: 'Pallet Jack',
+  diagnosticKit: 'Diagnostic Kit',
+  electricalToolset: 'Electrical Toolset',
+};
+
+export function toolLabel(key: ToolCatalogKey): string {
+  return TOOL_LABEL[key];
+}
+
+// e.g. "+25% speed on Install, Move" — derived straight from the SAME
+// BALANCE.tools catalog entry selectToolMultiplier (core/selectors/assets.ts)
+// reads to compute the actually-applied multiplier, so a tool's advertised
+// effect can never drift from what it really does.
+export function toolEffectCopy(key: ToolCatalogKey): string {
+  const entry = BALANCE.tools[key];
+  const pct = Math.round((entry.multiplier - 1) * 100);
+  const kinds = entry.appliesTo.map((kind) => workOrderKindLabel(kind)).join(', ');
+  return `+${String(pct)}% speed on ${kinds}`;
 }
