@@ -8,6 +8,17 @@ export default tseslint.config(
   },
   js.configs.recommended,
   {
+    // Build tooling (task-F8-brief.md) — plain Node ESM scripts, not part of
+    // the tsconfig `include`/strict-typechecked project.
+    files: ['scripts/**/*.mjs'],
+    languageOptions: {
+      globals: {
+        process: 'readonly',
+        console: 'readonly',
+      },
+    },
+  },
+  {
     files: ['**/*.{ts,tsx}'],
     extends: [...tseslint.configs.strictTypeChecked, ...tseslint.configs.stylisticTypeChecked],
     languageOptions: {

@@ -12,6 +12,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:scripts": "node --test scripts/*.test.mjs",
+    "check:owner-regions": "node scripts/check-owner-regions.mjs",
     "size": "size-limit"
   },
   "dependencies": {
