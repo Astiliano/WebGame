@@ -85,6 +85,7 @@ function makeOrder(overrides: Partial<WorkOrder> & { id: WorkOrder['id']; payloa
     requiredTicks: 3_600,
     spendAuth: 'notRequired',
     dueAtTick: null,
+    spendRequestedAtTick: null,
     ...overrides,
   };
 }
@@ -108,18 +109,23 @@ describe('job.enqueue — requiredTicks formula', () => {
     expect(events).toEqual([]);
   });
 
-  test('a repair job starts spendAuth: pending and emits economy.spendRequested exactly once', () => {
+  test('job.enqueue (ACTION path): a repair job starts spendAuth: pending, emits economy.spendRequested immediately, and stamps spendRequestedAtTick', () => {
     const action = {
       kind: 'job.enqueue' as const,
       payload: { kind: 'repair' as const, targetAssetId: rackId('r1'), costCents: 80_000 },
       siteId: SITE,
     };
-    const { state, events } = workforceRealModule.applyAction(initialWorkforceState(), action, makeCtx());
+    const { state, events } = workforceRealModule.applyAction(initialWorkforceState(), action, makeCtx({ tick: 7 }));
     const created = state.queue[0];
     expect(created?.spendAuth).toBe('pending');
+    // ACTION-path emission is immediate (depth 2 total from an action
+    // dispatch — legal under MAX_SETTLE_DEPTH=2), unlike the reactive EVENT
+    // path (workforce.repairJobRequested, see the SETTLE-DEPTH-3 RULING
+    // describe block below).
     expect(events).toEqual([
       { kind: 'economy.spendRequested', category: 'repairs', amountCents: 80_000, refId: String(created?.id) },
     ]);
+    expect(created?.spendRequestedAtTick).toBe(7); // stamped for uniformity with the reactive path
   });
 
   test('requiredTicks is finalized to the claiming staff member\'s skill rate once claimed', () => {
@@ -259,6 +265,48 @@ describe('anchor-rack repair request (workforce.repairJobRequested, arch §4.3)'
   });
 });
 
+describe('SETTLE-DEPTH-3 RULING (contract-deltas.md, arch §2.5 doctrine) — deferred spend request', () => {
+  // Reproduces the exact chain T4.4's integration run surfaced: assets.tick
+  // emits workforce.repairJobRequested at depth 1 (a real settle pass would
+  // route it to workforce.applyEvent in that SAME pass). Before this fix,
+  // that call emitted economy.spendRequested (depth 2), which economy's
+  // applyEvent answers with spendAuthorized/spendRejected (depth 3) —
+  // exceeding MAX_SETTLE_DEPTH=2 (reducer.ts) and throwing in settle().
+  const REPAIR_EVENT = { kind: 'workforce.repairJobRequested' as const, targetAssetId: rackId('rack-1'), siteId: SITE, costCents: 80_000 };
+
+  test('(a) applyEvent(workforce.repairJobRequested) emits NO events — enqueues pending, unrequested', () => {
+    const { state: next, events } = workforceRealModule.applyEvent(initialWorkforceState(), REPAIR_EVENT, makeCtx({ tick: 0 }));
+    expect(events).toEqual([]);
+    expect(next.queue[0]?.spendAuth).toBe('pending');
+    expect(next.queue[0]?.spendRequestedAtTick).toBeNull();
+  });
+
+  test('(b) the deferred request is emitted exactly once by the NEXT tick(), and never re-emitted after', () => {
+    const { state: afterEvent } = workforceRealModule.applyEvent(initialWorkforceState(), REPAIR_EVENT, makeCtx({ tick: 0 }));
+
+    const { state: afterFirstTick, events: firstTickEvents } = workforceRealModule.tick(afterEvent, makeCtx({ tick: 1 }));
+    expect(firstTickEvents).toEqual([
+      { kind: 'economy.spendRequested', category: 'repairs', amountCents: 80_000, refId: String(afterEvent.queue[0]?.id) },
+    ]);
+    expect(afterFirstTick.queue[0]?.spendRequestedAtTick).toBe(1);
+
+    const { state: afterSecondTick, events: secondTickEvents } = workforceRealModule.tick(afterFirstTick, makeCtx({ tick: 2 }));
+    expect(secondTickEvents).toEqual([]);
+    expect(afterSecondTick.queue[0]?.spendRequestedAtTick).toBe(1); // unchanged — never re-stamped
+  });
+
+  test('(c) integration-shaped: the reactive chain never produces a depth-2 (or deeper) event — settle cannot throw', () => {
+    // This IS the no-throw property: reducer.ts's settle() fans a depth-1
+    // event out to exactly one applyEvent call per domain and recurses only
+    // on whatever THAT call returns. If workforce.applyEvent's own return
+    // for workforce.repairJobRequested is provably empty, there is nothing
+    // for settle() to cascade — depth 2 (let alone depth 3) is structurally
+    // unreachable from this chain, regardless of what economy/assets do.
+    const { events: depth1ReactionEvents } = workforceRealModule.applyEvent(initialWorkforceState(), REPAIR_EVENT, makeCtx({ tick: 0 }));
+    expect(depth1ReactionEvents).toHaveLength(0);
+  });
+});
+
 describe('founder progress rate (task-T3.2-brief.md)', () => {
   function makeFounderState(): { state: WorkforceState; founder: StaffMember; order: WorkOrder } {
     const founder = makeStaff({ id: staffId('founder'), role: 'founder', salaryPerDayCents: 0 });
@@ -313,6 +361,7 @@ describe('spendAuth handshake (task-T3.2-brief.md)', () => {
       claimedBy: tech.id,
       requiredTicks: BALANCE.laborHours.repair * TICKS_PER_HOUR,
       spendAuth: 'pending',
+      spendRequestedAtTick: 0, // already requested — blocked awaiting economy's response
     });
     return { state: { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [] }, JOB_ID };
   }

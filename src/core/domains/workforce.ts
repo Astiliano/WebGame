@@ -66,6 +66,21 @@ export interface WorkOrder {
   // progresses (rate can change tick-to-tick on isCatchUp transitions), so
   // it's always accurate as of the state's own meta.tick.
   dueAtTick: number | null;
+  // Plan-level extension (T3.2 fix round 2, contract-deltas.md's
+  // SETTLE-DEPTH-3 RULING, arch §2.5 doctrine): ABSOLUTE tick the
+  // economy.spendRequested for this job was (or will be) emitted at — null
+  // until requested. A job enqueued reactively (applyEvent, the
+  // workforce.repairJobRequested consumer) must NOT emit
+  // economy.spendRequested in that same settle pass: assets.tick's
+  // depth-1 repairJobRequested -> our depth-2 spendRequested -> economy's
+  // depth-3 spendAuthorized/spendRejected would exceed MAX_SETTLE_DEPTH=2
+  // and throw. Instead it enqueues with spendRequestedAtTick null, and
+  // workforce.tick() emits the request (its own depth-1 emission) on the
+  // NEXT tick, stamping this field exactly once so it's never re-emitted.
+  // The ACTION path (job.enqueue) still emits immediately (depth 2 total
+  // from an action dispatch — legal) but stamps this field too, for
+  // uniformity with the reactive path.
+  spendRequestedAtTick: number | null;
 }
 
 // BlueprintTemplate.rowSpec references this; arch §2.9 leaves it undefined.
@@ -168,20 +183,35 @@ function makeId<T extends string>(ctx: TickContext, purpose: string, entityId: s
 
 // Shared by job.enqueue and the workforce.repairJobRequested event handler —
 // the one place a brand-new WorkOrder is constructed, so "costed jobs start
-// spendAuth: 'pending' and emit economy.spendRequested exactly once" is true
-// by construction rather than by every caller remembering to do it.
+// spendAuth: 'pending'" is true by construction rather than by every caller
+// remembering to do it.
+//
+// `emitSpendRequestNow` (SETTLE-DEPTH-3 RULING, contract-deltas.md) controls
+// whether the costed-job economy.spendRequested fires immediately (true —
+// the job.enqueue ACTION path, applyAction; that's depth 2 total from an
+// action dispatch, legal under MAX_SETTLE_DEPTH=2) or is deferred to the
+// next tick() call (false — the workforce.repairJobRequested EVENT path,
+// applyEvent; assets.tick's depth-1 repairJobRequested must not chain into
+// a depth-2 spendRequested here, since economy's depth-3
+// spendAuthorized/spendRejected response would then exceed
+// MAX_SETTLE_DEPTH=2 and throw in the settle pass). Either way,
+// spendRequestedAtTick is stamped at the moment the request actually fires,
+// never left un-stamped once requested.
 function enqueueOrder(
   state: WorkforceState,
   payload: WorkOrderPayload,
   siteId: SiteId,
   priorityBand: 0 | 1 | 2 | 3,
   ctx: TickContext,
+  emitSpendRequestNow = true,
 ): { state: WorkforceState; events: DomainEvent[] } {
   // requiredTicks starts at the skill-1 baseline (no assignee yet to know a
   // real skill rate from) and is finalized once a staff member claims the
   // job (claimJobs, below) — the same formula, that staff member's skill.
   const requiredTicks = computeRequiredTicks(payload.kind, SKILL_RATE[1], ctx);
   const id = makeId(ctx, 'job', `${String(ctx.tick)}:${String(state.queue.length)}:${payload.kind}:${String(siteId)}`, jobId);
+  const isCosted = payload.kind === 'repair';
+  const requestNow = isCosted && emitSpendRequestNow;
 
   const order: WorkOrder = {
     id,
@@ -191,13 +221,15 @@ function enqueueOrder(
     claimedBy: null,
     progressTicks: 0,
     requiredTicks,
-    spendAuth: payload.kind === 'repair' ? 'pending' : 'notRequired',
+    spendAuth: isCosted ? 'pending' : 'notRequired',
     dueAtTick: null, // unclaimed — set once a staff member claims it (tick()'s progression step)
+    spendRequestedAtTick: requestNow ? ctx.tick : null,
   };
 
+  const costCents = payload.kind === 'repair' ? payload.costCents : 0;
   const events: DomainEvent[] = [];
-  if (payload.kind === 'repair') {
-    events.push({ kind: 'economy.spendRequested', category: 'repairs', amountCents: payload.costCents, refId: String(id) });
+  if (requestNow) {
+    events.push({ kind: 'economy.spendRequested', category: 'repairs', amountCents: costCents, refId: String(id) });
   }
 
   return { state: { ...state, queue: [...state.queue, order] }, events };
@@ -394,8 +426,30 @@ function stampBlueprintAction(
 function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceState; events: DomainEvent[] } {
   const events: DomainEvent[] = [];
 
+  // 0. Deferred reactive spend requests (SETTLE-DEPTH-3 RULING,
+  // contract-deltas.md; arch §2.5 doctrine — "next-tick poll, not
+  // MAX_SETTLE_DEPTH increase"). A job enqueued via the
+  // workforce.repairJobRequested EVENT path starts spendAuth 'pending'
+  // with spendRequestedAtTick null and emits nothing at enqueue time (see
+  // enqueueOrder). This tick() call's own emission is always depth 1
+  // (never a chained reaction), so it's the safe place to finally send
+  // that job's economy.spendRequested — stamping spendRequestedAtTick in
+  // the SAME pass means a job is never requested twice.
+  const needsRequest = (order: WorkOrder): boolean => order.spendAuth === 'pending' && order.spendRequestedAtTick === null;
+  let requested = state;
+  if (state.queue.some(needsRequest)) {
+    const withRequests = state.queue.map((order) => {
+      if (!needsRequest(order)) return order;
+      if (order.payload.kind === 'repair') {
+        events.push({ kind: 'economy.spendRequested', category: 'repairs', amountCents: order.payload.costCents, refId: String(order.id) });
+      }
+      return { ...order, spendRequestedAtTick: ctx.tick };
+    });
+    requested = { ...state, queue: withRequests };
+  }
+
   // 1. Claim — unclaimed, unblocked jobs pick up idle staff.
-  const claimed = claimJobs(state, ctx);
+  const claimed = claimJobs(requested, ctx);
 
   // 2. Progress + complete — every claimed, unblocked job advances by 1
   // tick's worth of work (0.5 for a founder during any isCatchUp tick,
@@ -522,7 +576,12 @@ function applyEventImpl(state: WorkforceState, event: DomainEvent, ctx: TickCont
       const anchorRackIds = ctx.selectors.contracts.selectAnchorRackIds(ctx.prevState);
       const isAnchor = anchorRackIds.includes(event.targetAssetId as RackId);
       const payload: WorkOrderPayload = { kind: 'repair', targetAssetId: event.targetAssetId, costCents: event.costCents };
-      return enqueueOrder(state, payload, event.siteId, isAnchor ? 0 : 1, ctx);
+      // emitSpendRequestNow: false — SETTLE-DEPTH-3 RULING (contract-deltas.md).
+      // This is a settle-pass reaction to another domain's depth-1 event; emitting
+      // economy.spendRequested here would be a depth-2 chain that economy's
+      // depth-3 spendAuthorized/spendRejected response would push past
+      // MAX_SETTLE_DEPTH=2. workforce.tick() emits the deferred request instead.
+      return enqueueOrder(state, payload, event.siteId, isAnchor ? 0 : 1, ctx, false);
     }
     case 'economy.spendAuthorized':
       return { state: applySpendResolution(state, event.refId, 'authorized'), events: [] };

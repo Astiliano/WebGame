@@ -39,6 +39,7 @@ export const workforceRealisticFixture: WorkforceState = {
       requiredTicks: 5_400,
       spendAuth: 'notRequired',
       dueAtTick: null,
+      spendRequestedAtTick: null,
     },
     {
       id: FIXTURE_JOB_REPAIR_PENDING_ID,
@@ -50,6 +51,10 @@ export const workforceRealisticFixture: WorkforceState = {
       requiredTicks: 7_200,
       spendAuth: 'pending', // costed repair blocked on the T3.2 authorization handshake
       dueAtTick: null,
+      // Already requested (blocked awaiting economy's response) — a
+      // 'pending' job with no assignee yet must have had its request sent
+      // already, or nothing would ever authorize/reject it.
+      spendRequestedAtTick: 0,
     },
     {
       id: FIXTURE_JOB_REPAIR_ANCHOR_ID,
@@ -64,6 +69,7 @@ export const workforceRealisticFixture: WorkforceState = {
       // rate (1.5x, non-catch-up): ceil(5_400 / 1.5) = 3_600 ticks from "now"
       // (this fixture's implied tick 0, illustrative, not selector-asserted).
       dueAtTick: 3_600,
+      spendRequestedAtTick: 0, // requested and already authorized, well before "now"
     },
     {
       id: FIXTURE_JOB_MAINTENANCE_ID,
@@ -75,6 +81,7 @@ export const workforceRealisticFixture: WorkforceState = {
       requiredTicks: 3_600,
       spendAuth: 'notRequired',
       dueAtTick: null,
+      spendRequestedAtTick: null,
     },
   ],
   history: {

@@ -26,6 +26,7 @@ function blockedJob(overrides: Partial<WorkOrder> = {}): WorkOrder {
     requiredTicks: 3_600,
     spendAuth: 'pending',
     dueAtTick: null,
+    spendRequestedAtTick: null,
     ...overrides,
   };
 }
