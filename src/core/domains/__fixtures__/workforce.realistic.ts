@@ -1,15 +1,26 @@
 // Hand-authored realistic WorkforceState fixture (arch §4/R14,
 // task-T3.1-brief.md). One founder plus a 4-order queue and a 4-entry
-// history at a single site. siteId 'PDX-1' and 'rack-ac1-1'-style asset ids
-// match the topology fixture's naming convention.
+// history at a single site. siteId 'site-pdx-1' and 'rack-ac1-1'-style asset
+// ids match the topology fixture's naming convention.
 //
 // The queue's insertion order is DELIBERATELY not band-sorted (2, 1, 0, 3)
 // — this is what proves selectQueueForSite (src/core/selectors/workforce.ts)
 // actually re-sorts by band rather than passing the array through unchanged.
+//
+// Site id reconciled to 'site-pdx-1' (task-T5.4-brief.md / contract-deltas.md
+// "FIXTURE ID DIVERGENCE" — topology is the structural source; this fixture
+// previously used 'PDX-1'). The install job's target slot and the
+// maintenance job's target cooling unit are ALSO reconciled here — both
+// previously referenced ids ('slot-r1-2', 'cooling-1') that don't exist in
+// topology.realistic/assets.realistic at all (a pre-existing authoring
+// mismatch, not introduced by the site-id fix), which the midgame invariants
+// test (src/core/selectors/index.test.ts) now checks for: "every job's
+// target exists". Every consumer imports FIXTURE_SITE_ID rather than
+// hardcoding the literal, so the site-id change is value-only.
 import { coolingUnitId, jobId, rackId, siteId, slotId, staffId } from '../../ids';
 import type { WorkforceState } from '../workforce';
 
-export const FIXTURE_SITE_ID = siteId('PDX-1');
+export const FIXTURE_SITE_ID = siteId('site-pdx-1');
 export const FIXTURE_FOUNDER_ID = staffId('staff-founder');
 
 export const FIXTURE_JOB_INSTALL_ID = jobId('job-install-g1-1');
@@ -32,7 +43,9 @@ export const workforceRealisticFixture: WorkforceState = {
     {
       id: FIXTURE_JOB_INSTALL_ID,
       siteId: FIXTURE_SITE_ID,
-      payload: { kind: 'install', rackId: rackId('rack-g1-1'), slotId: slotId('slot-r1-2') },
+      // slot-row-pdx-1-2-1: an open slot in topology.realistic's row 2
+      // (reconciled from 'slot-r1-2', which matched no real topology slot).
+      payload: { kind: 'install', rackId: rackId('rack-g1-1'), slotId: slotId('slot-row-pdx-1-2-1') },
       priorityBand: 2,
       claimedBy: null,
       progressTicks: 0,
@@ -74,7 +87,10 @@ export const workforceRealisticFixture: WorkforceState = {
     {
       id: FIXTURE_JOB_MAINTENANCE_ID,
       siteId: FIXTURE_SITE_ID,
-      payload: { kind: 'maintenance', targetAssetId: coolingUnitId('cooling-1') },
+      // cooling-pdx-1-2: assets.realistic's offline/failed cooling unit
+      // (reconciled from 'cooling-1', which matched no real assets fixture
+      // cooling unit) — a failed unit is the sensible maintenance target.
+      payload: { kind: 'maintenance', targetAssetId: coolingUnitId('cooling-pdx-1-2') },
       priorityBand: 3,
       claimedBy: null,
       progressTicks: 0,
