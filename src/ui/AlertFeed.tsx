@@ -15,9 +15,10 @@ import { useCallback, useEffect, useState } from 'preact/hooks';
 import { selectRoomOverTemp } from '@core/selectors/thermal';
 import { selectBreakerTripped } from '@core/selectors/power';
 import { selectActiveIncidents } from '@core/selectors/incidents';
+import { selectSuperseded } from '@core/selectors/assets';
 import { TICKS_PER_MINUTE } from '@core/sim-time';
 import type { GameState } from '@core/types';
-import { alertSubjectLabel, eventCopy } from './format';
+import { alertSubjectLabel, eventCopy, generationLaunchCopy } from './format';
 import { useGameSelector } from './store/GameStore';
 
 // UI-owned notification-fatigue tuning, not a BALANCE/game-economy
@@ -75,6 +76,22 @@ function selectActiveAlertConditions(s: GameState): AlertCondition[] {
   // incident id).
   for (const incident of selectActiveIncidents(s, s.meta.tick)) {
     conditions.push({ kind: incident.kind, refId: incident.refId, copy: eventCopy(incident.kind, alertSubjectLabel(s, incident.kind, incident.refId)) });
+  }
+
+  // Beta B6.3 (design §3.6/§6.4): a generation-launch notice, one per
+  // fired tier — refId is the tier itself (a launch has no other entity id
+  // to key off), reusing this file's same (kind, refId) debounce/dedup
+  // mechanism so a re-render doesn't duplicate the entry. fired is
+  // monotonic (assets.ts never un-fires a launch), so this condition, once
+  // true, stays active — the "fires once (debounced)" the task brief calls
+  // for falls out of the SAME rising-edge logic below, not special-cased
+  // here: there is exactly one rising edge per tier, ever.
+  for (const tier of s.assets.generationLaunches.fired) {
+    conditions.push({
+      kind: 'assets.generationLaunched',
+      refId: tier,
+      copy: generationLaunchCopy(tier, selectSuperseded(s).length),
+    });
   }
 
   return conditions.sort((a, b) => (conditionKey(a) < conditionKey(b) ? -1 : conditionKey(a) > conditionKey(b) ? 1 : 0));

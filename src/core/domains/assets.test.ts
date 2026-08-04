@@ -465,6 +465,22 @@ describe('rack.resell (named test: removes rack, requests economy credit)', () =
     expect(result.state).toBe(assets);
     expect(result.events).toEqual([]);
   });
+
+  // B6.3 finding: applyRackResell priced every resell at BALANCE.bookValue.
+  // currentGen (50%) unconditionally, never checking supersession — out of
+  // step with selectBookValueCents (selectors/assets.ts), which already
+  // priced a superseded rack's DISPLAYED book value at 25%. A superseded
+  // rack resold from the refresh-queue view must actually CREDIT at the
+  // same 25% rate the ledger shows it, not the stale 50%.
+  test('resell of a rack whose tier has been superseded credits at BALANCE.bookValue.superseded (25%), not currentGen', () => {
+    const rack: Rack = { ...rackAc1_1, purchaseCents: 800_000, location: { kind: 'storage', siteId: SITE_PDX_1 } };
+    const assets: AssetsState = { ...soloRackAssetsState(rack), generationLaunches: { fired: ['G2'] } }; // AC1 is now superseded
+    const gs = baseGameState({ assets });
+
+    const { events } = assetsRealModule.applyAction(assets, { kind: 'rack.resell', rackId: RACK_AC1_1 }, makeCtx(0, gs));
+
+    expect(events).toEqual([{ kind: 'economy.spendRequested', category: 'capex', amountCents: -200_000, refId: RACK_AC1_1 }]);
+  });
 });
 
 describe('retention pruning (named test: 50 events/asset, boundary 50/51)', () => {

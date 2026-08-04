@@ -21,10 +21,18 @@ export function showPUEChip(_s: GameState): boolean {
   return true;
 }
 
-// The hardware-generation refresh-queue view/item is a Beta feature
-// (design §6.6/§3.6) — its source is vacuous in alpha (no hardware
-// generations to refresh between yet), so this is always false, not a
-// disabled/empty placeholder.
-export function showRefreshQueue(_s: GameState): boolean {
-  return false;
+// The hardware-generation refresh-queue view/item (design §6.6/§3.6, task-
+// B6.3-brief.md): unlocks once ANY generation launch has fired
+// (AssetsState.generationLaunches.fired, core/domains/assets.ts) — before
+// the first launch, the refresh queue's source is vacuous (no rack can be
+// superseded yet, selectTierSuperseded/selectSuperseded always return
+// false/[]), so the view/item stays absent rather than a disabled/empty
+// placeholder. Reads `fired.length > 0` directly rather than going through
+// selectSuperseded — a launch having fired is sufficient on its own
+// (a player could resell every superseded rack down to a 0-length queue
+// without the FEATURE itself un-unlocking; the item then shows an active,
+// empty-queue state via format.ts's refreshQueueItemLabel, still distinct
+// from being hidden).
+export function showRefreshQueue(s: GameState): boolean {
+  return s.assets.generationLaunches.fired.length > 0;
 }

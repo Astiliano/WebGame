@@ -14,6 +14,7 @@
 import { describe, expect, it } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/preact';
 import { gameStateMidgame } from '@core/fixtures/gameState.midgame';
+import type { GameState } from '@core/types';
 import { createStore } from './store/GameStore';
 import { App } from './App';
 
@@ -71,5 +72,36 @@ describe('no-machine-IDs gate', () => {
     const alertFeed = screen.getByTestId('alert-feed-slot');
     expect(nowPanel.textContent).not.toMatch(MACHINE_ID_PATTERN);
     expect(alertFeed.textContent).not.toMatch(MACHINE_ID_PATTERN);
+  });
+
+  // Beta B6.3 fix round 1 (coordinator finding): gameStateMidgame never
+  // fires a generation launch, so the refresh-queue tab, NowPanel's
+  // refresh-queue item, and AlertFeed's launch notice were never actually
+  // exercised by this gate — a derived fixture variant (NOT a mutation of
+  // the shared gameStateMidgame) with G2 fired puts all three on-screen at
+  // once: AlertFeed/NowPanel via their always-visible slots, the ledger's
+  // refresh-queue view via an explicit nav + tab click.
+  it('the refresh-queue view, NowPanel item, and AlertFeed launch notice show no machine ids once a generation launch has fired', () => {
+    const withLaunch: GameState = {
+      ...gameStateMidgame,
+      assets: { ...gameStateMidgame.assets, generationLaunches: { fired: ['G2'] } },
+    };
+    createStore(withLaunch);
+    const { container } = render(<App />);
+
+    // AlertFeed's launch notice + NowPanel's refresh-queue count item are
+    // always-visible slots — no navigation needed to put them on-screen.
+    const nowPanel = screen.getByTestId('now-panel-slot');
+    const alertFeed = screen.getByTestId('alert-feed-slot');
+    expect(screen.getByTestId('refresh-queue-item')).toBeTruthy(); // precondition: the item is actually present
+    expect(screen.getByTestId(/^alert-entry-assets\.generationLaunched/)).toBeTruthy(); // precondition: the notice is actually present
+    expect(nowPanel.textContent).not.toMatch(MACHINE_ID_PATTERN);
+    expect(alertFeed.textContent).not.toMatch(MACHINE_ID_PATTERN);
+
+    // Drive into the Asset Ledger's Refresh queue view too.
+    fireEvent.click(screen.getByTestId('nav-asset-ledger'));
+    fireEvent.click(screen.getByTestId('asset-ledger-view-refresh-queue'));
+    expect(screen.getByTestId('asset-ledger-view-refresh-queue')).toBeTruthy(); // precondition: the tab rendered at all
+    expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
   });
 });

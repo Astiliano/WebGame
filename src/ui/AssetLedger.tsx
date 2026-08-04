@@ -25,10 +25,11 @@ import { BALANCE } from '@core/balance';
 import { COOLING_REPAIR_COST_CENTS } from '@core/domains/assets';
 import type { Rack } from '@core/domains/assets';
 import type { CoolingUnitId, RackId, RoomId, SiteId, ToolId } from '@core/ids';
-import { selectBookValueCents } from '@core/selectors/assets';
+import { selectBookValueCents, selectSuperseded } from '@core/selectors/assets';
 import { selectSiteForRoom, selectSiteOfRack } from '@core/selectors/topology';
 import type { GameState } from '@core/types';
 import { assetVisualState } from '@scene/renderer';
+import { showRefreshQueue } from './disclosure';
 import { coolingUnitLabel, rackLabel, roomName, slotLabel } from './format';
 import { onActivateKey } from './keyboardActivation';
 import { useGameSelector, useGameStore } from './store/GameStore';
@@ -142,15 +143,40 @@ const TYPE_FILTER_OPTIONS = [
 ] as const satisfies readonly { value: 'all' | LedgerRowType; label: string }[];
 type TypeFilter = (typeof TYPE_FILTER_OPTIONS)[number]['value'];
 
+// Beta B6.3 saved views (design §6.6): "All assets" (always present) and
+// "Refresh queue" (progressive disclosure — present only once
+// showRefreshQueue is true, see the tab below). The refresh-queue view
+// filters to exactly selectSuperseded's rack ids — racks are the only kind
+// that can ever be superseded (cooling/tools have no HardwareTier), so no
+// separate "type" narrowing is needed on top of it.
+type SavedView = 'all' | 'refresh-queue';
+
 export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: number }) {
   const rows = useGameSelector(selectAllRows);
+  const refreshQueueVisible = useGameSelector(showRefreshQueue);
+  const supersededRackIds = useGameSelector(selectSuperseded);
   const store = useGameStore();
 
   const [scrollTop, setScrollTop] = useState(0);
   const [selected, setSelected] = useState<Set<SelectableAssetId>>(new Set());
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
+  const [savedView, setSavedView] = useState<SavedView>('all');
 
-  const filteredRows = typeFilter === 'all' ? rows : rows.filter((row) => row.type === typeFilter);
+  // A saved-view toggle to 'all' feature-parity fallback: if the refresh
+  // queue view somehow becomes unavailable again while selected (it never
+  // does today — showRefreshQueue is monotonic once a launch fires — but
+  // this keeps the render defensive rather than assuming that forever).
+  const activeView: SavedView = savedView === 'refresh-queue' && refreshQueueVisible ? 'refresh-queue' : 'all';
+
+  const viewRows =
+    activeView === 'refresh-queue'
+      ? (() => {
+          const supersededSet = new Set<RackId>(supersededRackIds);
+          return rows.filter((row) => row.type === 'rack' && supersededSet.has(row.id as RackId));
+        })()
+      : rows;
+
+  const filteredRows = typeFilter === 'all' ? viewRows : viewRows.filter((row) => row.type === typeFilter);
 
   const totalHeightPx = filteredRows.length * ROW_HEIGHT_PX;
   const firstIndex = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT_PX) - OVERSCAN_ROWS);
@@ -251,14 +277,42 @@ export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: num
   return (
     <section class="vg-asset-ledger" aria-label="Asset ledger">
       <div class="vg-asset-ledger-views" role="tablist" aria-label="Saved views">
-        {/* Saved-view scaffolding (minimal, task-T6.7-brief.md): one
-            hardcoded "All assets" view. The hardware-generation refresh-
-            queue view is a Beta feature (progressive disclosure, design
-            §6.6) — its source is vacuous in alpha, so it's absent, not a
-            disabled/empty placeholder. */}
-        <button type="button" role="tab" aria-selected="true" data-testid="asset-ledger-view-all">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeView === 'all'}
+          class="vg-btn"
+          data-testid="asset-ledger-view-all"
+          onClick={() => {
+            setSavedView('all');
+          }}
+          onKeyDown={onActivateKey(() => {
+            setSavedView('all');
+          })}
+        >
           All assets
         </button>
+        {/* Beta B6.3 (design §6.6): the hardware-generation refresh-queue
+            saved view — present only once showRefreshQueue is true (any
+            generation launch fired); absent before that, not a disabled/
+            empty placeholder. Lists exactly selectSuperseded's racks. */}
+        {refreshQueueVisible && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeView === 'refresh-queue'}
+            class="vg-btn"
+            data-testid="asset-ledger-view-refresh-queue"
+            onClick={() => {
+              setSavedView('refresh-queue');
+            }}
+            onKeyDown={onActivateKey(() => {
+              setSavedView('refresh-queue');
+            })}
+          >
+            Refresh queue
+          </button>
+        )}
       </div>
 
       <label class="vg-asset-ledger-type-filter">

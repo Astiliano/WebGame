@@ -39,8 +39,16 @@ describe('showPUEChip', () => {
 });
 
 describe('showRefreshQueue', () => {
-  it('is always false — Beta feature, source vacuous in alpha (design §6.6)', () => {
+  it('is false before any generation launch has fired (source vacuous, design §6.6)', () => {
     expect(showRefreshQueue(stubOnlyState)).toBe(false);
     expect(showRefreshQueue({ ...stubOnlyState, workforce: workforceRealisticFixture })).toBe(false);
+  });
+
+  it('is true once any launch has fired, regardless of how many tiers', () => {
+    const oneLaunched: GameState = { ...stubOnlyState, assets: { ...stubOnlyState.assets, generationLaunches: { fired: ['G2'] } } };
+    expect(showRefreshQueue(oneLaunched)).toBe(true);
+
+    const bothLaunched: GameState = { ...stubOnlyState, assets: { ...stubOnlyState.assets, generationLaunches: { fired: ['G2', 'L1'] } } };
+    expect(showRefreshQueue(bothLaunched)).toBe(true);
   });
 });

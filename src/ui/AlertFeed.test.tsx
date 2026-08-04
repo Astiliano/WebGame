@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { act, render, screen } from '@testing-library/preact';
+import { assetsRealisticFixture, RACK_AC1_1 } from '@core/domains/__fixtures__/assets.realistic';
 import { realisticTopologyFixture, ROOM_PDX_1_STARTER, ROW_PDX_1_1 } from '@core/domains/__fixtures__/topology.realistic';
 import { FIXTURE_NOW_TICK, incidentsRealisticFixture } from '@core/domains/__fixtures__/incidents.realistic';
 import type { GameState } from '@core/types';
@@ -103,5 +104,58 @@ describe('AlertFeed', () => {
 
     // incidentsRealisticFixture's rackFailedActive: kind 'rack.failed', refId 'rack-ac1-1', status active, not snoozed.
     expect(screen.getByTestId('alert-entry-rack.failed:rack-ac1-1')).toBeTruthy();
+  });
+
+  // Beta B6.3 (design §3.6/§6.4): generation-launch notice, reusing this
+  // file's (kind, refId) debounce pattern — refId is the launched tier.
+  describe('generation-launch notice', () => {
+    function stateWithLaunch(fired: ('G2' | 'L1')[]): GameState {
+      const base = buildTestState({ assets: assetsRealisticFixture });
+      return { ...base, assets: { ...assetsRealisticFixture, generationLaunches: { fired } } };
+    }
+
+    it('renders no launch notice before any generation launch has fired', () => {
+      createStore(buildTestState({ assets: assetsRealisticFixture }));
+      render(<AlertFeed />);
+      expect(screen.queryByTestId(/^alert-entry-assets\.generationLaunched/)).toBeNull();
+    });
+
+    it('fires exactly once (one entry, no count badge) for a fired launch, with human copy naming the tier and superseded count', () => {
+      createStore(stateWithLaunch(['G2']));
+      render(<AlertFeed />);
+
+      const entry = screen.getByTestId('alert-entry-assets.generationLaunched:G2');
+      expect(entry).toBeTruthy();
+      expect(entry.textContent).toContain('New hardware generation: G2 launched');
+      expect(entry.textContent).toMatch(/\d+ racks? now previous-gen/);
+      // Never a raw rack id leaking into the notice (task-B6.0-brief.md).
+      expect(entry.textContent).not.toMatch(new RegExp(RACK_AC1_1));
+      expect(screen.queryByTestId('alert-count-assets.generationLaunched:G2')).toBeNull();
+    });
+
+    it('a second, later launch (L1) adds its OWN separate entry alongside the first, keyed by its own tier', async () => {
+      const store = createStore(stateWithLaunch(['G2']));
+      render(<AlertFeed />);
+      expect(screen.getByTestId('alert-entry-assets.generationLaunched:G2')).toBeTruthy();
+
+      await act(() => {
+        store.replaceState(stateWithLaunch(['G2', 'L1']));
+      });
+
+      expect(screen.getByTestId('alert-entry-assets.generationLaunched:G2')).toBeTruthy();
+      expect(screen.getByTestId('alert-entry-assets.generationLaunched:L1')).toBeTruthy();
+    });
+
+    it('stays debounced across re-renders — re-rendering with the same fired tier does not duplicate or re-count the entry', async () => {
+      const store = createStore(stateWithLaunch(['G2']));
+      render(<AlertFeed />);
+
+      await act(() => {
+        store.replaceState(stateWithLaunch(['G2']));
+      });
+
+      expect(screen.getAllByTestId('alert-entry-assets.generationLaunched:G2')).toHaveLength(1);
+      expect(screen.queryByTestId('alert-count-assets.generationLaunched:G2')).toBeNull();
+    });
   });
 });

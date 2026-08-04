@@ -20,6 +20,21 @@ import { logger } from '../log';
 // walk to decide which tiers a fired generation launch supersedes.
 export const ALL_HARDWARE_TIERS: HardwareTier[] = ['AC1', 'G1', 'G2', 'L1'];
 
+// Local mirror of selectors/assets.ts's selectTierSuperseded — same rule (a
+// tier is superseded once a LATER tier's generation launch has fired),
+// duplicated here rather than imported because it needs zero cross-domain
+// state: state.generationLaunches.fired already lives on THIS domain's own
+// AssetsState, so no ctx.selectors/ctx.prevState hop is needed or
+// appropriate (arch's cross-domain read path is for OTHER domains' state,
+// not a roundabout way to read your own). Used by applyRackResell (below)
+// so a resold rack's credit prices at the same rate the ledger displays
+// (B6.3 finding: applyRackResell previously always used bookValue.currentGen,
+// even for an already-superseded tier — see this file's rack.resell tests).
+function isTierSuperseded(state: Pick<AssetsState, 'generationLaunches'>, tier: HardwareTier): boolean {
+  const tierIndex = ALL_HARDWARE_TIERS.indexOf(tier);
+  return state.generationLaunches.fired.some((firedTier) => ALL_HARDWARE_TIERS.indexOf(firedTier) > tierIndex);
+}
+
 export interface AssetEvent {
   atTick: number;
   kind: 'installed' | 'failed' | 'repaired' | 'maintained' | 'moved' | 'resold';
@@ -508,7 +523,8 @@ function applyRackResell(
   if (!rack) return { state, events: [] };
 
   const { [action.rackId]: _removed, ...remainingRacks } = state.racks;
-  const bookValueCents = Math.round(rack.purchaseCents * BALANCE.bookValue.currentGen);
+  const bookValueRate = isTierSuperseded(state, rack.tier) ? BALANCE.bookValue.superseded : BALANCE.bookValue.currentGen;
+  const bookValueCents = Math.round(rack.purchaseCents * bookValueRate);
 
   const events: DomainEvent[] = [
     // RESELL CREDIT (contract-deltas.md, recorded decision): NEGATIVE

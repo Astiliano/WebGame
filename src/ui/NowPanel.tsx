@@ -1,9 +1,15 @@
 // Now Panel (design §6.1, task-T6.6-brief.md): top of the right rail,
 // always visible — the glanceable 2-minute check-in surface. Blocked
 // jobs, envelope re-allocation prompts, expiring board offers (<1h),
-// unacknowledged incidents. NO refresh-queue item (progressive
-// disclosure, design §6.6: hardware-generation refresh is a Beta feature
-// — the source is vacuous in alpha, so the item is ABSENT, never zeroed).
+// unacknowledged incidents, and (Beta B6.3) a refresh-queue count item.
+// The refresh-queue item follows progressive disclosure (design §6.6):
+// gated on showRefreshQueue (disclosure.ts) — ABSENT before any
+// generation launch has fired (the source is vacuous), never a
+// disabled/zeroed placeholder; once a launch has fired it's PRESENT,
+// showing the live selectSuperseded count (which itself may legitimately
+// read 0 once the queue is fully worked down — that's an active empty
+// state, format.ts's refreshQueueItemLabel, not the same thing as being
+// hidden).
 //
 // Acknowledge model (design §6.1): "items auto-clear when their
 // underlying condition resolves — acknowledging is never required."
@@ -20,12 +26,14 @@ import { selectEnvelopeBreached } from '@core/selectors/economy';
 import { selectUnacknowledgedCount, selectActiveIncidents } from '@core/selectors/incidents';
 import { selectBoardOffers } from '@core/selectors/contracts';
 import { selectBlockedJobs } from '@core/selectors/workforce';
+import { selectSuperseded } from '@core/selectors/assets';
 import { TICKS_PER_HOUR } from '@core/sim-time';
 import type { SiteId } from '@core/ids';
 import type { Offer } from '@core/domains/contracts';
 import type { WorkOrder } from '@core/domains/workforce';
 import type { GameState } from '@core/types';
-import { alertSubjectLabel, envelopeCategoryLabel, incidentCopy, offerLabel, unacknowledgedIncidentsCopy, workOrderCopy } from './format';
+import { alertSubjectLabel, envelopeCategoryLabel, incidentCopy, offerLabel, refreshQueueItemLabel, unacknowledgedIncidentsCopy, workOrderCopy } from './format';
+import { showRefreshQueue } from './disclosure';
 import { onActivateKey } from './keyboardActivation';
 import { useGameSelector, useGameStore } from './store/GameStore';
 
@@ -39,6 +47,8 @@ interface NowPanelData {
   expiringOffers: Offer[];
   unacknowledgedCount: number;
   currentTick: number;
+  refreshQueueVisible: boolean;
+  refreshQueueCount: number;
 }
 
 function selectNowPanelData(s: GameState, siteId: SiteId): NowPanelData {
@@ -52,6 +62,8 @@ function selectNowPanelData(s: GameState, siteId: SiteId): NowPanelData {
     }),
     unacknowledgedCount: selectUnacknowledgedCount(s),
     currentTick,
+    refreshQueueVisible: showRefreshQueue(s),
+    refreshQueueCount: selectSuperseded(s).length,
   };
 }
 
@@ -161,6 +173,12 @@ export function NowPanel({ siteId }: { siteId: SiteId }) {
           ))
         )}
       </ul>
+
+      {data.refreshQueueVisible && (
+        <div class="vg-now-panel-refresh-queue" aria-label="Refresh queue" data-testid="refresh-queue-item">
+          <span class="vg-mono">{refreshQueueItemLabel(data.refreshQueueCount)}</span>
+        </div>
+      )}
 
       <div class="vg-now-panel-incidents" aria-label="Unacknowledged incidents">
         <span class="vg-mono" data-testid="unacknowledged-count">

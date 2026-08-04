@@ -14,10 +14,12 @@ import {
   contractLabel,
   durationFmt,
   eventCopy,
+  generationLaunchCopy,
   incidentCopy,
   moneyFmt,
   offerLabel,
   rackLabel,
+  refreshQueueItemLabel,
   roomLabel,
   slotLabel,
   spendAuthLabel,
@@ -188,5 +190,28 @@ describe('unacknowledgedIncidentsCopy', () => {
   it('pluralizes correctly', () => {
     expect(unacknowledgedIncidentsCopy(1)).toBe('1 unacknowledged incident');
     expect(unacknowledgedIncidentsCopy(3)).toBe('3 unacknowledged incidents');
+  });
+});
+
+describe('refreshQueueItemLabel', () => {
+  it('reads as a full sentence at zero — an active, empty queue, never a bare "0" (§6.6 absent-not-zeroed)', () => {
+    const label = refreshQueueItemLabel(0);
+    expect(label).toBe('Refresh queue empty — no previous-gen hardware');
+    expect(label).not.toBe('0');
+  });
+
+  it('pluralizes correctly for non-zero counts', () => {
+    expect(refreshQueueItemLabel(1)).toBe('1 rack awaiting refresh');
+    expect(refreshQueueItemLabel(3)).toBe('3 racks awaiting refresh');
+  });
+});
+
+describe('generationLaunchCopy', () => {
+  it('composes the launched tier and the current superseded count into human copy', () => {
+    expect(generationLaunchCopy('G2', 3)).toBe('New hardware generation: G2 launched — 3 racks now previous-gen');
+  });
+
+  it('pluralizes a single superseded rack correctly', () => {
+    expect(generationLaunchCopy('L1', 1)).toBe('New hardware generation: L1 launched — 1 rack now previous-gen');
   });
 });
