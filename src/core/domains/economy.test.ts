@@ -329,6 +329,7 @@ describe('dailySalaryCents sums the full staff roster (task-B4.4-brief.md, coord
     skill: 3,
     siteId: SITE_A,
     salaryPerDayCents: FOUNDER_SALARY,
+    jobsCompleted: 0,
   };
   const technician: StaffMemberLike = {
     id: staffId('staff-tech-1'),
@@ -337,6 +338,7 @@ describe('dailySalaryCents sums the full staff roster (task-B4.4-brief.md, coord
     skill: 1,
     siteId: SITE_A,
     salaryPerDayCents: TECHNICIAN_SALARY,
+    jobsCompleted: 0,
   };
   const electrician: StaffMemberLike = {
     id: staffId('staff-electrician-1'),
@@ -345,6 +347,7 @@ describe('dailySalaryCents sums the full staff roster (task-B4.4-brief.md, coord
     skill: 1,
     siteId: SITE_A,
     salaryPerDayCents: ELECTRICIAN_SALARY,
+    jobsCompleted: 0,
   };
   const pm: StaffMemberLike = {
     id: staffId('staff-pm-1'),
@@ -353,6 +356,7 @@ describe('dailySalaryCents sums the full staff roster (task-B4.4-brief.md, coord
     skill: 1,
     siteId: SITE_A,
     salaryPerDayCents: PM_SALARY,
+    jobsCompleted: 0,
   };
 
   test('a founder-only roster posts exactly the founder salary (unchanged behavior from the pre-fix selectFounder-only read)', () => {
