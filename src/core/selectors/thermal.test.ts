@@ -70,6 +70,7 @@ function makeState(config: {
         status: 'active',
         openedAtTick: 0,
         isStarterRoom: true,
+        facilityFeedCapacityMW: 1000,
       },
     },
     rows: {
@@ -103,7 +104,7 @@ function makeState(config: {
     facilityDraw: {},
     siteBrownoutUntilTick: {},
     surges: [],
-    energyBilledWhCents: 0,
+    energyBilledCents: 0,
     drCurtailment: [],
   };
 

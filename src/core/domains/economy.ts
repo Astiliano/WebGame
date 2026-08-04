@@ -194,7 +194,7 @@ function tickRevenueCents(ctx: TickContext): number {
 }
 
 // Symmetric power-cost side of the same formula, minus the multiplier —
-// power's own cumulative billed-energy field (energyBilledWhCents,
+// power's own cumulative billed-energy field (energyBilledCents,
 // task-T2.1-brief.md) has no selector exposing it yet, and power's real
 // reducer (T2.2) hasn't landed (still stub-wired in reducer.ts as of this
 // task) — so this reads total site draw directly instead. Exact today

@@ -25,7 +25,11 @@ export interface PowerState {
   facilityDraw: Record<RoomId, number>; // cooling equipment draw (§3.4)
   siteBrownoutUntilTick: Record<SiteId, number>; // 0 = none; brownout = 60 ticks (§3.4)
   surges: SurgeWindow[];
-  energyBilledWhCents: number; // cumulative billed cost (exact aggregate)
+  // Cumulative billed cost in CENTS (review round 1: was named
+  // energyBilledWhCents, which read as a Wh x cents compound unit it never
+  // was — it's just money, kept unrounded/exact rather than lossily
+  // rounded to the cent every tick).
+  energyBilledCents: number;
   drCurtailment: never[]; // type-real, always empty in alpha (arch §6 / global-constraints.md: flat $80/MWh, no DR)
 }
 
@@ -35,7 +39,7 @@ export function initialPowerState(): PowerState {
     facilityDraw: {},
     siteBrownoutUntilTick: {},
     surges: [],
-    energyBilledWhCents: 0,
+    energyBilledCents: 0,
     drCurtailment: [],
   };
 }
@@ -112,6 +116,10 @@ function brownoutIncident(ctx: TickContext, siteId: SiteId): DomainEvent {
   return { kind: 'incident.recorded', siteId, incidentKind: 'power.brownout', severity: 'warn', refId: siteId, atTick: ctx.tick };
 }
 
+function brownoutResolvedIncident(siteId: SiteId): DomainEvent {
+  return { kind: 'incident.resolved', incidentKind: 'power.brownout', refId: siteId };
+}
+
 export const powerRealModule: DomainModule<PowerState> = {
   initial: initialPowerState,
 
@@ -131,7 +139,7 @@ export const powerRealModule: DomainModule<PowerState> = {
     const existingSurgeByPlacement = new Map(state.surges.map((w) => [w.placementId, w] as const));
     const nextSiteBrownoutUntilTick: Record<SiteId, number> = { ...state.siteBrownoutUntilTick };
 
-    let energyDeltaWhCents = 0;
+    let energyDeltaCents = 0;
 
     for (const siteId of siteIds) {
       const feedCapacityMW = ctx.selectors.power.selectSiteFeedCapacityMW(ctx.prevState, siteId);
@@ -178,7 +186,7 @@ export const powerRealModule: DomainModule<PowerState> = {
           const breakerTripped = rowMW > row.breakerLimitMW;
           nextRowDraw[row.id] = { instantaneousMW: rowMW, breakerTripped };
           siteMW += rowMW;
-          energyDeltaWhCents += rowMW * CENTS_PER_MW_TICK;
+          energyDeltaCents += rowMW * CENTS_PER_MW_TICK;
 
           if (breakerTripped) events.push(breakerTrippedIncident(ctx, siteId, row.id));
         }
@@ -190,16 +198,35 @@ export const powerRealModule: DomainModule<PowerState> = {
         const facilityMW = ctx.selectors.assets.selectCoolingCapacityMW(ctx.prevState, roomId);
         nextFacilityDraw[roomId] = facilityMW;
         siteMW += facilityMW;
-        energyDeltaWhCents += facilityMW * CENTS_PER_MW_TICK;
+        energyDeltaCents += facilityMW * CENTS_PER_MW_TICK;
       }
 
       // A brownout, once started, runs its fixed 60-tick course untouched
       // (task-T2.2-brief.md: "lasts exactly 60 ticks") — only a site that
-      // is NOT currently browned out gets evaluated against feed capacity.
-      const currentlyBrownedOut = ctx.tick < (state.siteBrownoutUntilTick[siteId] ?? 0);
-      if (!currentlyBrownedOut && siteMW > feedCapacityMW) {
-        nextSiteBrownoutUntilTick[siteId] = ctx.tick + BROWNOUT_DURATION_TICKS;
-        events.push(brownoutIncident(ctx, siteId));
+      // is NOT currently browned out gets (re-)evaluated against feed
+      // capacity. On the exact tick a prior window expires (review round 1
+      // fix), the paired incident.resolved fires exactly once — resolved
+      // is always emitted before any new incident.recorded, never the
+      // reverse (resolve-then-reopen), so a still-overdrawn site closes
+      // out the old incident and opens a fresh one in the same depth-1
+      // array rather than silently orphaning the resolved pairing.
+      const priorUntil = state.siteBrownoutUntilTick[siteId] ?? 0;
+      const currentlyBrownedOut = ctx.tick < priorUntil;
+      if (!currentlyBrownedOut) {
+        const justExpired = priorUntil > 0;
+        const stillOverdrawn = siteMW > feedCapacityMW;
+
+        if (justExpired) events.push(brownoutResolvedIncident(siteId));
+
+        if (stillOverdrawn) {
+          nextSiteBrownoutUntilTick[siteId] = ctx.tick + BROWNOUT_DURATION_TICKS;
+          events.push(brownoutIncident(ctx, siteId));
+        } else if (justExpired) {
+          // Explicitly clear — leaving the stale `priorUntil` in place
+          // would make every future tick re-read `justExpired: true` and
+          // re-emit incident.resolved forever.
+          nextSiteBrownoutUntilTick[siteId] = 0;
+        }
       }
     }
 
@@ -208,7 +235,7 @@ export const powerRealModule: DomainModule<PowerState> = {
       facilityDraw: nextFacilityDraw,
       siteBrownoutUntilTick: nextSiteBrownoutUntilTick,
       surges: nextSurges,
-      energyBilledWhCents: state.energyBilledWhCents + energyDeltaWhCents,
+      energyBilledCents: state.energyBilledCents + energyDeltaCents,
       drCurtailment: [],
     };
     return { state: nextState, events };
@@ -306,7 +333,7 @@ export const powerRealModule: DomainModule<PowerState> = {
   // Exact per-60-tick-cycle energy aggregate per placement × elapsed full
   // cycles + a remainder-tick sum (task-T2.2-brief.md step 2) — scoped to
   // ENERGY BILLING ONLY (the §3.2 coarse≡fine exactness guarantee this task
-  // is tested against is specifically about energyBilledWhCents). Assumes
+  // is tested against is specifically about energyBilledCents). Assumes
   // steady state for the whole [fromTick, toTick) jump: the placement/rack/
   // row set, trip status, and cooling-unit online set are all read once
   // from ctx.prevState and held fixed — no surge/trip/brownout transition
@@ -318,7 +345,7 @@ export const powerRealModule: DomainModule<PowerState> = {
   advanceContinuous(state, fromTick, toTick, ctx) {
     if (toTick <= fromTick) return state;
     const totalTicks = toTick - fromTick;
-    let energyDeltaWhCents = 0;
+    let energyDeltaCents = 0;
 
     for (const placement of ctx.selectors.contracts.selectActivePlacements(ctx.prevState)) {
       if (placement.suspended) continue;
@@ -338,7 +365,7 @@ export const powerRealModule: DomainModule<PowerState> = {
       for (let i = 0; i < remainderTicks; i++) {
         remainderMW += placementDrawMW(ctx, placement.id, fromTick + i, false);
       }
-      energyDeltaWhCents += (oneCycleMW * fullCycles + remainderMW) * CENTS_PER_MW_TICK;
+      energyDeltaCents += (oneCycleMW * fullCycles + remainderMW) * CENTS_PER_MW_TICK;
     }
 
     // Facility draw is constant for the whole jump (no cooling-unit online/
@@ -346,11 +373,11 @@ export const powerRealModule: DomainModule<PowerState> = {
     for (const siteId of ctx.selectors.topology.selectAllSiteIds(ctx.prevState)) {
       for (const roomId of ctx.selectors.power.selectRoomIdsForSite(ctx.prevState, siteId)) {
         const facilityMW = ctx.selectors.assets.selectCoolingCapacityMW(ctx.prevState, roomId);
-        energyDeltaWhCents += facilityMW * CENTS_PER_MW_TICK * totalTicks;
+        energyDeltaCents += facilityMW * CENTS_PER_MW_TICK * totalTicks;
       }
     }
 
-    if (energyDeltaWhCents === 0) return state; // identity-when-unchanged, same convention as tick()
-    return { ...state, energyBilledWhCents: state.energyBilledWhCents + energyDeltaWhCents };
+    if (energyDeltaCents === 0) return state; // identity-when-unchanged, same convention as tick()
+    return { ...state, energyBilledCents: state.energyBilledCents + energyDeltaCents };
   },
 };

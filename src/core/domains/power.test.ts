@@ -79,6 +79,7 @@ function makeState(
         status: 'active',
         openedAtTick: 0,
         isStarterRoom: true,
+        facilityFeedCapacityMW: 1000, // power's own tests don't exercise thermal's throttle — generous, non-constraining default
       },
     },
     rows: {
@@ -393,7 +394,7 @@ describe('powerRealModule.tick — site brownout (task-T2.2-brief.md)', () => {
     expect(events).toEqual([]); // no re-fire while already active
   });
 
-  test('once the window elapses, a still-overdrawn site starts a brand new brownout', () => {
+  test('once the window elapses, a still-overdrawn site resolves the old incident and opens a new one in the same depth-1 array (review round 1 fix)', () => {
     const jitter = expectedJitter();
     // 240 (≡ 0 mod 60, "full load" block) doubles as both the prior window's
     // expiry and this tick — tick === until means no longer active.
@@ -408,7 +409,40 @@ describe('powerRealModule.tick — site brownout (task-T2.2-brief.md)', () => {
     const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, 240));
 
     expect(next.siteBrownoutUntilTick[SITE]).toBe(240 + BALANCE.brownoutDurationTicks);
-    expect(events).toHaveLength(1);
+    // Resolve-then-reopen: incident.resolved for the expired window always
+    // precedes the fresh incident.recorded, never the reverse.
+    expect(events).toEqual([
+      { kind: 'incident.resolved', incidentKind: 'power.brownout', refId: SITE },
+      { kind: 'incident.recorded', siteId: SITE, incidentKind: 'power.brownout', severity: 'warn', refId: SITE, atTick: 240 },
+    ]);
+  });
+
+  test('once the window elapses, a now-recovered site emits only the resolved incident and clears siteBrownoutUntilTick (review round 1 fix)', () => {
+    const jitter = expectedJitter();
+    const expired: PowerState = { ...initialPowerState(), siteBrownoutUntilTick: { [SITE]: 240 } };
+    const state = makeState({
+      feedCapacityMW: 1000, // draw is now comfortably within feed — recovered
+      archetype: 'batch',
+      maxDrawMW: 6 / jitter,
+      power: expired,
+    });
+
+    const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, 240));
+
+    expect(next.siteBrownoutUntilTick[SITE]).toBe(0); // explicitly cleared, not left stale at 240
+    expect(events).toEqual([{ kind: 'incident.resolved', incidentKind: 'power.brownout', refId: SITE }]);
+  });
+
+  test('the resolved incident fires exactly once — the tick after clearing, nothing re-fires', () => {
+    const jitter = expectedJitter();
+    const expired: PowerState = { ...initialPowerState(), siteBrownoutUntilTick: { [SITE]: 240 } };
+    const recoveredState = makeState({ feedCapacityMW: 1000, archetype: 'batch', maxDrawMW: 6 / jitter, power: expired });
+
+    const { state: afterResolve } = powerRealModule.tick(recoveredState.power, makeCtx(recoveredState, 240));
+    const stateAtNextTick = { ...recoveredState, power: afterResolve };
+    const { events: nextTickEvents } = powerRealModule.tick(afterResolve, makeCtx(stateAtNextTick, 241));
+
+    expect(nextTickEvents).toEqual([]);
   });
 });
 
@@ -490,8 +524,8 @@ describe('powerRealModule — exact-aggregate billing (task-T2.2-brief.md, §3.2
 
     const advanced = powerRealModule.advanceContinuous(baseline.power, fromTick, fromTick + totalTicks, makeCtx(baseline, fromTick));
 
-    expect(advanced.energyBilledWhCents).toBeCloseTo(fine.power.energyBilledWhCents, 6);
-    expect(advanced.energyBilledWhCents).toBeGreaterThan(0); // sanity: not a vacuous 0 === 0 pass
+    expect(advanced.energyBilledCents).toBeCloseTo(fine.power.energyBilledCents, 6);
+    expect(advanced.energyBilledCents).toBeGreaterThan(0); // sanity: not a vacuous 0 === 0 pass
   });
 
   test('advanceContinuous is a no-op past a tripped row, and identity when nothing draws', () => {

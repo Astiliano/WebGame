@@ -45,6 +45,7 @@ function makeCtx(prevState: GameState, tick: number): TickContext {
 function makeState(
   overrides: {
     feedCapacityMW?: number;
+    facilityFeedCapacityMW?: number;
     breakerLimitMW?: number;
     rowInstantaneousMW?: number;
     rowBreakerTripped?: boolean;
@@ -68,6 +69,11 @@ function makeState(
         status: 'active',
         openedAtTick: 0,
         isStarterRoom: true,
+        // Room's own facility (cooling equipment) power pool, separate
+        // from Site.feedCapacityMW above (review round 1 fix, §3.4(b)) —
+        // generous/non-constraining default so only the throttle tests
+        // below need to override it.
+        facilityFeedCapacityMW: overrides.facilityFeedCapacityMW ?? 1000,
       },
     },
     rows: {
@@ -114,7 +120,7 @@ function makeState(
     facilityDraw: overrides.facilityOverride ?? { [ROOM]: overrides.coolingRatingMW ?? 10 },
     siteBrownoutUntilTick: {},
     surges: [],
-    energyBilledWhCents: 0,
+    energyBilledCents: 0,
     drCurtailment: [],
   };
 
@@ -210,32 +216,51 @@ describe('thermalRealModule.tick — over-temp hysteresis (task-T2.3-brief.md)',
   });
 });
 
-describe('thermalRealModule.tick — cooling throttle (task-T2.3-brief.md)', () => {
-  test('proportional when site draw exceeds feed: throttle < 1, and never touches power.rowDraw', () => {
-    // feed 15MW; IT 12MW + facility 10MW = 22MW total -> 7MW overdraw against a 10MW facility -> throttle 0.3.
-    const state = makeState({ feedCapacityMW: 15, rowInstantaneousMW: 12, coolingRatingMW: 10, facilityOverride: { [ROOM]: 10 } });
+describe('thermalRealModule.tick — cooling throttle (task-T2.3-brief.md, §3.4(b), review round 1 fix)', () => {
+  // Keyed on the ROOM's own facility feed pool (Room.facilityFeedCapacityMW,
+  // topology.ts) vs its facility draw (power's selectFacilityDraw) — NOT
+  // Site.feedCapacityMW (power's own, separate, site-level brownout signal;
+  // see power.test.ts's brownout tests). §3.4(b)'s facility-pool throttle
+  // must be able to fire independently of any site-level condition.
+  test('proportional when a room’s facility draw (10) exceeds its own facility feed pool (6), while site total (10) stays well under the 30MW site feed', () => {
+    const state = makeState({
+      feedCapacityMW: 30,
+      facilityFeedCapacityMW: 6,
+      rowInstantaneousMW: 0,
+      coolingRatingMW: 10,
+      facilityOverride: { [ROOM]: 10 },
+    });
     const rowDrawBefore = state.power.rowDraw[ROW];
 
     const { state: next } = thermalRealModule.tick(state.thermal, makeCtx(state, 0));
 
-    expect(next.coolingThrottle[ROOM]).toBeCloseTo(0.3, 9);
+    expect(next.coolingThrottle[ROOM]).toBeCloseTo(6 / 10, 9);
     expect(next.coolingThrottle[ROOM]).toBeLessThan(1);
     // thermal's own state slice cannot touch power's — assert the INPUT
     // power state itself was never read-written through any side channel.
     expect(state.power.rowDraw[ROW]).toEqual(rowDrawBefore);
-    expect(state.power.rowDraw[ROW]?.instantaneousMW).toBe(12); // untouched
+    expect(state.power.rowDraw[ROW]?.instantaneousMW).toBe(0); // untouched
+    // And the site itself is nowhere near brownout territory (power's own
+    // concern, entirely unaffected by this room-level throttle firing).
+    expect(state.power.siteBrownoutUntilTick[SITE] ?? 0).toBe(0);
   });
 
-  test('stays at 1.0 (no throttle) when site draw is within feed capacity', () => {
-    const state = makeState({ feedCapacityMW: 1000, rowInstantaneousMW: 12, coolingRatingMW: 10, facilityOverride: { [ROOM]: 10 } });
+  test('stays at 1.0 (no throttle) when facility draw is within the room’s own facility feed pool', () => {
+    const state = makeState({ facilityFeedCapacityMW: 20, coolingRatingMW: 10, facilityOverride: { [ROOM]: 10 } });
     const { state: next } = thermalRealModule.tick(state.thermal, makeCtx(state, 0));
     expect(next.coolingThrottle[ROOM]).toBe(1.0);
   });
 
-  test('throttle floors at 0 (never negative) for an extreme overdraw', () => {
-    const state = makeState({ feedCapacityMW: 1, rowInstantaneousMW: 12, coolingRatingMW: 10, facilityOverride: { [ROOM]: 10 } });
+  test('throttle floors at 0 (never negative) when the room has no facility feed pool at all', () => {
+    const state = makeState({ facilityFeedCapacityMW: 0, coolingRatingMW: 10, facilityOverride: { [ROOM]: 10 } });
     const { state: next } = thermalRealModule.tick(state.thermal, makeCtx(state, 0));
     expect(next.coolingThrottle[ROOM]).toBe(0);
+  });
+
+  test('no throttle at all when the room draws no facility power', () => {
+    const state = makeState({ facilityFeedCapacityMW: 6, coolingRatingMW: 0, facilityOverride: { [ROOM]: 0 } });
+    const { state: next } = thermalRealModule.tick(state.thermal, makeCtx(state, 0));
+    expect(next.coolingThrottle[ROOM]).toBe(1.0);
   });
 });
 

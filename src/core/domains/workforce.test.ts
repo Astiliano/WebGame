@@ -580,6 +580,10 @@ describe('blueprint.stamp (arch §2.9, task-T3.2-brief.md)', () => {
           status: 'active',
           openedAtTick: 0,
           isStarterRoom: true,
+          // Room's own facility power pool (topology.ts, review round 1
+          // fix / T2.2-T2.3 review) — not exercised by workforce's own
+          // tests, generous/non-constraining default.
+          facilityFeedCapacityMW: 1000,
         },
       },
     };

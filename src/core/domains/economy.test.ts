@@ -73,6 +73,10 @@ const gameStateWithStarterRoom: GameState = {
         status: 'active',
         openedAtTick: 0,
         isStarterRoom: true,
+        // Room's own facility power pool (topology.ts, review round 1 fix
+        // / T2.2-T2.3 review) — not exercised by economy's own tests,
+        // generous/non-constraining default.
+        facilityFeedCapacityMW: 1000,
       },
     },
     rows: {},

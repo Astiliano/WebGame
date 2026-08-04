@@ -65,3 +65,18 @@ export function selectStrandedCapacity(
   const bindingConstraint: 'power' | 'cooling' = powerHeadroomMW <= coolingHeadroomMW ? 'power' : 'cooling';
   return { strandedMW, bindingConstraint };
 }
+
+// --- Non-frozen addition (review round 1 fix / design §3.3, §3.4(b)) ---
+//
+// thermal's own reducer needs each room's facility (cooling equipment)
+// power pool (Room.facilityFeedCapacityMW, topology.ts) to compute its
+// per-room cooling throttle. No topology selector exposes a Room by id
+// (only selectRowForSlot/selectRoomForRow resolve one via a slot/row), and
+// this file may not import topology's own file (global-constraints.md) —
+// same rationale as selectors/power.ts's own non-frozen additions: this
+// selector file may read any GameState slice directly, and thermal's
+// reducer reaches it via ctx.selectors.thermal, exactly like every other
+// cross-domain read.
+export function selectRoomFacilityFeedCapacityMW(s: Readonly<GameState>, roomId: RoomId): number {
+  return s.topology.rooms[roomId]?.facilityFeedCapacityMW ?? 0;
+}

@@ -5,7 +5,7 @@
 // (own-domain registry-line allowance, task-F8-brief.md).
 import type { DomainEvent } from '../domain-events';
 import type { DomainModule, TickContext } from '../domain-module';
-import type { RoomId, SiteId } from '../ids';
+import type { RoomId } from '../ids';
 
 export interface ThermalState {
   roomTempC: Record<RoomId, number>; // ambient 22; rises when heatLoad > capacity×throttle
@@ -39,26 +39,24 @@ function nextOverTemp(wasOverTemp: boolean, tempC: number): boolean {
   return tempC > OVER_TEMP_ENTER_C; // becomes over only once it exceeds 27
 }
 
-// Site-wide cooling throttle (task-T2.3-brief.md: "proportional on facility
-// overdraw, never touches rowDraw"): if IT + facility draw would exceed the
-// site's feed, cooling is throttled down just enough to bring the site back
-// within budget — IT draw is never touched, only how much of the room's
-// rated cooling capacity actually gets used in the temp model below. Reads
-// power's own selectors (siteDraw/facilityDraw/feedCapacity) — ctx.selectors
-// is the only legal cross-domain read (domain-module.ts's TickContext doc).
-function siteCoolingThrottle(ctx: TickContext, siteId: SiteId): number {
-  const feedCapacityMW = ctx.selectors.power.selectSiteFeedCapacityMW(ctx.prevState, siteId);
-  const totalMW = ctx.selectors.power.selectSiteDraw(ctx.prevState, siteId); // IT + facility, at rated (unthrottled) capacity
-  let facilityMW = 0;
-  for (const roomId of ctx.selectors.power.selectRoomIdsForSite(ctx.prevState, siteId)) {
-    facilityMW += ctx.selectors.power.selectFacilityDraw(ctx.prevState, roomId);
-  }
+// Per-room cooling throttle (review round 1 fix — design §3.4(b)): each
+// room has its OWN facility (cooling equipment) power pool
+// (Room.facilityFeedCapacityMW, topology.ts), separate from the site's IT
+// feed (Site.feedCapacityMW, power's own brownout signal — untouched by
+// this) and separate from every row's own breaker (rowDraw is never read
+// or written here). If the room's rated (unthrottled) facility draw
+// exceeds its own facility feed pool, cooling is throttled proportionally
+// — capacityMW / facilityMW — down to whatever fraction of full power the
+// pool can actually sustain. Reads power's selectFacilityDraw and this
+// file's own selectRoomFacilityFeedCapacityMW (selectors/thermal.ts) —
+// ctx.selectors is the only legal cross-domain read (domain-module.ts's
+// TickContext doc).
+function roomCoolingThrottle(ctx: TickContext, roomId: RoomId): number {
+  const facilityMW = ctx.selectors.power.selectFacilityDraw(ctx.prevState, roomId);
+  if (facilityMW <= 0) return 1.0;
 
-  const overdrawMW = totalMW - feedCapacityMW;
-  if (overdrawMW <= 0 || facilityMW <= 0) return 1.0;
-
-  const throttle = (facilityMW - overdrawMW) / facilityMW;
-  return Math.min(1, Math.max(0, throttle));
+  const capacityMW = ctx.selectors.thermal.selectRoomFacilityFeedCapacityMW(ctx.prevState, roomId);
+  return Math.min(1, Math.max(0, capacityMW / facilityMW));
 }
 
 export const thermalRealModule: DomainModule<ThermalState> = {
@@ -78,9 +76,8 @@ export const thermalRealModule: DomainModule<ThermalState> = {
     const nextCoolingThrottle: Record<RoomId, number> = {};
 
     for (const siteId of siteIds) {
-      const throttle = siteCoolingThrottle(ctx, siteId);
-
       for (const roomId of ctx.selectors.power.selectRoomIdsForSite(ctx.prevState, siteId)) {
+        const throttle = roomCoolingThrottle(ctx, roomId);
         const heatLoadMW = ctx.selectors.thermal.selectHeatLoadMW(ctx.prevState, roomId);
         const coolingCapacityMW = ctx.selectors.assets.selectCoolingCapacityMW(ctx.prevState, roomId);
         const deficitMW = heatLoadMW - coolingCapacityMW * throttle;
@@ -155,9 +152,8 @@ export const thermalRealModule: DomainModule<ThermalState> = {
     let nextCoolingThrottle: Record<RoomId, number> | null = null;
 
     for (const siteId of siteIds) {
-      const throttle = siteCoolingThrottle(ctx, siteId);
-
       for (const roomId of ctx.selectors.power.selectRoomIdsForSite(ctx.prevState, siteId)) {
+        const throttle = roomCoolingThrottle(ctx, roomId);
         const heatLoadMW = ctx.selectors.thermal.selectHeatLoadMW(ctx.prevState, roomId);
         const coolingCapacityMW = ctx.selectors.assets.selectCoolingCapacityMW(ctx.prevState, roomId);
         const deficitMW = heatLoadMW - coolingCapacityMW * throttle;
