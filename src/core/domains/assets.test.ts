@@ -88,6 +88,7 @@ function fullLoadContractsState(targetRackId: typeof RACK_AC1_1): GameState['con
     nextBoardRefreshTick: {},
     nextRepAccrualTick: null,
     pendingBreachEvaluation: [],
+    anchorOfferState: {},
   };
 }
 
@@ -103,6 +104,7 @@ function emptyContractsState(): GameState['contracts'] {
     nextBoardRefreshTick: {},
     nextRepAccrualTick: null,
     pendingBreachEvaluation: [],
+    anchorOfferState: {},
   };
 }
 

@@ -247,4 +247,7 @@ export const contractsRealisticState: ContractsState = {
   // T4.2 review-round-2 addition — no applyEvent(contracts.placementResumed)
   // has queued a pending breach evaluation against this fixture.
   pendingBreachEvaluation: [],
+  // Beta B4.2 addition — repPoints (23) is below the 55-point 3★ threshold,
+  // so no site here has ever begun an anchor-eligibility episode.
+  anchorOfferState: {},
 };

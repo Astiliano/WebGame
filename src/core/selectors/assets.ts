@@ -6,6 +6,7 @@ import type { HardwareTier } from '../domain-types';
 import type { RackId, RoomId, SiteId } from '../ids';
 import { ALL_HARDWARE_TIERS } from '../domains/assets';
 import type { Rack } from '../domains/assets';
+import { selectSiteOfRack } from './topology';
 import type { GameState } from '../types';
 
 export function selectRack(s: Readonly<GameState>, rackId: RackId): Rack | null {
@@ -123,4 +124,24 @@ export function selectHighestOwnedTier(s: Readonly<GameState>): HardwareTier | n
     if (highest === null || TIER_RANK[rack.tier] > TIER_RANK[highest]) highest = rack.tier;
   }
   return highest;
+}
+
+// Beta B4.2 anchor-eligibility input (§5.1/§2 round-7): every rack at
+// `siteId` matching `tier` exactly and currently online — fills the "list
+// all racks at a site" gap contracts.ts's own T4.2 header note 5 flagged
+// (no such selector existed anywhere in assets/topology). Resolves site via
+// topology's selectSiteOfRack directly — selector files may freely
+// cross-import each other's bodies (same precedent as thermal.ts importing
+// from assets.ts/power.ts/topology.ts). contracts.ts's tick() combines this
+// with its own usedComputeSlotsOnRack to derive "dedicated-capable" —
+// "capable" (online + right tier + at-site) is this selector's job;
+// "dedicated" (0 assigned compute slots) is contracts' own state to know.
+export function selectOnlineRacksAtSiteByTier(s: Readonly<GameState>, siteId: SiteId, tier: HardwareTier): RackId[] {
+  const racks: RackId[] = [];
+  for (const rack of Object.values(s.assets.racks)) {
+    if (rack.tier !== tier || !rack.online) continue;
+    if (selectSiteOfRack(s, rack.id) !== siteId) continue;
+    racks.push(rack.id);
+  }
+  return racks.sort();
 }

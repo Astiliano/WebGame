@@ -149,6 +149,7 @@ const contractsState: ContractsState = {
   nextBoardRefreshTick: {},
   nextRepAccrualTick: null,
   pendingBreachEvaluation: [],
+  anchorOfferState: {},
 };
 
 // contract-deltas.md: "Trial EV2 grant is NOT created by verdigris.tick —

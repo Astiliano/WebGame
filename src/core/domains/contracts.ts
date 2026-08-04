@@ -134,6 +134,14 @@ export interface ContractHistoryEntry {
   breaches: number;
 }
 
+// Beta B4.2 (§5.1/§2 round-7): per-site anchor-offer eligibility/lag
+// bookkeeping — see updateAnchorOfferForSite's own comment (below) for the
+// full state machine. Exact shape per task-B4.2-brief.md, verbatim.
+export interface AnchorOfferState {
+  eligibleSinceTick: number | null;
+  offeredAtTick: number | null;
+}
+
 export interface ContractsState {
   board: Record<OfferId, Offer>;
   active: Record<ContractId, ActiveContract>;
@@ -148,6 +156,8 @@ export interface ContractsState {
   // contract ids whose outages closed via applyEvent(contracts.placementResumed)
   // since tick()'s step 4 last ran, awaiting a breach evaluation next tick.
   pendingBreachEvaluation: ContractId[];
+  // Beta B4.2 addition (migrations[1] fills {} for pre-Beta saves).
+  anchorOfferState: Record<SiteId, AnchorOfferState>;
 }
 
 export function initialContractsState(): ContractsState {
@@ -162,6 +172,7 @@ export function initialContractsState(): ContractsState {
     nextBoardRefreshTick: {},
     nextRepAccrualTick: null,
     pendingBreachEvaluation: [],
+    anchorOfferState: {},
   };
 }
 
@@ -269,7 +280,7 @@ export function computeUptimePct(outages: readonly OutageInterval[], now: number
 
 // --- Reducer-local helpers ---
 
-function usedComputeSlotsOnRack(state: ContractsState, rackId: RackId): number {
+export function usedComputeSlotsOnRack(state: ContractsState, rackId: RackId): number {
   let used = 0;
   for (const placement of Object.values(state.placements)) {
     if (placement.rackId !== rackId) continue;
@@ -582,6 +593,143 @@ function guaranteedFillableOffer(site: SiteId, periodIndex: number, nowTick: num
   };
 }
 
+// --- Anchor board offer generation (Beta B4.2, §5.1/§2 round-7) ---
+//
+// Eligibility = site's rep at 3★+ AND >=2 "dedicated-capable" racks (online,
+// installed at the site, currently carrying 0 assigned compute slots — the
+// exact predicate anchor.sign itself already enforces via
+// usedComputeSlotsOnRack) at the FLEET's highest owned tier
+// (ctx.selectors.assets.selectHighestOwnedTier, task-B4.1's own selector —
+// reused rather than reinvented per this task's kickoff; Beta stays
+// single-site, global-constraints.md, so "fleet's top tier" and "this
+// site's top tier" coincide) — which must itself be G1+ per §5.1's own
+// anchor.sign floor; a fleet topping out at AC1 is never eligible no
+// matter how many AC1 racks it owns.
+//
+// Per-site state machine (anchorOfferState[siteId], driven by
+// updateAnchorOfferForSite, called once per site from tick() AFTER rep
+// accrual so eligibility reads this same tick's freshly-accrued rep):
+//   - eligible + no offer pending (offeredAtTick null) -> stamp
+//     eligibleSinceTick once (leave alone if already stamped).
+//   - ineligible again BEFORE the offer surfaces (rep drop, rack sold/
+//     moved away, top tier drops) -> reset eligibleSinceTick to null.
+//     Regaining eligibility later re-stamps fresh — the lag restarts from
+//     scratch. Documented interpretation (task-B4.2-brief.md kickoff).
+//   - ctx.tick >= eligibleSinceTick + offerLagTicks -> surface the one
+//     offer onto the board, stamp offeredAtTick.
+//   - the surfaced offer's own expiry: it's a normal board entry once
+//     placed, so tick()'s generic step-2 expiry removes it like any other
+//     offer; this function detects that (the offer, reconstructed from the
+//     stored (site, offeredAtTick) pair — no separate id field, per the
+//     brief's exact AnchorOfferState shape — is no longer on the board) and
+//     resets both fields, re-stamping eligibleSinceTick to `ctx.tick`
+//     immediately if STILL eligible (the full lag runs again —
+//     "regenerating on the same lag"), else leaving it null until
+//     eligibility is regained.
+//   - an anchor gets SIGNED (anchorSlot[siteId] filled, via the real,
+//     unmodified anchor.sign action — note 2's redesign means signing never
+//     consumes this board offer, so it must be cleared here explicitly):
+//     single-slot rule — remove any pending offer from the board and fully
+//     reset the site's anchorOfferState. A later buyout/cancellation starts
+//     a brand new eligibility episode, same as any other eligibility loss.
+// Exported so selectors/contracts.ts's selectAnchorOffer can reconstruct
+// the id without a separate stored field (AnchorOfferState's exact shape
+// per the brief has none) — single source of truth, same as the shared
+// pure-helper precedent this file's own header describes.
+export function anchorOfferId(site: SiteId, offeredAtTick: number): OfferId {
+  return offerId(`offer-anchor-board-${site}-${String(offeredAtTick)}`);
+}
+
+// Pure — no hashRoll needed (unlike generateHashedOffer): every field is a
+// fixed formula of (tier, offeredAtTick), same as the pre-existing
+// guaranteedFillableOffer's hardcoded shape — there is nothing left to
+// randomize once the site's top owned tier is known. Mirrors anchor.sign's
+// own synthesized-offer formula (applyAction's 'anchor.sign' case) exactly,
+// at the initial (3★) anchorBonus step and the standard SLA target — this
+// is a PREVIEW/advertisement, not a binding quote; the real variant/SLA/
+// bonus step are only fixed at anchor.sign time. Exported for direct pure
+// boundary testing (same precedent as trainingTierCeiling).
+export function generateAnchorOffer(site: SiteId, tier: HardwareTier, offeredAtTick: number): Offer {
+  const tierSpec = BALANCE.tiers[tier];
+  return {
+    id: anchorOfferId(site, offeredAtTick),
+    archetype: 'inference', // §5.1: anchor contracts are always the local Inference variant
+    workloadClass: 'gpu',
+    requiredTier: tier,
+    computeSlots: tierSpec.computeSlots * 2, // sized 2 racks at the site's top owned tier
+    maxDrawMW: tierSpec.maxDrawMW * 2,
+    ratePerHourCents: Math.round(tierSpec.maxDrawMW * 2 * BALANCE.powerRateCentsPerMWh * (tierMultiplier(tier) + BALANCE.anchorBonus[3])),
+    durationTicks: null,
+    slaUptimePct: BALANCE.sla.standardUptimePct,
+    expiresAtTick: offeredAtTick + BALANCE.anchorBoard.offerTtlTicks,
+    anchor: true,
+  };
+}
+
+// "Capable" (online + right tier + resolvable to this site) is
+// selectOnlineRacksAtSiteByTier's job (selectors/assets.ts, Beta B4.2
+// addition filling this file's own T4.2 header note 5 gap); "dedicated" (0
+// assigned compute slots — reads `next`, contracts' own in-progress state,
+// not ctx.prevState, since only contracts knows its own placements) is
+// this file's usedComputeSlotsOnRack, already shared with anchor.sign's own
+// validation above.
+function dedicatedCapableRackCount(next: ContractsState, ctx: TickContext, site: SiteId, tier: HardwareTier): number {
+  const candidates = ctx.selectors.assets.selectOnlineRacksAtSiteByTier(ctx.prevState, site, tier);
+  return candidates.filter((rackId) => usedComputeSlotsOnRack(next, rackId) === 0).length;
+}
+
+function updateAnchorOfferForSite(next: ContractsState, ctx: TickContext, site: SiteId, highestOwnedTier: HardwareTier | null): ContractsState {
+  const current: AnchorOfferState = next.anchorOfferState[site] ?? { eligibleSinceTick: null, offeredAtTick: null };
+
+  // Single-slot rule (§5.1) pre-empts everything else — see this section's
+  // header comment.
+  if ((next.anchorSlot[site] ?? null) !== null) {
+    let board = next.board;
+    if (current.offeredAtTick !== null) {
+      const id = anchorOfferId(site, current.offeredAtTick);
+      if (board[id] !== undefined) {
+        board = { ...board };
+        Reflect.deleteProperty(board, id);
+      }
+    }
+    if (current.eligibleSinceTick === null && current.offeredAtTick === null && board === next.board) return next; // already at rest
+    return { ...next, board, anchorOfferState: { ...next.anchorOfferState, [site]: { eligibleSinceTick: null, offeredAtTick: null } } };
+  }
+
+  let eligibleSinceTick = current.eligibleSinceTick;
+  let offeredAtTick = current.offeredAtTick;
+
+  // Detect the surfaced offer's own expiry (already removed from the board
+  // by tick()'s generic step-2 expiry, which always runs before this step).
+  if (offeredAtTick !== null && next.board[anchorOfferId(site, offeredAtTick)] === undefined) {
+    offeredAtTick = null;
+    eligibleSinceTick = null; // re-stamped fresh below if still eligible — "regenerates on the same lag"
+  }
+
+  const qualifyingTier: HardwareTier | null =
+    highestOwnedTier !== null && TIER_ORDER[highestOwnedTier] >= TIER_ORDER.G1 ? highestOwnedTier : null;
+  const repStars = computeRepStars(next.repPoints[site] ?? 0);
+  const isEligible = repStars >= 3 && qualifyingTier !== null && dedicatedCapableRackCount(next, ctx, site, qualifyingTier) >= 2;
+
+  if (offeredAtTick === null) {
+    if (isEligible) {
+      eligibleSinceTick ??= ctx.tick;
+    } else {
+      eligibleSinceTick = null; // lost eligibility before the offer surfaced (or never had it)
+    }
+  }
+
+  let board = next.board;
+  if (qualifyingTier !== null && offeredAtTick === null && eligibleSinceTick !== null && ctx.tick >= eligibleSinceTick + BALANCE.anchorBoard.offerLagTicks) {
+    const offer = generateAnchorOffer(site, qualifyingTier, ctx.tick);
+    board = { ...board, [offer.id]: offer };
+    offeredAtTick = ctx.tick;
+  }
+
+  if (eligibleSinceTick === current.eligibleSinceTick && offeredAtTick === current.offeredAtTick && board === next.board) return next; // nothing changed
+  return { ...next, board, anchorOfferState: { ...next.anchorOfferState, [site]: { eligibleSinceTick, offeredAtTick } } };
+}
+
 function refreshBoardForSite(state: ContractsState, seed: string, site: SiteId, nowTick: number, highestOwnedTier: HardwareTier | null): ContractsState {
   const periodIndex = Math.floor(nowTick / BALANCE.board.refreshTicks);
   const newOffers: Offer[] = [];
@@ -730,6 +878,15 @@ export const contractsRealModule: DomainModule<ContractsState> = {
       next = { ...next, repPoints, nextRepAccrualTick };
     }
 
+    // 6. Anchor board offer generation (Beta B4.2, §5.1/§2 round-7) — see
+    //    updateAnchorOfferForSite's own header comment for the full per-site
+    //    state machine. Runs last so eligibility reads this same tick's
+    //    freshly-accrued repPoints (step 5) and this tick's board (post
+    //    step 2's generic offer expiry), not stale values.
+    for (const site of ctx.selectors.topology.selectAllSiteIds(ctx.prevState)) {
+      next = updateAnchorOfferForSite(next, ctx, site, highestOwnedTier);
+    }
+
     return { state: next, events };
   },
 
@@ -737,7 +894,11 @@ export const contractsRealModule: DomainModule<ContractsState> = {
     switch (action.kind) {
       case 'contract.accept': {
         const offer = state.board[action.offerId];
-        if (!offer) return { state, events: [] };
+        // Anchor offers are advertisement-only (note 2: anchor.sign is a
+        // direct action that never consumes a board offer) — accepting one
+        // here would create a bogus non-anchor ActiveContract that bypasses
+        // anchor.sign's real variant/grandfathering/single-slot gates.
+        if (!offer || offer.anchor) return { state, events: [] };
 
         const newContractId = contractId(`contract-${offer.id}`);
         const board = { ...state.board };
@@ -976,7 +1137,28 @@ export const contractsRealModule: DomainModule<ContractsState> = {
     }
     for (const due of Object.values(state.nextBoardRefreshTick)) candidates.push(due);
     if (state.nextRepAccrualTick !== null) candidates.push(state.nextRepAccrualTick);
+    // Beta B4.2: a site with a stamped-but-not-yet-surfaced anchor
+    // eligibility episode needs its OWN candidate — nothing else schedules
+    // "eligibleSinceTick + offerLagTicks" (the offer isn't on the board yet,
+    // so the board-offer expiry loop above can't see it). The offer's own
+    // expiry, once surfaced, needs no separate entry: it's a normal board
+    // entry by then, already covered by the loop above.
+    for (const anchorState of Object.values(state.anchorOfferState)) {
+      if (anchorState.eligibleSinceTick !== null && anchorState.offeredAtTick === null) {
+        candidates.push(anchorState.eligibleSinceTick + BALANCE.anchorBoard.offerLagTicks);
+      }
+    }
 
     return candidates.length > 0 ? Math.min(...candidates) + 1 : null;
+  },
+
+  // Beta B4.2 (global-constraints.md's migration-mechanism table): CURRENT_
+  // VERSION 1 -> 2, contracts' own filler — same shape as assets.ts's
+  // precedent (a single additive field, defaulted for every pre-Beta save).
+  migrations: {
+    1: (prev: unknown): ContractsState => {
+      const v1 = prev as Omit<ContractsState, 'anchorOfferState'>;
+      return { ...v1, anchorOfferState: {} };
+    },
   },
 };
