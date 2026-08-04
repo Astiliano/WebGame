@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/preact';
 import { BALANCE } from '@core/balance';
+import { initialWorkforceState } from '@core/domains/workforce';
 import {
   assetsRealisticFixture,
   COOLING_UNIT_2,
@@ -331,11 +332,12 @@ describe('RoomTable — underConstruction room build progress (task-B6.2-brief.m
       spendAuth: 'notRequired',
       dueAtTick: null,
       spendRequestedAtTick: null,
+      contractor: false,
     };
     return buildTestState({
       topology: { ...realisticTopologyFixture, rooms: { ...realisticTopologyFixture.rooms, [UNDER_CONSTRUCTION_ROOM]: underConstructionRoom() } },
       construction: { builds: { [CONSTRUCTION_BUILD]: build } },
-      workforce: { staff: { [CREW_STAFF_ID]: crewMember }, queue: [order], history: {}, blueprints: [] },
+      workforce: { staff: { [CREW_STAFF_ID]: crewMember }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: initialWorkforceState().contractorAutoEscalate },
     });
   }
 

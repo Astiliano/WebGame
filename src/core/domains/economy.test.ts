@@ -19,6 +19,7 @@ import type { DomainEvent } from '../domain-events';
 import type { TickContext } from '../domain-module';
 import type { EnvelopeCategory } from '../domain-types';
 import { stubOnlyState } from '../fixtures/gameState.stubOnly';
+import { initialWorkforceState } from './workforce';
 import { placementId, rackId, roomId, siteId, staffId } from '../ids';
 import type { StaffId } from '../ids';
 import { makeRng } from '../prng';
@@ -319,7 +320,7 @@ describe('dailySalaryCents sums the full staff roster (task-B4.4-brief.md, coord
   function workforceWithRoster(members: StaffMemberLike[]): GameState['workforce'] {
     const staff: GameState['workforce']['staff'] = {};
     for (const member of members) staff[member.id] = member;
-    return { staff, queue: [], history: {}, blueprints: [] };
+    return { staff, queue: [], history: {}, blueprints: [], contractorAutoEscalate: initialWorkforceState().contractorAutoEscalate };
   }
 
   const founder: StaffMemberLike = {
