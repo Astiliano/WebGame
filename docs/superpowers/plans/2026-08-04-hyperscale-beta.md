@@ -45,7 +45,7 @@
 | `patterns.training` | 60-step sawtooth: `i => 0.25 + 0.75 * ((i % 20) / 19)` sampled i=0..59, 3dp ("sawtooth bursts to 100%") | §3.4 |
 | `patterns.researchCpu` | 60-step near-flat: `i => 0.7 + 0.05 * Math.sin(2π·i/60)` 3dp (steady CPU research load) | §3.4 (shape tunable) |
 | `anchorBoard` | `{ offerLagTicks: 259_200 (3 days, §2 round-7), offerTtlTicks: 172_800 }` | §2/§8.4 |
-| `buyout` | `{ costMultipleOfDailyRevenue: 3, repPointsLost: 3 }` (relocates T4.2's module constants from contracts.ts into balance — wired by B4.1) | §3.7 (tunable) |
+| `buyout` | `{ costMultipleOfDailyRevenue: 3, repPointsLost: 3 }` (moves buyout constants from contracts.ts into balance, wired by B4.1 — NOTE: these are deliberate Beta REBALANCES of the alpha's effective 1×-daily cost / 5-point rep loss, adjudicated post-B4.1-review; BI2 validates) | §3.7 (tunable) |
 
 ---
 
