@@ -84,7 +84,7 @@ describe('ContractBoard', () => {
     expect(screen.getByTestId(`offer-expiry-${OFFER_CPU_INFERENCE_1}`).textContent).toMatch(/\d+d \d+h|Expired/);
   });
 
-  it('shows Migrate (not Assign) for an already-placed active contract, and dispatches contract.assign on the selected rack', () => {
+  it('shows Migrate (not Assign) for an already-placed active contract, and dispatches contract.assign on the selected rack via click AND keyboard', () => {
     const store = createStore(stateWithBoard());
     render(<ContractBoard roomId={ROOM_PDX_1_STARTER} />);
     const dispatchSpy = vi.spyOn(store, 'dispatch');
@@ -95,21 +95,48 @@ describe('ContractBoard', () => {
 
     const select = screen.getByTestId(`assign-target-${CONTRACT_ID_CPU_INFERENCE_1}`);
     fireEvent.change(select, { target: { value: RACK_AC1_2 } });
-    fireEvent.click(button);
+    const expected = { kind: 'contract.assign' as const, contractId: CONTRACT_ID_CPU_INFERENCE_1, rackId: RACK_AC1_2 };
 
-    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'contract.assign', contractId: CONTRACT_ID_CPU_INFERENCE_1, rackId: RACK_AC1_2 });
+    fireEvent.click(button);
+    expect(dispatchSpy).toHaveBeenCalledWith(expected);
+
+    for (const key of ['Enter', ' ']) {
+      dispatchSpy.mockClear();
+      button.focus();
+      fireEvent.keyDown(button, { key });
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      expect(dispatchSpy).toHaveBeenCalledWith(expected);
+    }
   });
 
-  it('shows Assign (not Migrate) for an unplaced active contract', () => {
+  it('shows Assign (not Migrate) for an unplaced active contract, and dispatches contract.assign via click AND keyboard', () => {
     const contract = unplacedContract();
     const state = stateWithBoard();
-    createStore({ ...state, contracts: { ...state.contracts, active: { ...state.contracts.active, [contract.id]: contract } } });
-
+    const store = createStore({
+      ...state,
+      contracts: { ...state.contracts, active: { ...state.contracts.active, [contract.id]: contract } },
+    });
     render(<ContractBoard roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
 
     const button = screen.getByTestId(`assign-${contract.id}`);
     expect(button.textContent).toBe('Assign');
     expect(button.getAttribute('data-scene-action')).toBe('assign');
+
+    const select = screen.getByTestId(`assign-target-${contract.id}`);
+    fireEvent.change(select, { target: { value: RACK_AC1_1 } });
+    const expected = { kind: 'contract.assign' as const, contractId: contract.id, rackId: RACK_AC1_1 };
+
+    fireEvent.click(button);
+    expect(dispatchSpy).toHaveBeenCalledWith(expected);
+
+    for (const key of ['Enter', ' ']) {
+      dispatchSpy.mockClear();
+      button.focus();
+      fireEvent.keyDown(button, { key });
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      expect(dispatchSpy).toHaveBeenCalledWith(expected);
+    }
   });
 
   it('shows the numeric pattern-peek preview on hover once power is visible (post-EV2/trial)', () => {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { MockInstance } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/preact';
 import {
   assetsRealisticFixture,
@@ -8,15 +9,28 @@ import {
 } from '@core/domains/__fixtures__/assets.realistic';
 import { contractsRealisticState } from '@core/domains/__fixtures__/contracts.realistic';
 import { powerRealisticFixture } from '@core/domains/__fixtures__/power.realistic';
-import { realisticTopologyFixture, ROOM_PDX_1_STARTER, ROW_PDX_1_2, SITE_PDX_1 } from '@core/domains/__fixtures__/topology.realistic';
+import { realisticTopologyFixture, ROOM_PDX_1_STARTER, ROW_PDX_1_1, ROW_PDX_1_2, SITE_PDX_1 } from '@core/domains/__fixtures__/topology.realistic';
 import { contractId, offerId, rackId, slotId } from '@core/ids';
-import type { GameState } from '@core/types';
+import type { Action, GameState } from '@core/types';
 import type { ActiveContract } from '@core/domains/contracts';
 import type { Rack } from '@core/domains/assets';
 import { ContractBoard } from './ContractBoard';
 import { createStore, useGameStore } from './store/GameStore';
 import { buildTestState } from './testFixtures';
 import { RoomTable, SCENE_ACTIONS } from './RoomTable';
+
+// Every real-action control must dispatch on BOTH Enter and Space, exactly
+// as it would on a plain click — proves the keyboard path independently
+// of mouse activation (review round 1: only 'repair' had this before).
+function expectKeyboardDispatchesExactAction(button: HTMLElement, dispatchSpy: MockInstance<(action: Action) => void>, expected: Action): void {
+  for (const key of ['Enter', ' ']) {
+    dispatchSpy.mockClear();
+    button.focus();
+    fireEvent.keyDown(button, { key });
+    expect(dispatchSpy).toHaveBeenCalledTimes(1);
+    expect(dispatchSpy).toHaveBeenCalledWith(expected);
+  }
+}
 
 const STORAGE_RACK = rackId('rack-storage-1');
 
@@ -81,23 +95,45 @@ describe('RoomTable', () => {
     });
   });
 
-  it('dispatches the same actions via keyboard (Enter) activation', () => {
+  it('dispatches repair via keyboard (Enter and Space)', () => {
     const store = createStore(stateWithRoom());
     render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
     const dispatchSpy = vi.spyOn(store, 'dispatch');
 
-    const repairButton = screen.getByTestId(`repair-${RACK_AC1_1}`);
-    repairButton.focus();
-    fireEvent.keyDown(repairButton, { key: 'Enter' });
-
-    expect(dispatchSpy).toHaveBeenCalledWith({
+    expectKeyboardDispatchesExactAction(screen.getByTestId(`repair-${RACK_AC1_1}`), dispatchSpy, {
       kind: 'job.enqueue',
       siteId: SITE_PDX_1,
       payload: { kind: 'repair', targetAssetId: RACK_AC1_1, costCents: 80_000 },
     });
   });
 
-  it('shows Reset Breaker on a tripped row and dispatches breaker.reset', () => {
+  it('dispatches rack Maintain via keyboard (Enter and Space)', () => {
+    const store = createStore(stateWithRoom());
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    expectKeyboardDispatchesExactAction(screen.getByTestId(`maintain-${RACK_AC1_1}`), dispatchSpy, {
+      kind: 'job.enqueue',
+      siteId: SITE_PDX_1,
+      payload: { kind: 'maintenance', targetAssetId: RACK_AC1_1 },
+    });
+  });
+
+  it('dispatches Move via keyboard (Enter and Space)', () => {
+    const store = createStore(stateWithRoom());
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    // First empty slot in row/slot iteration order: row 1 is fully occupied,
+    // row 2 (row-pdx-1-2) is fully empty -> its first slot.
+    expectKeyboardDispatchesExactAction(screen.getByTestId(`move-${RACK_AC1_1}`), dispatchSpy, {
+      kind: 'rack.move',
+      rackId: RACK_AC1_1,
+      toSlotId: slotId('slot-row-pdx-1-2-1'),
+    });
+  });
+
+  it('shows Reset Breaker on a tripped row and dispatches breaker.reset via click AND keyboard', () => {
     const store = createStore(stateWithRoom());
     render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
     const dispatchSpy = vi.spyOn(store, 'dispatch');
@@ -105,55 +141,72 @@ describe('RoomTable', () => {
     const resetButton = screen.getByTestId(`reset-breaker-${ROW_PDX_1_2}`);
     fireEvent.click(resetButton);
     expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'breaker.reset', rowId: ROW_PDX_1_2 });
+
+    expectKeyboardDispatchesExactAction(resetButton, dispatchSpy, { kind: 'breaker.reset', rowId: ROW_PDX_1_2 });
   });
 
   it('does not show Reset Breaker on a row whose breaker is not tripped', () => {
     createStore(stateWithRoom());
     render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
-    // Row 1 (row-pdx-1-1) draws 7.2MW, not tripped, per power.realistic.
-    expect(screen.queryByTestId('reset-breaker-row-pdx-1-1')).toBeNull();
+    // Row 1 draws 7.2MW, not tripped, per power.realistic.
+    expect(screen.queryByTestId(`reset-breaker-${ROW_PDX_1_1}`)).toBeNull();
   });
 
-  it('shows Install on an empty slot when a storage rack exists, and dispatches job.enqueue install', () => {
+  it('shows Install on an empty slot when a storage rack exists, and dispatches job.enqueue install via click AND keyboard', () => {
     const store = createStore(stateWithRoom());
     render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
     const dispatchSpy = vi.spyOn(store, 'dispatch');
 
     // Row 2 (row-pdx-1-2) is fully empty in the fixture.
     const installButton = screen.getByTestId('install-slot-row-pdx-1-2-1');
-    fireEvent.click(installButton);
-
-    expect(dispatchSpy).toHaveBeenCalledWith({
+    const expected: Action = {
       kind: 'job.enqueue',
       siteId: SITE_PDX_1,
       payload: { kind: 'install', rackId: STORAGE_RACK, slotId: slotId('slot-row-pdx-1-2-1') },
-    });
+    };
+    fireEvent.click(installButton);
+    expect(dispatchSpy).toHaveBeenCalledWith(expected);
+
+    expectKeyboardDispatchesExactAction(installButton, dispatchSpy, expected);
   });
 
-  it('shows Maintain on a cooling unit row and dispatches job.enqueue maintenance targeting the unit', () => {
+  it('shows Maintain on a cooling unit row and dispatches job.enqueue maintenance targeting the unit via click AND keyboard', () => {
     const store = createStore(stateWithRoom());
     render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
     const dispatchSpy = vi.spyOn(store, 'dispatch');
 
-    fireEvent.click(screen.getByTestId(`maintain-${COOLING_UNIT_2}`));
-    expect(dispatchSpy).toHaveBeenCalledWith({
+    const maintainButton = screen.getByTestId(`maintain-${COOLING_UNIT_2}`);
+    const expected: Action = {
       kind: 'job.enqueue',
       siteId: SITE_PDX_1,
       payload: { kind: 'maintenance', targetAssetId: COOLING_UNIT_2 },
-    });
+    };
+    fireEvent.click(maintainButton);
+    expect(dispatchSpy).toHaveBeenCalledWith(expected);
+
+    expectKeyboardDispatchesExactAction(maintainButton, dispatchSpy, expected);
   });
 
   it('shows a keyboard-reachable Acknowledge action on a hazardous/alert rack (rack-ac1-3 has a scheduled failure)', () => {
-    createStore(stateWithRoom());
+    // Placeholder handler only (RoomTable.tsx's handleAcknowledgePlaceholder
+    // comment / T6.5 report): incidents.ts's IncidentsAction is still
+    // `never` (T4.4 hasn't landed), so there is no real Action to dispatch
+    // here yet — real dispatch wiring lands at CP2/I3 alongside incidents.
+    // This asserts the control is keyboard-reachable (Enter AND Space) and
+    // doesn't throw, not that it dispatches anything (it can't, yet).
+    const store = createStore(stateWithRoom());
     render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
 
     const ackButton = screen.getByTestId(`acknowledge-${RACK_AC1_3}`);
     expect(ackButton.tagName).toBe('BUTTON');
     expect(() => {
       ackButton.focus();
       fireEvent.keyDown(ackButton, { key: 'Enter' });
+      fireEvent.keyDown(ackButton, { key: ' ' });
       fireEvent.click(ackButton);
     }).not.toThrow();
+    expect(dispatchSpy).not.toHaveBeenCalled();
   });
 
   it('does not show Acknowledge on a healthy rack', () => {
