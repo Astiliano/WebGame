@@ -167,6 +167,7 @@ describe('buildScene — underConstruction room (task-B6.2-brief.md)', () => {
       skill: 1,
       siteId: SITE_PDX_1,
       salaryPerDayCents: 40_000,
+      jobsCompleted: 0,
     };
     const order: WorkOrder = {
       id: jobId('job-does-not-matter'),

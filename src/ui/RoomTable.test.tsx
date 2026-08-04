@@ -318,6 +318,7 @@ describe('RoomTable — underConstruction room build progress (task-B6.2-brief.m
       skill: 1,
       siteId: SITE_PDX_1,
       salaryPerDayCents: 40_000,
+      jobsCompleted: 0,
     };
     const order: WorkOrder = {
       id: jobId('job-table-construction-crew'),
