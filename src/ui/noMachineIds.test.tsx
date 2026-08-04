@@ -156,7 +156,6 @@ describe('no-machine-IDs gate', () => {
     expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
   });
 
-<<<<<<< HEAD
   // task-B6.2-brief.md: the new RoomAcquisitionDialog — both the
   // compare (Lease/Buy/Build) step and the Build-only crew-assignment step.
   it('the room acquisition dialog (compare step) shows no machine ids', () => {
@@ -175,7 +174,8 @@ describe('no-machine-IDs gate', () => {
     fireEvent.click(screen.getByTestId('acquire-confirm'));
     expect(screen.getByRole('dialog', { name: 'Assign construction crew' })).toBeTruthy();
     expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
-=======
+  });
+
   // Beta B6.1 (StaffPanel goes live, task-B6.1-brief.md): the Staff tab is
   // now reachable from a fresh game (disclosure.ts's showStaffPanel no
   // longer waits for a first hire) — a roster WITH a real hired staff
@@ -225,6 +225,5 @@ describe('no-machine-IDs gate', () => {
     expect(screen.getByTestId('buy-tool-serverLift').hasAttribute('disabled')).toBe(false); // precondition: a purchasable tool is actually present
     const toolsPanel = screen.getByRole('region', { name: 'Tools' });
     expect(toolsPanel.textContent).not.toMatch(MACHINE_ID_PATTERN);
->>>>>>> worktree-agent-ad8774a5a1185b981
   });
 });
