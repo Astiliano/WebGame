@@ -89,13 +89,30 @@ export interface CoolingUnitSpec {
   costCents: number;
 }
 
+export type StaffRole = 'founder' | 'technician' | 'electrician' | 'pm';
+
+// Roles a player can actually hire (task-B3.2-brief.md) — the founder is
+// seeded at game start (task-T3.1-brief.md), never hired via staff.hire.
+export type HireableStaffRole = Exclude<StaffRole, 'founder'>;
+
 export interface StaffMember {
   id: StaffId;
   name: string;
-  role: 'founder' | 'technician' | 'electrician' | 'pm';
+  role: StaffRole;
   skill: 1 | 2 | 3;
   siteId: SiteId;
   salaryPerDayCents: number; // founder: 0
+  // Beta B3.2 (§4.1): count of completed (non-construction) work orders this
+  // staff member has EXECUTED (claimedBy at completion) — the main input to
+  // `skill`, which is a CACHED/derived field kept in sync by tickImpl's
+  // completion step every time jobsCompleted changes (computeSkill), rather
+  // than recomputed ad hoc everywhere `skill` is read (claimJobs/
+  // computeRequiredTicks and every existing fixture already key off the
+  // stored `skill` field directly). The recompute is MONOTONIC (never
+  // downgrades — see tickImpl's completion step) so a starting-competence
+  // grant above what jobsCompleted alone would earn (the founder: skill 3,
+  // jobsCompleted 0, task-T3.1-brief.md's "decent generalist") survives.
+  jobsCompleted: number;
 }
 
 export interface WorkOrderHistoryEntry {
@@ -133,7 +150,7 @@ export function initialWorkforceState(): WorkforceState {
 export type WorkforceAction =
   | { kind: 'job.enqueue'; payload: WorkOrderPayload; siteId: SiteId; priorityBand?: 0 | 1 | 2 | 3 }
   | { kind: 'job.cancel'; jobId: JobId }
-  | { kind: 'staff.hire'; siteId: SiteId; role: 'technician' } // real; UI-unreachable in alpha
+  | { kind: 'staff.hire'; siteId: SiteId; role: HireableStaffRole } // real; UI-unreachable in alpha
   | { kind: 'blueprint.save'; template: BlueprintTemplate } // real; UI-unreachable until 1.0
   | { kind: 'blueprint.stamp'; templateId: string; targetRoomId: RoomId };
 
@@ -141,24 +158,84 @@ export type WorkforceAction =
 // Real reducer body (task-T3.2-brief.md)
 // ============================================================================
 
-// Skill → crew-rate multiplier (task-T3.2-brief.md decision, recorded in
-// task-T3.2-report.md — design §4 leaves the exact numbers to this task).
-// Divides into the labor-hours formula below, so a higher skill rate
-// SHORTENS requiredTicks rather than speeding up per-tick progress —
+// Skill → crew-rate multiplier moved to BALANCE.skills.rateByLevel (Beta
+// B0.2/B3.2, §4.1) — this file's own SKILL_RATE module constant (task-T3.2)
+// is deleted; every call site below reads ctx.balance.skills.rateByLevel
+// instead. Still divides into the labor-hours formula, so a higher skill
+// rate SHORTENS requiredTicks rather than speeding up per-tick progress —
 // progress itself always advances by a flat 1 tick/tick (0.5 for a
 // catch-up-fatigued founder), consistent across every job regardless of
 // who's assigned.
-export const SKILL_RATE: Record<1 | 2 | 3, number> = { 1: 1.0, 2: 1.25, 3: 1.5 };
-
-// Alpha has no Tool entities wired yet (assets.tools is always empty,
-// task-T1-brief.md family) — the formula's ÷ tool-multipliers term is a
-// no-op until a later track lands real tools.
-const TOOL_MULTIPLIER = 1;
 
 const HISTORY_RETENTION_PER_SITE = BALANCE.retention.workOrdersPerSite; // 200, §5.5
 
-function computeRequiredTicks(kind: WorkOrderPayload['kind'], skillRate: number, ctx: TickContext): number {
-  return Math.round((ctx.balance.laborHours[kind] * TICKS_PER_HOUR) / (skillRate * TOOL_MULTIPLIER));
+// jobsCompleted -> skill (Beta B3.2, §4.1 verbatim): level = min(3, 1 +
+// floor(jobsCompleted / BALANCE.skills.jobsPerLevel)) — boundary flips at
+// EXACTLY jobsPerLevel (12) and 2×jobsPerLevel (24), never one job early/late.
+function computeSkill(jobsCompleted: number, ctx: TickContext): 1 | 2 | 3 {
+  const level = 1 + Math.floor(jobsCompleted / ctx.balance.skills.jobsPerLevel);
+  return Math.min(3, level) as 1 | 2 | 3;
+}
+
+// Count of PM-role staff stationed at `site` — the sole input to both halves
+// of the PM_BONUS_SEAM replacement (§4.1): concurrency capacity
+// (concurrencyCapacityForSite, claimJobs) and the site-wide speed multiplier
+// (pmBonusForSite, computeRequiredTicks). "Each PM ... adds/multiplies"
+// (brief verbatim) is read as PER-PM stacking, not a flat presence check —
+// consistent across both halves (2 PMs give +2×extraConcurrentJobs capacity
+// AND siteSpeedBonus²), never one stacking rule for one half and a different
+// rule for the other.
+function countPmAtSite(staffList: readonly StaffMember[], site: SiteId): number {
+  let count = 0;
+  for (const member of staffList) {
+    if (member.role === 'pm' && member.siteId === site) count++;
+  }
+  return count;
+}
+
+function pmBonusForSite(staffList: readonly StaffMember[], site: SiteId, ctx: TickContext): number {
+  const pmCount = countPmAtSite(staffList, site);
+  return pmCount === 0 ? 1 : Math.pow(ctx.balance.pm.siteSpeedBonus, pmCount);
+}
+
+// Base capacity 1 (every staff member can hold exactly one job absent any
+// PM), +BALANCE.pm.extraConcurrentJobs per PM stationed at that site.
+function concurrencyCapacityForSite(staffList: readonly StaffMember[], site: SiteId, ctx: TickContext): number {
+  return 1 + ctx.balance.pm.extraConcurrentJobs * countPmAtSite(staffList, site);
+}
+
+// requiredTicks = laborHours[kind]×3600 ÷ (rateByLevel[skill] × toolMult ×
+// pmBonus) (task-B3.2-brief.md verbatim). toolMult comes from B1.2's real
+// selector (ctx.selectors.assets — this file's former hardcoded
+// TOOL_MULTIPLIER=1 seam is replaced here); pmBonus is workforce's own data
+// (every PM currently on staff.siteId===siteId), computed from the local
+// `state` parameter rather than ctx.selectors.workforce/ctx.prevState — a
+// staff.hire ACTION and this domain's own tick() both see their OWN
+// just-mutated `state.staff` before any OTHER domain's ctx.prevState
+// snapshot would (same reasoning as claimJobs' pre-existing direct
+// `state.staff` reads, never routed through the selector layer for
+// same-domain data).
+function computeRequiredTicks(
+  kind: WorkOrderPayload['kind'],
+  skill: 1 | 2 | 3,
+  siteId: SiteId,
+  state: WorkforceState,
+  ctx: TickContext,
+): number {
+  const skillRate = ctx.balance.skills.rateByLevel[skill];
+  const toolMult = ctx.selectors.assets.selectToolMultiplier(ctx.prevState, siteId, kind);
+  const pmBonus = pmBonusForSite(Object.values(state.staff), siteId, ctx);
+  return Math.round((ctx.balance.laborHours[kind] * TICKS_PER_HOUR) / (skillRate * toolMult * pmBonus));
+}
+
+// Role eligibility (task-B3.2-brief.md, §4.1): PMs never claim any job kind;
+// electricalFitOut additionally requires an electrician or the founder (the
+// generalist "do it yourself" role, §4.1) — every other kind is open to any
+// non-PM role.
+function canClaim(member: StaffMember, order: WorkOrder): boolean {
+  if (member.role === 'pm') return false;
+  if (order.payload.kind === 'electricalFitOut' && member.role !== 'electrician' && member.role !== 'founder') return false;
+  return true;
 }
 
 function trimHistory(entries: WorkOrderHistoryEntry[], limit: number): WorkOrderHistoryEntry[] {
@@ -208,7 +285,7 @@ function enqueueOrder(
   // requiredTicks starts at the skill-1 baseline (no assignee yet to know a
   // real skill rate from) and is finalized once a staff member claims the
   // job (claimJobs, below) — the same formula, that staff member's skill.
-  const requiredTicks = computeRequiredTicks(payload.kind, SKILL_RATE[1], ctx);
+  const requiredTicks = computeRequiredTicks(payload.kind, 1, siteId, state, ctx);
   const id = makeId(ctx, 'job', `${String(ctx.tick)}:${String(state.queue.length)}:${payload.kind}:${String(siteId)}`, jobId);
   const isCosted = payload.kind === 'repair';
   const requestNow = isCosted && emitSpendRequestNow;
@@ -245,10 +322,28 @@ function claimJobs(state: WorkforceState, ctx: TickContext): WorkforceState {
   const staffList = Object.values(state.staff).sort(byId);
   if (staffList.length === 0) return state;
 
-  const busy = new Set<StaffId>();
+  // Concurrent-claim tracking (PM_BONUS_SEAM's concurrency half, §4.1) — a
+  // Map<StaffId, count> replaces the old busy Set<StaffId>: base capacity is
+  // 1 job per staff member, +BALANCE.pm.extraConcurrentJobs per PM stationed
+  // at that member's site (concurrencyCapacityForSite). Seeded from
+  // ALREADY-claimed orders first, then incremented as THIS pass assigns new
+  // ones, so a capacity-2 tech can pick up two different waiting jobs within
+  // the same tick() call (not one now, one next tick).
+  const claimCounts = new Map<StaffId, number>();
   for (const order of state.queue) {
-    if (order.claimedBy !== null) busy.add(order.claimedBy);
+    if (order.claimedBy !== null) {
+      claimCounts.set(order.claimedBy, (claimCounts.get(order.claimedBy) ?? 0) + 1);
+    }
   }
+  const capacityCache = new Map<SiteId, number>();
+  const capacityForSite = (site: SiteId): number => {
+    let cached = capacityCache.get(site);
+    if (cached === undefined) {
+      cached = concurrencyCapacityForSite(staffList, site, ctx);
+      capacityCache.set(site, cached);
+    }
+    return cached;
+  };
 
   const claimable = state.queue
     .map((order, index) => ({ order, index }))
@@ -263,7 +358,12 @@ function claimJobs(state: WorkforceState, ctx: TickContext): WorkforceState {
   let changed = false;
 
   for (const { order, index } of claimable) {
-    const idleCandidates = staffList.filter((member) => member.siteId === order.siteId && !busy.has(member.id));
+    const idleCandidates = staffList.filter(
+      (member) =>
+        member.siteId === order.siteId &&
+        canClaim(member, order) &&
+        (claimCounts.get(member.id) ?? 0) < capacityForSite(member.siteId),
+    );
     if (idleCandidates.length === 0) continue;
 
     let winner: StaffMember | null = null;
@@ -277,9 +377,9 @@ function claimJobs(state: WorkforceState, ctx: TickContext): WorkforceState {
     }
     if (winner === null) continue;
 
-    const requiredTicks = computeRequiredTicks(order.payload.kind, SKILL_RATE[winner.skill], ctx);
+    const requiredTicks = computeRequiredTicks(order.payload.kind, winner.skill, order.siteId, state, ctx);
     queue[index] = { ...order, claimedBy: winner.id, requiredTicks };
-    busy.add(winner.id);
+    claimCounts.set(winner.id, (claimCounts.get(winner.id) ?? 0) + 1);
     changed = true;
     logger.debug('workforce', { jobId: String(order.id), staffId: String(winner.id) }, 'job claimed', ctx.tick);
   }
@@ -544,11 +644,21 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
   // here either (task-B3.1 fix round 1 — review-confirmed blocker).
   let constructionRatesByBuild: Map<string, number> | null = null;
 
+  // Skill growth (task-B3.2-brief.md, §4.1): a running staff map, mutated
+  // in-place-by-replacement as each completion increments its executor's
+  // jobsCompleted/skill — NOT read from a static `claimed.staff` snapshot,
+  // so two DIFFERENT jobs completing for the SAME staff member within this
+  // one tick() call (possible once a PM grants >1 concurrent capacity) both
+  // count, rather than the second completion clobbering the first's
+  // increment with a stale base value.
+  let staffState = claimed.staff;
+  let staffChanged = false;
+
   for (const order of claimed.queue) {
     if (order.payload.kind === 'construction') {
       stillQueued.push(order); // persistent crew assignment — never goes through the standard completion path below
       if (order.claimedBy === null || order.spendAuth === 'pending' || order.spendAuth === 'rejected') continue;
-      const claimant = claimed.staff[order.claimedBy];
+      const claimant = staffState[order.claimedBy];
       const rate = claimant?.role === 'founder' && ctx.isCatchUp ? ctx.balance.founderOfflineEffectiveness : 1;
       const key = `build-${String(order.payload.targetId)}`;
       constructionRatesByBuild ??= new Map();
@@ -562,7 +672,7 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
       continue;
     }
 
-    const claimant = claimed.staff[claimedBy];
+    const claimant = staffState[claimedBy];
     const rate = claimant?.role === 'founder' && ctx.isCatchUp ? ctx.balance.founderOfflineEffectiveness : 1;
     const progressTicks = order.progressTicks + rate;
 
@@ -587,6 +697,24 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
       'job completed',
       ctx.tick,
     );
+
+    // Skill growth (§4.1): the executor's jobsCompleted increments exactly
+    // once per completed (non-construction) job; skill is recomputed from
+    // the new total, but never DOWNGRADED (Math.max against the current
+    // stored skill) — the founder is seeded at skill:3/jobsCompleted:0 (a
+    // starting-competence grant, task-T3.1-brief.md's "decent generalist",
+    // not something earned via this formula), so a naive unconditional
+    // recompute would regress them to skill 1 the moment their first ever
+    // completion recomputed skill from a jobsCompleted total that hasn't
+    // caught up to that grant yet. Monotonic growth is also simply the
+    // correct semantics for every hired role: nobody's competence should
+    // visibly REGRESS from one completed job to the next.
+    if (claimant) {
+      const jobsCompleted = claimant.jobsCompleted + 1;
+      const skill = Math.max(claimant.skill, computeSkill(jobsCompleted, ctx)) as 1 | 2 | 3;
+      staffState = { ...staffState, [claimant.id]: { ...claimant, jobsCompleted, skill } };
+      staffChanged = true;
+    }
 
     const entry: WorkOrderHistoryEntry = {
       jobId: completedOrder.id,
@@ -613,6 +741,9 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
   // domain-sliced diffing relies on stub/no-op ticks returning the same
   // object, not a content-equal-but-new one.
   let nextState: WorkforceState = queueChanged ? { ...claimed, queue: stillQueued } : claimed;
+  if (staffChanged) {
+    nextState = { ...nextState, staff: staffState };
+  }
   if (historyBySite) {
     nextState = { ...nextState, history: { ...nextState.history, ...historyBySite } };
   }
@@ -645,13 +776,22 @@ function applyActionImpl(state: WorkforceState, action: WorkforceAction, ctx: Ti
       );
       const member: StaffMember = {
         id,
-        name: `Technician ${id}`,
-        role: 'technician',
+        name: `${ROLE_LABEL[action.role]} ${id}`,
+        role: action.role,
         skill: 1,
         siteId: action.siteId,
-        salaryPerDayCents: ctx.balance.technicianSalaryPerDayCents,
+        salaryPerDayCents: salaryCentsFor(action.role, ctx),
+        jobsCompleted: 0,
       };
-      return { state: { ...state, staff: { ...state.staff, [id]: member } }, events: [] };
+      // Per-role capex spend (task-B3.2-brief.md) — hiring is a one-time
+      // capital cost, not a recurring opex line, so it posts to the 'capex'
+      // envelope (same category assets.ts's rack purchases use), never
+      // 'salaries' (that's the DAILY recurring cost, posted by economy.ts's
+      // own dailySalaryCents, not this one-shot spend).
+      const events: DomainEvent[] = [
+        { kind: 'economy.spendRequested', category: 'capex', amountCents: hireCostCentsFor(action.role, ctx), refId: String(id) },
+      ];
+      return { state: { ...state, staff: { ...state.staff, [id]: member } }, events };
     }
 
     case 'blueprint.save': {
@@ -665,6 +805,35 @@ function applyActionImpl(state: WorkforceState, action: WorkforceAction, ctx: Ti
 
     case 'blueprint.stamp':
       return stampBlueprintAction(state, action, ctx);
+  }
+}
+
+// Per-role hire capex / salary (task-B3.2-brief.md): technician's hireCents/
+// salaryPerDayCents are the EXISTING alpha top-level constants
+// (ctx.balance.hireCents / ctx.balance.technicianSalaryPerDayCents) —
+// electrician/pm read the new Beta B0.2 balance sub-tables
+// (ctx.balance.electrician/pm) instead.
+const ROLE_LABEL: Record<HireableStaffRole, string> = { technician: 'Technician', electrician: 'Electrician', pm: 'PM' };
+
+function hireCostCentsFor(role: HireableStaffRole, ctx: TickContext): number {
+  switch (role) {
+    case 'technician':
+      return ctx.balance.hireCents;
+    case 'electrician':
+      return ctx.balance.electrician.hireCents;
+    case 'pm':
+      return ctx.balance.pm.hireCents;
+  }
+}
+
+function salaryCentsFor(role: HireableStaffRole, ctx: TickContext): number {
+  switch (role) {
+    case 'technician':
+      return ctx.balance.technicianSalaryPerDayCents;
+    case 'electrician':
+      return ctx.balance.electrician.salaryPerDayCents;
+    case 'pm':
+      return ctx.balance.pm.salaryPerDayCents;
   }
 }
 
@@ -782,4 +951,41 @@ export const workforceRealModule: DomainModule<WorkforceState> = {
   nextScheduledEventTick: nextScheduledEventTickImpl,
   advanceContinuous: advanceContinuousImpl,
   retentionPolicy: retentionPolicyImpl,
+
+  // global-constraints.md save-migration mechanism: v1 -> v2 (Beta B3.2)
+  // fills the new required StaffMember.jobsCompleted field with 0 on every
+  // staff record — a v1 save predates job-completion tracking entirely, so
+  // 0 is the only honest default (this mirrors construction.ts's own
+  // migrations[1] reasoning for its own new fields). `role` is NOT filled
+  // here — it already exists on every v1 StaffMember (verified against
+  // save-v1-minimal.json: the alpha founder's raw JSON already stores
+  // `"role": "founder"`), and 'founder' is still a valid StaffRole value
+  // under this task's broadened enum (StaffRole just gained 'electrician'/
+  // 'pm' as ADDITIONAL values technician/founder already had company with —
+  // no existing value needs remapping). `prev`/`prev.staff` can be
+  // undefined (save.test.ts's synthetic v0->v1 chaining test constructs a
+  // save with no `workforce` key at all) — treated the same as an
+  // already-empty staff map rather than throwing.
+  migrations: {
+    1: (prev: unknown): WorkforceState => {
+      const v1 = prev as
+        | {
+            staff?: Record<string, Omit<StaffMember, 'jobsCompleted'>>;
+            queue?: WorkforceState['queue'];
+            history?: WorkforceState['history'];
+            blueprints?: WorkforceState['blueprints'];
+          }
+        | undefined;
+      const staff: Record<string, StaffMember> = {};
+      for (const [id, member] of Object.entries(v1?.staff ?? {})) {
+        staff[id] = { ...member, jobsCompleted: 0 };
+      }
+      return {
+        staff,
+        queue: v1?.queue ?? [],
+        history: v1?.history ?? {},
+        blueprints: v1?.blueprints ?? [],
+      };
+    },
+  },
 };

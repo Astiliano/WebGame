@@ -1,5 +1,6 @@
 // T3.1 named tests (task-T3.1-brief.md).
 import { describe, expect, test } from 'vitest';
+import { BALANCE } from '../balance';
 import { jobId, rackId, siteId, staffId } from '../ids';
 import {
   FIXTURE_FOUNDER_ID,
@@ -10,10 +11,17 @@ import {
   FIXTURE_SITE_ID,
   workforceRealisticFixture,
 } from '../domains/__fixtures__/workforce.realistic';
-import type { WorkforceState } from '../domains/workforce';
+import type { StaffMember, WorkforceState } from '../domains/workforce';
 import { stubOnlyState } from '../fixtures/gameState.stubOnly';
 import type { GameState } from '../types';
-import { selectActiveJobForStaff, selectBlockedJobs, selectFounder, selectQueueForSite } from './workforce';
+import {
+  selectActiveJobForStaff,
+  selectBlockedJobs,
+  selectFounder,
+  selectPmBonusForSite,
+  selectQueueForSite,
+  selectStaffBySite,
+} from './workforce';
 
 const fixtureState: GameState = { ...stubOnlyState, workforce: workforceRealisticFixture };
 
@@ -131,8 +139,68 @@ describe('selectFounder', () => {
   });
 });
 
+describe('selectStaffBySite (task-B3.2-brief.md)', () => {
+  test('returns every staff member at the given site, id-sorted', () => {
+    const result = selectStaffBySite(fixtureState, FIXTURE_SITE_ID);
+    expect(result.map((m) => m.id)).toEqual([FIXTURE_FOUNDER_ID]);
+  });
+
+  test('returns an empty array for a site with no staff', () => {
+    const result = selectStaffBySite(fixtureState, siteId('some-other-site'));
+    expect(result).toEqual([]);
+  });
+
+  test('filters out staff at other sites when the roster spans multiple sites', () => {
+    const OTHER_SITE = siteId('site-2');
+    const otherTech: StaffMember = {
+      id: staffId('tech-other'),
+      name: 'Tech',
+      role: 'technician',
+      skill: 1,
+      siteId: OTHER_SITE,
+      salaryPerDayCents: 40_000,
+      jobsCompleted: 0,
+    };
+    const state: GameState = {
+      ...stubOnlyState,
+      workforce: { ...workforceRealisticFixture, staff: { ...workforceRealisticFixture.staff, [otherTech.id]: otherTech } },
+    };
+
+    expect(selectStaffBySite(state, FIXTURE_SITE_ID).map((m) => m.id)).toEqual([FIXTURE_FOUNDER_ID]);
+    expect(selectStaffBySite(state, OTHER_SITE).map((m) => m.id)).toEqual([otherTech.id]);
+  });
+});
+
+describe('selectPmBonusForSite (task-B3.2-brief.md, §4.1 — construction.ts\'s PM_BONUS_SEAM replacement)', () => {
+  function stateWithPmCount(count: number): GameState {
+    const staff: Record<string, StaffMember> = {};
+    for (let i = 0; i < count; i++) {
+      const id = staffId(`pm-${String(i)}`);
+      staff[id] = { id, name: 'PM', role: 'pm', skill: 1, siteId: FIXTURE_SITE_ID, salaryPerDayCents: 70_000, jobsCompleted: 0 };
+    }
+    return { ...stubOnlyState, workforce: { ...workforceRealisticFixture, staff } };
+  }
+
+  test('no PMs at the site: baseline 1.0', () => {
+    expect(selectPmBonusForSite(stateWithPmCount(0), FIXTURE_SITE_ID)).toBe(1);
+  });
+
+  test('one PM: exactly BALANCE.pm.siteSpeedBonus', () => {
+    expect(selectPmBonusForSite(stateWithPmCount(1), FIXTURE_SITE_ID)).toBe(BALANCE.pm.siteSpeedBonus);
+  });
+
+  test('two PMs: siteSpeedBonus SQUARED (per-PM stacking, not a flat presence check)', () => {
+    expect(selectPmBonusForSite(stateWithPmCount(2), FIXTURE_SITE_ID)).toBeCloseTo(Math.pow(BALANCE.pm.siteSpeedBonus, 2), 10);
+  });
+
+  test('a PM at a different site contributes nothing to this site\'s bonus', () => {
+    const state = stateWithPmCount(1);
+    expect(selectPmBonusForSite(state, siteId('site-elsewhere'))).toBe(1);
+  });
+});
+
 describe('selectors never mutate state (freeze test)', () => {
-  test('all 4 workforce selectors run clean against a deep-frozen GameState', () => {
+  test('every workforce selector runs clean against a deep-frozen GameState', () => {
     const frozenState = deepFreeze({ ...stubOnlyState, workforce: structuredClone(workforceRealisticFixture) });
 
     expect(() => {
@@ -140,6 +208,8 @@ describe('selectors never mutate state (freeze test)', () => {
       selectBlockedJobs(frozenState, FIXTURE_SITE_ID);
       selectActiveJobForStaff(frozenState, FIXTURE_FOUNDER_ID);
       selectFounder(frozenState);
+      selectStaffBySite(frozenState, FIXTURE_SITE_ID);
+      selectPmBonusForSite(frozenState, FIXTURE_SITE_ID);
     }).not.toThrow();
 
     // And the frozen source data itself is provably untouched.

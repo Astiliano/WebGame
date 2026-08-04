@@ -31,7 +31,6 @@ import { selectorBag, type SelectorBag } from '../selectors';
 import { TICKS_PER_DAY, TICKS_PER_HOUR, tickToSeconds } from '../sim-time';
 import type { GameState } from '../types';
 import {
-  SKILL_RATE,
   initialWorkforceState,
   workforceRealModule,
   type StaffMember,
@@ -72,6 +71,7 @@ function makeStaff(overrides: Partial<StaffMember> & { id: StaffMember['id'] }):
     skill: 1,
     siteId: SITE,
     salaryPerDayCents: 40_000,
+    jobsCompleted: 0,
     ...overrides,
   };
 }
@@ -90,9 +90,9 @@ function makeOrder(overrides: Partial<WorkOrder> & { id: WorkOrder['id']; payloa
   };
 }
 
-describe('SKILL_RATE (task-T3.2-brief.md module constants)', () => {
+describe('BALANCE.skills.rateByLevel (task-B3.2-brief.md — SKILL_RATE module constant deleted, reads BALANCE)', () => {
   test('skill 1/2/3 map to 1.0/1.25/1.5', () => {
-    expect(SKILL_RATE).toEqual({ 1: 1.0, 2: 1.25, 3: 1.5 });
+    expect(BALANCE.skills.rateByLevel).toEqual({ 1: 1.0, 2: 1.25, 3: 1.5 });
   });
 });
 
@@ -138,8 +138,54 @@ describe('job.enqueue — requiredTicks formula', () => {
     const state: WorkforceState = { staff: { [skill3.id]: skill3 }, queue: [order], history: {}, blueprints: [] };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
-    const expected = Math.round((BALANCE.laborHours.install * TICKS_PER_HOUR) / SKILL_RATE[3]);
+    const expected = Math.round((BALANCE.laborHours.install * TICKS_PER_HOUR) / BALANCE.skills.rateByLevel[3]);
     expect(next.queue[0]?.requiredTicks).toBe(expected);
+  });
+});
+
+describe('requiredTicks composes rate × tool × pm (task-B3.2-brief.md)', () => {
+  function toolMultiplierSelectors(multiplier: number): SelectorBag {
+    return {
+      ...selectorBag,
+      assets: { ...selectorBag.assets, selectToolMultiplier: () => multiplier },
+    };
+  }
+
+  test('a real tool multiplier shortens requiredTicks (skill-1 baseline, no PM)', () => {
+    const action = {
+      kind: 'job.enqueue' as const,
+      payload: { kind: 'install' as const, rackId: rackId('r1'), slotId: slotId('s1') },
+      siteId: SITE,
+    };
+    const { state } = workforceRealModule.applyAction(
+      initialWorkforceState(),
+      action,
+      makeCtx({ selectors: toolMultiplierSelectors(1.25) }),
+    );
+    const expected = Math.round((BALANCE.laborHours.install * TICKS_PER_HOUR) / (1.0 * 1.25 * 1));
+    expect(state.queue[0]?.requiredTicks).toBe(expected);
+  });
+
+  test('a PM on site multiplies progress (shortens requiredTicks) for a claimed job, alongside skill and tool multiplier', () => {
+    const pm = makeStaff({ id: staffId('pm-1'), role: 'pm' });
+    const skill2Tech = makeStaff({ id: staffId('tech-1'), role: 'technician', skill: 2 });
+    const order = makeOrder({
+      id: jobId('job-1'),
+      payload: { kind: 'install', rackId: rackId('r1'), slotId: slotId('s1') },
+    });
+    const state: WorkforceState = {
+      staff: { [pm.id]: pm, [skill2Tech.id]: skill2Tech },
+      queue: [order],
+      history: {},
+      blueprints: [],
+    };
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx({ selectors: toolMultiplierSelectors(1.25) }));
+    const claimed = next.queue.find((o) => o.claimedBy === skill2Tech.id);
+    const expected = Math.round(
+      (BALANCE.laborHours.install * TICKS_PER_HOUR) / (BALANCE.skills.rateByLevel[2] * 1.25 * BALANCE.pm.siteSpeedBonus),
+    );
+    expect(claimed?.requiredTicks).toBe(expected);
   });
 });
 
@@ -205,6 +251,103 @@ describe('claiming — atomic & deterministic (task-T3.2-brief.md)', () => {
 
     const { state: next } = workforceRealModule.tick(state, makeCtx({ tick: 0 }));
     expect(next.queue[0]?.claimedBy).toBeNull();
+  });
+});
+
+describe('role eligibility — electricalFitOut restricted to electrician/founder (task-B3.2-brief.md, §4.1)', () => {
+  test('a technician cannot claim an electricalFitOut order', () => {
+    const tech = makeStaff({ id: staffId('tech-1'), role: 'technician' });
+    const order = makeOrder({ id: jobId('job-1'), payload: { kind: 'electricalFitOut', rowId: rowId('row-1') } });
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [] };
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    expect(next.queue[0]?.claimedBy).toBeNull();
+  });
+
+  test('an electrician CAN claim an electricalFitOut order', () => {
+    const electrician = makeStaff({ id: staffId('elec-1'), role: 'electrician' });
+    const order = makeOrder({ id: jobId('job-1'), payload: { kind: 'electricalFitOut', rowId: rowId('row-1') } });
+    const state: WorkforceState = { staff: { [electrician.id]: electrician }, queue: [order], history: {}, blueprints: [] };
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    expect(next.queue[0]?.claimedBy).toBe(electrician.id);
+  });
+
+  test('the founder CAN claim an electricalFitOut order too (the generalist "do it yourself" role, §4.1)', () => {
+    const founder = makeStaff({ id: staffId('founder-1'), role: 'founder' });
+    const order = makeOrder({ id: jobId('job-1'), payload: { kind: 'electricalFitOut', rowId: rowId('row-1') } });
+    const state: WorkforceState = { staff: { [founder.id]: founder }, queue: [order], history: {}, blueprints: [] };
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    expect(next.queue[0]?.claimedBy).toBe(founder.id);
+  });
+
+  test('a technician CAN still claim every other job kind (e.g. maintenance) — the restriction is electricalFitOut-only', () => {
+    const tech = makeStaff({ id: staffId('tech-1'), role: 'technician' });
+    const order = makeOrder({ id: jobId('job-1'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') } });
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [] };
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    expect(next.queue[0]?.claimedBy).toBe(tech.id);
+  });
+});
+
+describe('PMs never claim any job kind (task-B3.2-brief.md, §4.1)', () => {
+  test('a lone PM at a site never claims a waiting job, even with no other candidate', () => {
+    const pm = makeStaff({ id: staffId('pm-1'), role: 'pm' });
+    const order = makeOrder({ id: jobId('job-1'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') } });
+    const state: WorkforceState = { staff: { [pm.id]: pm }, queue: [order], history: {}, blueprints: [] };
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    expect(next.queue[0]?.claimedBy).toBeNull();
+  });
+});
+
+describe('PM concurrency — extraConcurrentJobs (task-B3.2-brief.md, §4.1)', () => {
+  test('one tech claims 2 jobs in the SAME tick when a PM is stationed at the site (capacity 1 + extraConcurrentJobs)', () => {
+    const pm = makeStaff({ id: staffId('pm-1'), role: 'pm' });
+    const tech = makeStaff({ id: staffId('tech-1'), role: 'technician' });
+    const orderA = makeOrder({ id: jobId('job-a'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') } });
+    const orderB = makeOrder({ id: jobId('job-b'), payload: { kind: 'maintenance', targetAssetId: rackId('r2') } });
+    const state: WorkforceState = {
+      staff: { [pm.id]: pm, [tech.id]: tech },
+      queue: [orderA, orderB],
+      history: {},
+      blueprints: [],
+    };
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    expect(next.queue.every((o) => o.claimedBy === tech.id)).toBe(true);
+    expect(BALANCE.pm.extraConcurrentJobs).toBe(1); // sanity: base 1 + 1×extraConcurrentJobs = capacity 2
+  });
+
+  test('without a PM, the SAME lone tech can only claim ONE of two waiting jobs this tick', () => {
+    const tech = makeStaff({ id: staffId('tech-1'), role: 'technician' });
+    const orderA = makeOrder({ id: jobId('job-a'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') } });
+    const orderB = makeOrder({ id: jobId('job-b'), payload: { kind: 'maintenance', targetAssetId: rackId('r2') } });
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [orderA, orderB], history: {}, blueprints: [] };
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    const claimedCount = next.queue.filter((o) => o.claimedBy === tech.id).length;
+    expect(claimedCount).toBe(1);
+  });
+
+  test('a PM at a DIFFERENT site grants no extra capacity to this site\'s tech', () => {
+    const OTHER_SITE = siteId('site-2');
+    const pmElsewhere = makeStaff({ id: staffId('pm-1'), role: 'pm', siteId: OTHER_SITE });
+    const tech = makeStaff({ id: staffId('tech-1'), role: 'technician' });
+    const orderA = makeOrder({ id: jobId('job-a'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') } });
+    const orderB = makeOrder({ id: jobId('job-b'), payload: { kind: 'maintenance', targetAssetId: rackId('r2') } });
+    const state: WorkforceState = {
+      staff: { [pmElsewhere.id]: pmElsewhere, [tech.id]: tech },
+      queue: [orderA, orderB],
+      history: {},
+      blueprints: [],
+    };
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    const claimedCount = next.queue.filter((o) => o.claimedBy === tech.id).length;
+    expect(claimedCount).toBe(1);
   });
 });
 
@@ -396,8 +539,12 @@ describe('spendAuth handshake (task-T3.2-brief.md)', () => {
 
 // --- Completion fan-out (arch §2.10) — one test per WorkOrderPayload kind ---
 
-function claimedToComplete(payload: WorkOrder['payload'], overrides: Partial<WorkOrder> = {}): { state: WorkforceState; staffMember: StaffMember } {
-  const staffMember = makeStaff({ id: staffId('tech') });
+function claimedToComplete(
+  payload: WorkOrder['payload'],
+  overrides: Partial<WorkOrder> = {},
+  staffOverrides: Partial<StaffMember> = {},
+): { state: WorkforceState; staffMember: StaffMember } {
+  const staffMember = makeStaff({ id: staffId('tech'), ...staffOverrides });
   const order = makeOrder({
     id: jobId('job-1'),
     payload,
@@ -975,13 +1122,132 @@ describe('job.cancel', () => {
 });
 
 describe('staff.hire', () => {
-  test('adds a new technician at BALANCE.technicianSalaryPerDayCents', () => {
+  test('adds a new technician at BALANCE.technicianSalaryPerDayCents, jobsCompleted 0, and emits the alpha hireCents capex spend', () => {
     const action = { kind: 'staff.hire' as const, siteId: SITE, role: 'technician' as const };
-    const { state } = workforceRealModule.applyAction(initialWorkforceState(), action, makeCtx());
+    const { state, events } = workforceRealModule.applyAction(initialWorkforceState(), action, makeCtx());
     const hired = Object.values(state.staff)[0];
     expect(hired?.role).toBe('technician');
     expect(hired?.salaryPerDayCents).toBe(BALANCE.technicianSalaryPerDayCents);
     expect(hired?.siteId).toBe(SITE);
+    expect(hired?.jobsCompleted).toBe(0);
+    expect(hired?.skill).toBe(1);
+    expect(events).toEqual([
+      { kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.hireCents, refId: String(hired?.id) },
+    ]);
+  });
+
+  test('adds a new electrician at BALANCE.electrician.salaryPerDayCents/hireCents', () => {
+    const action = { kind: 'staff.hire' as const, siteId: SITE, role: 'electrician' as const };
+    const { state, events } = workforceRealModule.applyAction(initialWorkforceState(), action, makeCtx());
+    const hired = Object.values(state.staff)[0];
+    expect(hired?.role).toBe('electrician');
+    expect(hired?.salaryPerDayCents).toBe(BALANCE.electrician.salaryPerDayCents);
+    expect(events).toEqual([
+      { kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.electrician.hireCents, refId: String(hired?.id) },
+    ]);
+  });
+
+  test('adds a new PM at BALANCE.pm.salaryPerDayCents/hireCents', () => {
+    const action = { kind: 'staff.hire' as const, siteId: SITE, role: 'pm' as const };
+    const { state, events } = workforceRealModule.applyAction(initialWorkforceState(), action, makeCtx());
+    const hired = Object.values(state.staff)[0];
+    expect(hired?.role).toBe('pm');
+    expect(hired?.salaryPerDayCents).toBe(BALANCE.pm.salaryPerDayCents);
+    expect(events).toEqual([
+      { kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.pm.hireCents, refId: String(hired?.id) },
+    ]);
+  });
+});
+
+describe('skill growth — jobsCompleted increments on completion, boundary flips at exactly 12/24 (task-B3.2-brief.md, §4.1)', () => {
+  test('a completion increments jobsCompleted by exactly 1', () => {
+    const { state } = claimedToComplete({ kind: 'maintenance', targetAssetId: rackId('rack-1') }, {}, { jobsCompleted: 5 });
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    const hired = Object.values(next.staff)[0];
+    expect(hired?.jobsCompleted).toBe(6);
+  });
+
+  test('11 -> 12 completions: skill flips from 1 to 2 EXACTLY at 12 (not 11, not 13)', () => {
+    const { state } = claimedToComplete(
+      { kind: 'maintenance', targetAssetId: rackId('rack-1') },
+      {},
+      { jobsCompleted: 11, skill: 1 },
+    );
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    const hired = Object.values(next.staff)[0];
+    expect(hired?.jobsCompleted).toBe(12);
+    expect(hired?.skill).toBe(2);
+  });
+
+  test('one completion short of the boundary (10 -> 11) stays at skill 1', () => {
+    const { state } = claimedToComplete(
+      { kind: 'maintenance', targetAssetId: rackId('rack-1') },
+      {},
+      { jobsCompleted: 10, skill: 1 },
+    );
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    const hired = Object.values(next.staff)[0];
+    expect(hired?.jobsCompleted).toBe(11);
+    expect(hired?.skill).toBe(1);
+  });
+
+  test('23 -> 24 completions: skill flips from 2 to 3 EXACTLY at 24', () => {
+    const { state } = claimedToComplete(
+      { kind: 'maintenance', targetAssetId: rackId('rack-1') },
+      {},
+      { jobsCompleted: 23, skill: 2 },
+    );
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    const hired = Object.values(next.staff)[0];
+    expect(hired?.jobsCompleted).toBe(24);
+    expect(hired?.skill).toBe(3);
+  });
+
+  test('skill is capped at 3 — well past 24 completions never exceeds it', () => {
+    const { state } = claimedToComplete(
+      { kind: 'maintenance', targetAssetId: rackId('rack-1') },
+      {},
+      { jobsCompleted: 999, skill: 3 },
+    );
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    const hired = Object.values(next.staff)[0];
+    expect(hired?.skill).toBe(3);
+  });
+
+  test('a starting-competence grant above what jobsCompleted alone earns is never downgraded (the founder\'s skill:3/jobsCompleted:0 shape)', () => {
+    const founder = makeStaff({ id: staffId('founder-1'), role: 'founder', skill: 3, jobsCompleted: 0 });
+    const order = makeOrder({
+      id: jobId('job-1'),
+      payload: { kind: 'maintenance', targetAssetId: rackId('rack-1') },
+      claimedBy: founder.id,
+      requiredTicks: 1,
+    });
+    const state: WorkforceState = { staff: { [founder.id]: founder }, queue: [order], history: {}, blueprints: [] };
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    const hired = Object.values(next.staff)[0];
+    expect(hired?.jobsCompleted).toBe(1); // still increments...
+    expect(hired?.skill).toBe(3); // ...but skill does NOT regress to 1
+  });
+
+  test('construction-kind orders (persistent crew signal) never increment jobsCompleted — they never "complete"', () => {
+    const tech = makeStaff({ id: staffId('tech-1'), jobsCompleted: 5 });
+    const order: WorkOrder = {
+      id: jobId('job-construction-1'),
+      siteId: SITE,
+      payload: { kind: 'construction', targetKind: 'room', targetId: roomId('room-1') },
+      priorityBand: 1,
+      claimedBy: tech.id,
+      progressTicks: 0,
+      requiredTicks: 0,
+      spendAuth: 'notRequired',
+      dueAtTick: null,
+      spendRequestedAtTick: null,
+    };
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [] };
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    expect(next.staff[tech.id]?.jobsCompleted).toBe(5);
   });
 });
 
@@ -1071,6 +1337,54 @@ describe('nextScheduledEventTick / advanceContinuous — ABSOLUTE dueAtTick (con
     expect(next.queue[0]?.progressTicks).toBe(50); // 100 elapsed ticks * 0.5 founder fatigue
     // remaining 950 at rate 0.5, "now" = toTick (100) -> dueAtTick = 100 + ceil(950/0.5) = 2000
     expect(next.queue[0]?.dueAtTick).toBe(2_000);
+  });
+});
+
+describe('migrations[1] — fills jobsCompleted on v1 staff (task-B3.2-brief.md)', () => {
+  test('a v1 founder (role already present, no jobsCompleted) migrates to jobsCompleted: 0, role unchanged (the canned save-v1-minimal.json fixture shape)', () => {
+    const migration = workforceRealModule.migrations?.[1];
+    expect(migration).toBeTypeOf('function');
+
+    // Matches save-v1-minimal.json's raw staff-founder record verbatim: a
+    // v1 StaffMember already carries `role` (here 'founder', still a valid
+    // StaffRole value under this task's broadened enum) but predates
+    // jobsCompleted entirely.
+    const v1State = {
+      staff: {
+        'staff-founder': {
+          id: 'staff-founder',
+          name: 'Founder',
+          role: 'founder',
+          skill: 3,
+          siteId: 'site-pdx-1',
+          salaryPerDayCents: 0,
+        },
+      },
+      queue: [],
+      history: {},
+      blueprints: [],
+    };
+
+    const migrated = migration?.(v1State) as WorkforceState;
+
+    expect(migrated.staff['staff-founder' as StaffMember['id']]).toEqual({
+      id: 'staff-founder',
+      name: 'Founder',
+      role: 'founder', // unchanged — already a valid StaffRole value, no remap needed
+      skill: 3,
+      siteId: 'site-pdx-1',
+      salaryPerDayCents: 0,
+      jobsCompleted: 0, // the only new field — a v1 save predates completion tracking entirely
+    });
+    expect(migrated.queue).toEqual([]);
+    expect(migrated.history).toEqual({});
+    expect(migrated.blueprints).toEqual([]);
+  });
+
+  test('an entirely missing workforce slice migrates to empty staff/queue/history/blueprints (save.test.ts\'s synthetic v0->v1 chaining shape)', () => {
+    const migration = workforceRealModule.migrations?.[1];
+    const migrated = migration?.(undefined) as WorkforceState;
+    expect(migrated).toEqual({ staff: {}, queue: [], history: {}, blueprints: [] });
   });
 });
 

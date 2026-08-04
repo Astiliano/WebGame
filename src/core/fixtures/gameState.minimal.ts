@@ -94,6 +94,7 @@ const founder: StaffMember = {
   skill: 3,
   siteId: MINIMAL_SITE_ID,
   salaryPerDayCents: 0,
+  jobsCompleted: 0,
 };
 
 const workforceState: WorkforceState = {

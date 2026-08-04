@@ -29,7 +29,7 @@ describe('StaffPanel', () => {
         ...workforceRealisticFixture,
         staff: {
           ...workforceRealisticFixture.staff,
-          [technicianId]: { id: technicianId, name: 'Alex Tech', role: 'technician', skill: 2, siteId: FIXTURE_SITE_ID, salaryPerDayCents: 45_000 },
+          [technicianId]: { id: technicianId, name: 'Alex Tech', role: 'technician', skill: 2, siteId: FIXTURE_SITE_ID, salaryPerDayCents: 45_000, jobsCompleted: 0 },
         },
       },
     };

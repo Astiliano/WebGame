@@ -388,7 +388,7 @@ describe('buildAwayReport() (arch §5/§2.6)', () => {
   test('savesAndMisses attributes a previously-hazardous rack to a save/miss via its asset history, responder = founder', () => {
     const before = stubOnlyState;
     const after = stubOnlyState;
-    const founder = { id: staffId('staff-founder'), name: 'Alex Founder', role: 'founder' as const, skill: 3 as const, siteId: 'site' as never, salaryPerDayCents: 0 };
+    const founder = { id: staffId('staff-founder'), name: 'Alex Founder', role: 'founder' as const, skill: 3 as const, siteId: 'site' as never, salaryPerDayCents: 0, jobsCompleted: 0 };
 
     const selectors = fakeSelectors({
       economy: { selectCashCents: () => 0 } as unknown as SelectorBag['economy'],

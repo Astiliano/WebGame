@@ -1,6 +1,7 @@
 // Frozen selector signatures for workforce (task-F9-brief.md, arch §4).
 // Real bodies (task-T3.1-brief.md) — signatures unchanged from the frozen
 // contract.
+import { BALANCE } from '../balance';
 import type { RoomId, SiteId, StaffId } from '../ids';
 import type { StaffMember, WorkOrder } from '../domains/workforce';
 import type { GameState } from '../types';
@@ -54,4 +55,31 @@ export function selectConstructionCrew(s: Readonly<GameState>, targetId: RoomId 
     if (member) crew.push(member);
   }
   return crew;
+}
+
+// Additive (task-B3.2-brief.md): "who's on staff at this site" — the roster
+// view B3.3/B3.4's UI tasks need (per-site hiring/roles panels), and a
+// reusable building block for the pmBonus computation below.
+export function selectStaffBySite(s: Readonly<GameState>, siteId: SiteId): StaffMember[] {
+  return Object.values(s.workforce.staff)
+    .filter((member) => member.siteId === siteId)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+// Additive (task-B3.2-brief.md, §4.1): the project-manager site-speed
+// multiplier — "each PM at a site ... multiplies all job progress at the
+// site by pm.siteSpeedBonus" (brief verbatim), read as PER-PM stacking
+// (siteSpeedBonus RAISED TO the PM count), 1.0 baseline with none stationed.
+// This is workforce's cross-domain read path for construction.ts's own
+// PM_BONUS_SEAM replacement (construction.ts never reads s.workforce
+// directly, same doctrine as its selectConstructionCrew consumption) — kept
+// as its own selector rather than folding into selectConstructionCrew's
+// return, since PMs never claim construction orders (or any order) and so
+// would never appear in that crew list at all.
+export function selectPmBonusForSite(s: Readonly<GameState>, siteId: SiteId): number {
+  let pmCount = 0;
+  for (const member of Object.values(s.workforce.staff)) {
+    if (member.role === 'pm' && member.siteId === siteId) pmCount++;
+  }
+  return pmCount === 0 ? 1 : Math.pow(BALANCE.pm.siteSpeedBonus, pmCount);
 }
