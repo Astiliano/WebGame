@@ -210,6 +210,25 @@ describe('selectRevenueMultiplier (§5.1 revenue formula)', () => {
     expect(selectRevenueMultiplier(withActiveContract(fixtureState, anchorStandard), anchorStandard.id)).toBeCloseTo(expected);
   });
 
+  test('anchor bonus never scales with live reputation — varying repPoints does not change the multiplier', () => {
+    const anchorStandard: ActiveContract = {
+      ...baseGpuContract,
+      id: contractId('contract-anchor-live-rep-test'),
+      anchorVariant: 'standard',
+      anchorBonusStars: 3,
+      anchorSignedTier: 'G1',
+    };
+    const state = withActiveContract(fixtureState, anchorStandard);
+    const lowRepState = { ...state, contracts: { ...state.contracts, repPoints: { [CONTRACTS_FIXTURE_SITE_ID]: 23 } } };
+    const highRepState = { ...state, contracts: { ...state.contracts, repPoints: { [CONTRACTS_FIXTURE_SITE_ID]: 190 } } };
+
+    const lowRepMultiplier = selectRevenueMultiplier(lowRepState, anchorStandard.id);
+    const highRepMultiplier = selectRevenueMultiplier(highRepState, anchorStandard.id);
+
+    expect(highRepMultiplier).toBe(lowRepMultiplier);
+    expect(lowRepMultiplier).toBeCloseTo(BALANCE.marginMultiplier.G1 + BALANCE.anchorBonus[3] + BALANCE.anchorStandardVariantDelta);
+  });
+
   test('anchor premium bonus at a higher tier does not apply the standard delta', () => {
     const anchorPremium: ActiveContract = {
       ...baseGpuContract,
