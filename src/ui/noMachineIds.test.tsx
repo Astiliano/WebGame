@@ -13,7 +13,7 @@
 // to target; only visible copy is graded here.
 import { describe, expect, it } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/preact';
-import { FIXTURE_SITE_ID } from '@core/domains/__fixtures__/workforce.realistic';
+import { FIXTURE_JOB_INSTALL_ID, FIXTURE_SITE_ID } from '@core/domains/__fixtures__/workforce.realistic';
 import { gameStateMidgame } from '@core/fixtures/gameState.midgame';
 import { staffId } from '@core/ids';
 import type { GameState } from '@core/types';
@@ -22,8 +22,17 @@ import { App } from './App';
 
 // design spec's own cited examples plus the general shape of every id
 // scheme in play (@core/ids.ts): site/room/row/slot composites, contract/
-// offer ids, and a raw dotted event-kind + "Entered" suffix pattern.
-const MACHINE_ID_PATTERN = /site-pdx|contract-offer|rack-ac1|-row-\d|-slot-\d|\w+\.\w+Entered/;
+// offer ids, a raw dotted event-kind + "Entered" suffix pattern, and
+// staff ids (`staff-founder`, `staff-technician-1`, ... — workforce.ts's
+// real staff.hire mints `${purpose}-${suffix}`, purpose 'staff'). This last
+// alternative is what B6.1's review round caught missing: without it, a
+// StaffMember.name leak (workforce.ts's real hires are named
+// `${ROLE_LABEL[role]} ${id}`, embedding the raw id) rendered anywhere —
+// e.g. WorkOrderPanel's claimed-by column — would pass this gate
+// vacuously. Checked against every role label this task's own copy
+// produces ("Technician"/"Electrician"/"PM"/"Founder") to confirm no
+// false positive.
+const MACHINE_ID_PATTERN = /site-pdx|contract-offer|rack-ac1|-row-\d|-slot-\d|\w+\.\w+Entered|staff-\w+/;
 
 describe('no-machine-IDs gate', () => {
   it('Scene view (default stage) shows no machine ids', () => {
@@ -50,6 +59,45 @@ describe('no-machine-IDs gate', () => {
     createStore(gameStateMidgame);
     const { container } = render(<App />);
     fireEvent.click(screen.getByRole('tab', { name: 'Work Orders' }));
+    expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
+  });
+
+  // B6.1 fix round 1 (coordinator finding): the founder-only midgame
+  // fixture's own claimed jobs (name: 'Founder', a hand-authored readable
+  // name) never exercised the REAL leak — workforce.ts's actual staff.hire
+  // action names a hire `${ROLE_LABEL[role]} ${id}`, embedding the raw
+  // staff id. A hired (non-founder) staff member who has CLAIMED a work
+  // order is the one state that would have caught WorkOrderPanel's
+  // claimed-by column rendering `StaffMember.name` directly.
+  it('the Work Orders tab shows no machine ids when a hired (non-founder) staff member has claimed a job', () => {
+    const hiredTechnicianId = staffId('staff-technician-claimed-1');
+    const withHiredClaimant: GameState = {
+      ...gameStateMidgame,
+      workforce: {
+        ...gameStateMidgame.workforce,
+        staff: {
+          ...gameStateMidgame.workforce.staff,
+          [hiredTechnicianId]: {
+            id: hiredTechnicianId,
+            name: `Technician ${hiredTechnicianId}`, // matches workforce.ts's real staff.hire naming verbatim
+            role: 'technician',
+            skill: 1,
+            siteId: FIXTURE_SITE_ID,
+            salaryPerDayCents: 40_000,
+            jobsCompleted: 0,
+          },
+        },
+        queue: gameStateMidgame.workforce.queue.map((order) =>
+          order.id === FIXTURE_JOB_INSTALL_ID ? { ...order, claimedBy: hiredTechnicianId } : order,
+        ),
+      },
+    };
+    createStore(withHiredClaimant);
+    const { container } = render(<App />);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Work Orders' }));
+    // precondition: the claim actually rendered as human copy, not blank/absent
+    expect(screen.getByTestId(`work-order-claimed-${FIXTURE_JOB_INSTALL_ID}`).textContent).toBe('Technician');
     expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
   });
 
