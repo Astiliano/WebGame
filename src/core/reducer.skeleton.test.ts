@@ -99,8 +99,14 @@ describe('makeTickContext', () => {
 });
 
 describe('ACTION_OWNER (arch §2.4)', () => {
-  test('is empty — every domain Action union is `never` as of F6/F7 (contract-deltas.md)', () => {
-    expect(Object.keys(ACTION_OWNER)).toEqual([]);
+  test('routes every real action kind landed so far to its owning domain (contracts, task-T4.1-brief.md)', () => {
+    expect(ACTION_OWNER).toEqual({
+      'contract.accept': 'contracts',
+      'contract.assign': 'contracts',
+      'contract.buyout': 'contracts',
+      'anchor.sign': 'contracts',
+      'anchor.renew': 'contracts',
+    });
   });
 });
 

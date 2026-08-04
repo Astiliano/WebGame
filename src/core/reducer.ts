@@ -85,6 +85,11 @@ export const ACTION_OWNER: Record<Action['kind'], DomainKey> = {
   // === workforce region — append-only ===
   // === construction region — append-only ===
   // === contracts region — append-only ===
+  'contract.accept': 'contracts',
+  'contract.assign': 'contracts',
+  'contract.buyout': 'contracts',
+  'anchor.sign': 'contracts',
+  'anchor.renew': 'contracts',
   // === economy region — append-only ===
   // === network region — append-only ===
   // === events region — append-only ===
