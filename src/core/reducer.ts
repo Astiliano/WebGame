@@ -5,7 +5,7 @@
 // in DOMAIN_ORDER against one frozen pre-tick snapshot, fan out emitted
 // events via EVENT_OWNER up to MAX_SETTLE_DEPTH, and route actions via
 // ACTION_OWNER through the identical settle pass.
-import { assetsStubModule } from './domains/assets.stub';
+import { assetsRealModule } from './domains/assets';
 import { constructionStubModule } from './domains/construction.stub';
 import { contractsStubModule } from './domains/contracts.stub';
 import { economyStubModule } from './domains/economy.stub';
@@ -49,7 +49,7 @@ export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
   // === verdigris region — append-only ===
   verdigris: verdigrisRealModule,
   // === assets region — append-only ===
-  assets: assetsStubModule,
+  assets: assetsRealModule,
   // === power region — append-only ===
   power: powerStubModule,
   // === thermal region — append-only ===
