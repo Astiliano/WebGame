@@ -17,7 +17,20 @@ export type EnvelopeCategory = 'repairs' | 'maintenance' | 'freight' | 'contract
 // 'cooling.failed' is a plan-level addition to arch §2.10's enumerated 5: design §3.5/§3.8 make
 // cooling units first-class failable assets, and §6.5's away report lists "failures" generically —
 // same depth-1 companion-event + paired-resolution mechanics as 'rack.failed'.
-export type IncidentKind = 'rack.failed' | 'cooling.failed' | 'breaker.tripped' | 'contract.slaBreached' | 'budget.breach' | 'link.cut';
+// 'power.brownout' is the same kind of plan-level addition (task-T2.2-brief.md): §3.4 requires a
+// site-brownout incident when site draw exceeds feed capacity, and none of the original 5 kinds
+// fit — it is its own depth-1 tick-emission alongside power's primary state change, same as
+// 'breaker.tripped', but auto-clears via siteBrownoutUntilTick expiry rather than a paired
+// incident.resolved (there is no player action that "resolves" a brownout the way breaker.reset
+// resolves a trip).
+export type IncidentKind =
+  | 'rack.failed'
+  | 'cooling.failed'
+  | 'breaker.tripped'
+  | 'power.brownout'
+  | 'contract.slaBreached'
+  | 'budget.breach'
+  | 'link.cut';
 
 // Trivial and final (task-F9-brief.md contract-deltas.md exception) — not a
 // placeholder. Track 1's verdigris reducer is the source of truth for what

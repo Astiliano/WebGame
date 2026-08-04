@@ -73,6 +73,10 @@ const gameStateWithStarterRoom: GameState = {
         status: 'active',
         openedAtTick: 0,
         isStarterRoom: true,
+        // Room's own facility power pool (topology.ts, review round 1 fix
+        // / T2.2-T2.3 review) — not exercised by economy's own tests,
+        // generous/non-constraining default.
+        facilityFeedCapacityMW: 1000,
       },
     },
     rows: {},
@@ -430,6 +434,8 @@ describe('indexed repairs/maintenance floor (§5.4, mixed-tier fleets)', () => {
       preventedFailureCount: 0,
       unlockedTiers: ['AC1', 'G1'],
       lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+      overTempRooms: {},
+      nextAssetSeq: 1,
     };
     const gs: GameState = { ...stubOnlyState, assets: g1Assets, economy: { ...initialEconomyState(), trailing30dRevenueCents: 0 } };
     expect(selectEffectiveEnvelopeCap(gs, 'repairs')).toBe(300_000);
@@ -456,6 +462,8 @@ describe('indexed repairs/maintenance floor (§5.4, mixed-tier fleets)', () => {
       preventedFailureCount: 0,
       unlockedTiers: ['AC1', 'G1', 'G2'],
       lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+      overTempRooms: {},
+      nextAssetSeq: 1,
     };
     const gs: GameState = { ...stubOnlyState, assets: g2Assets, economy: { ...initialEconomyState(), trailing30dRevenueCents: 0 } };
     expect(selectEffectiveEnvelopeCap(gs, 'repairs')).toBe(900_000);

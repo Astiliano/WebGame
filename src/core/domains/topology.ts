@@ -22,6 +22,11 @@ export interface Room {
   status: 'active' | 'underConstruction' | 'abandoned';
   openedAtTick: number;
   isStarterRoom: boolean; // drives §5.3 21-day abandonment exemption
+  // Design §3.3/§3.4(b): each room has its own facility (cooling equipment)
+  // power pool, separate from the site's IT feed and each row's own breaker
+  // — review round 1 fix. thermal's cooling-throttle keys off this, not
+  // Site.feedCapacityMW (that stays power's site-level brownout signal).
+  facilityFeedCapacityMW: number;
 }
 
 export interface Row {
@@ -104,6 +109,7 @@ function makeRoom(id: RoomId, siteId: SiteId, opts: {
     status: opts.status,
     openedAtTick: opts.openedAtTick,
     isStarterRoom: false, // the starter room is seeded outside this reducer (save-init), never created by an action
+    facilityFeedCapacityMW: BALANCE.site1.roomFacilityFeedMW, // review round 1 fix — every room-creation path uses the balance value
   };
 }
 
