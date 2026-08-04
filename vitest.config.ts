@@ -39,7 +39,12 @@ export default defineConfig({
         extends: true,
         test: {
           name: 'node',
-          include: ['src/**/*.test.{ts,tsx}'],
+          // 'tests/**' added by task-T5.2-brief.md for tests/integration/
+          // (perf tests, dedicated-file convention per that brief) — CI
+          // wiring for this specific file is I7's job; this just makes it
+          // runnable by the same `npm test`/`npm run test:coverage` as
+          // everything else.
+          include: ['src/**/*.test.{ts,tsx}', 'tests/**/*.test.{ts,tsx}'],
           exclude: ['src/ui/**'],
           environment: 'node',
         },

@@ -4,7 +4,7 @@
 import { BALANCE } from '../balance';
 import type { Archetype, HardwareTier } from '../domain-types';
 import type { ContractId, PlacementId, RackId, SiteId } from '../ids';
-import type { Offer, Placement } from '../domains/contracts';
+import type { ContractHistoryEntry, Offer, Placement } from '../domains/contracts';
 import type { GameState } from '../types';
 
 // §3.7: uptime % over a trailing window, computed from timestamped outage
@@ -130,4 +130,14 @@ export function selectPlacementDrawMW(s: Readonly<GameState>, placementId: Place
   const index = ((tick % pattern.length) + pattern.length) % pattern.length;
   const step = pattern[index] ?? 0;
   return step * contract.offer.maxDrawMW;
+}
+
+// Added by task-T5.2-brief.md (catchup.ts's buildAwayReport needs a
+// selector-only read of closed contracts to count completed/expired since
+// departure — arch §2.2/§2.3 forbid reading `s.contracts.history` directly
+// from another domain's code) — same shape/naming convention as
+// core/selectors/incidents.ts's selectIncidentsSince. Additive only; not a
+// change to any existing frozen signature.
+export function selectContractHistorySince(s: Readonly<GameState>, sinceTick: number): ContractHistoryEntry[] {
+  return s.contracts.history.filter((entry) => entry.closedAtTick > sinceTick);
 }

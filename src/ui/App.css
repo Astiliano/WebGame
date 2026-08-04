@@ -1,0 +1,130 @@
+/* Shell layout (design §6.1, task-T6.2-brief.md). Every color is a brand
+   token from theme.css — no hardcoded hex values. */
+
+.vg-app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  gap: var(--vg-space-2);
+}
+
+.vg-stats-bar {
+  display: flex;
+  gap: var(--vg-space-6);
+  padding: var(--vg-space-3) var(--vg-space-4);
+  background: var(--vg-surface-1);
+  border-bottom: 1px solid var(--vg-border);
+}
+
+.vg-stat-chip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vg-space-1);
+}
+
+.vg-stat-label {
+  font-size: 0.75rem;
+  color: var(--vg-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.vg-alert-feed-slot {
+  min-height: var(--vg-space-8);
+  padding: 0 var(--vg-space-4);
+}
+
+.vg-shell {
+  display: grid;
+  grid-template-columns: 16rem 1fr 20rem;
+  gap: var(--vg-space-3);
+  flex: 1;
+  padding: 0 var(--vg-space-4) var(--vg-space-4);
+}
+
+.vg-site-panel,
+.vg-right-rail,
+.vg-stage {
+  background: var(--vg-surface-1);
+  border: 1px solid var(--vg-border);
+  border-radius: var(--vg-radius);
+  padding: var(--vg-space-3);
+}
+
+.vg-site-tree,
+.vg-room-tree {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.vg-room-tree {
+  padding-left: var(--vg-space-4);
+}
+
+.vg-site-row {
+  background: transparent;
+  border: none;
+  color: var(--vg-text);
+  font-family: var(--vg-font-heading);
+  cursor: pointer;
+  padding: var(--vg-space-1) 0;
+}
+
+.vg-site-row[aria-current='true'] {
+  color: var(--vg-teal);
+}
+
+.vg-room-row {
+  color: var(--vg-text-muted);
+  padding: var(--vg-space-1) 0;
+}
+
+.vg-site-panel-nav {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vg-space-2);
+  margin-top: var(--vg-space-4);
+}
+
+.vg-site-panel-nav a {
+  color: var(--vg-text-muted);
+}
+
+.vg-stage {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vg-space-3);
+}
+
+.vg-stage-toggle,
+.vg-right-rail-tabs {
+  display: flex;
+  gap: var(--vg-space-2);
+}
+
+.vg-stage-toggle button,
+.vg-right-rail-tabs button {
+  background: var(--vg-surface-2);
+  border: 1px solid var(--vg-border);
+  border-radius: var(--vg-radius);
+  color: var(--vg-text);
+  padding: var(--vg-space-1) var(--vg-space-3);
+  cursor: pointer;
+}
+
+.vg-stage-toggle button[aria-selected='true'],
+.vg-right-rail-tabs button[aria-selected='true'] {
+  border-color: var(--vg-teal);
+  color: var(--vg-teal);
+}
+
+.vg-stage-pane {
+  flex: 1;
+}
+
+.vg-now-panel-slot {
+  min-height: var(--vg-space-12);
+  border-bottom: 1px solid var(--vg-border);
+  margin-bottom: var(--vg-space-3);
+}

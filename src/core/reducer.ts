@@ -8,16 +8,16 @@
 import { assetsStubModule } from './domains/assets.stub';
 import { constructionStubModule } from './domains/construction.stub';
 import { contractsStubModule } from './domains/contracts.stub';
-import { economyStubModule } from './domains/economy.stub';
+import { economyRealModule } from './domains/economy';
 import { eventsStubModule } from './domains/events.stub';
 import { incidentsStubModule } from './domains/incidents.stub';
 import { networkStubModule } from './domains/network.stub';
 import { powerRealModule } from './domains/power';
 import { progressionStubModule } from './domains/progression.stub';
 import { thermalRealModule } from './domains/thermal';
-import { topologyStubModule } from './domains/topology.stub';
+import { topologyRealModule } from './domains/topology';
 import { verdigrisRealModule } from './domains/verdigris';
-import { workforceStubModule } from './domains/workforce.stub';
+import { workforceRealModule } from './domains/workforce';
 import type { DomainModule, TickContext } from './domain-module';
 import type { DomainEvent } from './domain-events';
 import { BALANCE } from './balance';
@@ -45,7 +45,7 @@ export const DOMAIN_ORDER = [
 
 export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
   // === topology region — append-only ===
-  topology: topologyStubModule,
+  topology: topologyRealModule,
   // === verdigris region — append-only ===
   verdigris: verdigrisRealModule,
   // === assets region — append-only ===
@@ -55,13 +55,13 @@ export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
   // === thermal region — append-only ===
   thermal: thermalRealModule,
   // === workforce region — append-only ===
-  workforce: workforceStubModule,
+  workforce: workforceRealModule,
   // === construction region — append-only ===
   construction: constructionStubModule,
   // === contracts region — append-only ===
   contracts: contractsStubModule,
   // === economy region — append-only ===
-  economy: economyStubModule,
+  economy: economyRealModule,
   // === network region — append-only ===
   network: networkStubModule,
   // === events region — append-only ===
@@ -108,6 +108,7 @@ export const ACTION_OWNER: Record<Action['kind'], DomainKey> = {
   'anchor.sign': 'contracts',
   'anchor.renew': 'contracts',
   // === economy region — append-only ===
+  'budget.setEnvelope': 'economy',
   // === network region — append-only ===
   // === events region — append-only ===
   // === progression region — append-only ===
