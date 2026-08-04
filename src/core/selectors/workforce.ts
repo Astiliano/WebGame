@@ -36,6 +36,23 @@ export function selectFounder(s: Readonly<GameState>): StaffMember {
   return founder;
 }
 
+// Additive (task-B4.4-brief.md, coordinator-assigned scope addendum):
+// economy.ts's own daily salary posting summed ONLY the founder (alpha:
+// founder-only labor) — a real gap once staff.hire (B3.2) goes live and
+// hired staff start drawing a real salaryPerDayCents of their own; without
+// this, hired labor would be free. No "list every staff member" selector
+// existed yet (selectFounder deliberately throws if the roster is empty —
+// the right contract for "who is THE founder", wrong for "everyone on
+// payroll"), so this is the additive fleet-wide roster read economy.ts's
+// dailySalaryCents needs. Sorted by id for deterministic summation order
+// (same convention as selectActivePlacements/selectAllRackIds elsewhere).
+// Empty roster (a brand-new GameState before new-game.ts seeds a founder)
+// returns [] rather than throwing — dailySalaryCents' caller no longer needs
+// selectFounder's try/catch dance to handle that case.
+export function selectAllStaff(s: Readonly<GameState>): StaffMember[] {
+  return Object.values(s.workforce.staff).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
 // Additive (task-B3.1-brief.md): construction.ts's own crew-scaling formula
 // needs "who is currently assigned to this build's construction work" —
 // counted as CLAIMED, unblocked 'construction'-kind orders whose
