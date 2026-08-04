@@ -1,0 +1,221 @@
+import { describe, expect, it, vi } from 'vitest';
+import { roomId } from '@core/ids';
+import { selectorBag } from '@core/selectors';
+import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
+import type { GameState } from '@core/types';
+import type { Rack } from '@core/domains/assets';
+import {
+  assetsRealisticFixture,
+  COOLING_UNIT_1,
+  COOLING_UNIT_2,
+  RACK_AC1_1,
+  RACK_AC1_2,
+  RACK_AC1_3,
+  RACK_G1_1,
+  RACK_G1_2,
+  rackAc1_1,
+} from '@core/domains/__fixtures__/assets.realistic';
+import { realisticTopologyFixture, ROOM_PDX_1_STARTER } from '@core/domains/__fixtures__/topology.realistic';
+import { buildScene, COOLING_LANE_WIDTH, render, ROW_HEIGHT, SLOT_GAP, SLOT_SIZE } from './renderer';
+import type { SceneEntity } from './types';
+
+function realisticState(): GameState {
+  return { ...stubOnlyState, topology: realisticTopologyFixture, assets: assetsRealisticFixture };
+}
+
+describe('buildScene', () => {
+  it('returns exactly one entity per rack, cooling unit, and slot in the room', () => {
+    const entities = buildScene(realisticState(), ROOM_PDX_1_STARTER, selectorBag);
+
+    // realisticTopologyFixture: 3 rows x 5 slots = 15 slots (5 occupied by
+    // racks, 10 empty). assetsRealisticFixture: 2 cooling units in this room.
+    const racks = entities.filter((e) => e.kind === 'rack');
+    const slots = entities.filter((e) => e.kind === 'slot');
+    const cooling = entities.filter((e) => e.kind === 'coolingUnit');
+
+    expect(racks).toHaveLength(5);
+    expect(slots).toHaveLength(10);
+    expect(cooling).toHaveLength(2);
+    expect(entities).toHaveLength(17);
+  });
+
+  it('maps each rack/cooling unit to the correct visual state', () => {
+    const entities = buildScene(realisticState(), ROOM_PDX_1_STARTER, selectorBag);
+    const byId = new Map(entities.map((e) => [e.id, e]));
+
+    expect(byId.get(RACK_AC1_1)?.state).toBe('ok'); // condition 92, online, no scheduled failure
+    expect(byId.get(RACK_AC1_2)?.state).toBe('ok'); // condition 88
+    expect(byId.get(RACK_AC1_3)?.state).toBe('alert'); // has a scheduledFailure -> alert, regardless of condition
+    expect(byId.get(RACK_G1_1)?.state).toBe('ok');
+    expect(byId.get(RACK_G1_2)?.state).toBe('ok');
+    expect(byId.get(COOLING_UNIT_1)?.state).toBe('ok'); // condition 90, online
+    expect(byId.get(COOLING_UNIT_2)?.state).toBe('offline'); // online: false
+  });
+
+  it("maps an empty slot's state from its row's energized flag", () => {
+    const entities = buildScene(realisticState(), ROOM_PDX_1_STARTER, selectorBag);
+    const emptySlots = entities.filter((e) => e.kind === 'slot');
+
+    // Row 2 (energized) has 5 empty slots -> 'ok'; row 3 (NOT energized) has
+    // 5 empty slots -> 'offline'.
+    const okSlots = emptySlots.filter((e) => e.state === 'ok');
+    const offlineSlots = emptySlots.filter((e) => e.state === 'offline');
+    expect(okSlots).toHaveLength(5);
+    expect(offlineSlots).toHaveLength(5);
+  });
+
+  it("maps a rack below the hazard condition knee (and no scheduled failure) to 'warn'", () => {
+    const hazardRack: Rack = { ...rackAc1_1, condition: 40, scheduledFailure: null };
+    const state: GameState = {
+      ...realisticState(),
+      assets: { ...assetsRealisticFixture, racks: { ...assetsRealisticFixture.racks, [RACK_AC1_1]: hazardRack } },
+    };
+
+    const entities = buildScene(state, ROOM_PDX_1_STARTER, selectorBag);
+    const entity = entities.find((e) => e.id === RACK_AC1_1);
+    expect(entity?.state).toBe('warn');
+  });
+
+  it('lays out slots within a row left-to-right and rows top-to-bottom, deterministically', () => {
+    const entities = buildScene(realisticState(), ROOM_PDX_1_STARTER, selectorBag);
+    const rack1 = entities.find((e) => e.id === RACK_AC1_1); // row 1, slot index 0
+    const rack2 = entities.find((e) => e.id === RACK_AC1_2); // row 1, slot index 1
+
+    expect(rack1).toMatchObject({ x: COOLING_LANE_WIDTH, y: 0, w: SLOT_SIZE, h: SLOT_SIZE });
+    expect(rack2).toMatchObject({ x: COOLING_LANE_WIDTH + SLOT_SIZE + SLOT_GAP, y: 0 });
+
+    const row2Slot = entities.find((e) => e.kind === 'slot' && e.y === ROW_HEIGHT);
+    expect(row2Slot).toBeDefined();
+  });
+
+  it('returns no entities for a room with no rows/slots/cooling units (e.g. stubOnly)', () => {
+    const entities = buildScene(stubOnlyState, roomId('nonexistent-room'), selectorBag);
+    expect(entities).toEqual([]);
+  });
+});
+
+// --- render() -----------------------------------------------------------
+
+interface MockCtx2D {
+  canvas: { width: number; height: number };
+  save: ReturnType<typeof vi.fn>;
+  restore: ReturnType<typeof vi.fn>;
+  clearRect: ReturnType<typeof vi.fn>;
+  scale: ReturnType<typeof vi.fn>;
+  beginPath: ReturnType<typeof vi.fn>;
+  fill: ReturnType<typeof vi.fn>;
+  stroke: ReturnType<typeof vi.fn>;
+  roundRect: ReturnType<typeof vi.fn>;
+  arc: ReturnType<typeof vi.fn>;
+  fillRect: ReturnType<typeof vi.fn>;
+  setLineDash: ReturnType<typeof vi.fn>;
+  fillStyle: string;
+  strokeStyle: string;
+  lineWidth: number;
+}
+
+function createMockCtx(width = 800, height = 600): MockCtx2D {
+  return {
+    canvas: { width, height },
+    save: vi.fn(),
+    restore: vi.fn(),
+    clearRect: vi.fn(),
+    scale: vi.fn(),
+    beginPath: vi.fn(),
+    fill: vi.fn(),
+    stroke: vi.fn(),
+    roundRect: vi.fn(),
+    arc: vi.fn(),
+    fillRect: vi.fn(),
+    setLineDash: vi.fn(),
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 0,
+  };
+}
+
+function asCtx(mock: MockCtx2D): CanvasRenderingContext2D {
+  return mock as unknown as CanvasRenderingContext2D;
+}
+
+function pick<T>(arr: readonly T[], index: number): T {
+  const value = arr[index % arr.length];
+  if (value === undefined) throw new Error('pick: index out of bounds');
+  return value;
+}
+
+function syntheticEntities(count: number): SceneEntity[] {
+  const kinds = ['rack', 'slot', 'coolingUnit'] as const;
+  const states = ['ok', 'warn', 'alert', 'offline'] as const;
+  const entities: SceneEntity[] = [];
+  for (let i = 0; i < count; i++) {
+    const base = {
+      id: `entity-${String(i)}`,
+      kind: pick(kinds, i),
+      x: (i % 10) * 40,
+      y: Math.floor(i / 10) * 40,
+      w: 32,
+      h: 32,
+      state: pick(states, i),
+    };
+    entities.push(i % 5 === 0 ? { ...base, progress: 0.5 } : base);
+  }
+  return entities;
+}
+
+describe('render (smoke, 90-sprite fixture)', () => {
+  it('clears the canvas, scales by dpr, and draws every entity exactly once', () => {
+    const entities = syntheticEntities(90);
+    const mock = createMockCtx();
+
+    render(asCtx(mock), entities, 2);
+
+    expect(mock.clearRect).toHaveBeenCalledWith(0, 0, 800, 600);
+    expect(mock.scale).toHaveBeenCalledWith(2, 2);
+
+    const rackSlotCount = entities.filter((e) => e.kind === 'rack' || e.kind === 'slot').length;
+    const coolingCount = entities.filter((e) => e.kind === 'coolingUnit').length;
+    const progressCount = entities.filter((e) => e.progress !== undefined).length;
+
+    // Each rack/slot draws exactly one roundRect; each cooling unit draws
+    // exactly one arc; each entity with a defined progress draws exactly
+    // one additional fillRect for its progress bar.
+    expect(mock.roundRect).toHaveBeenCalledTimes(rackSlotCount);
+    expect(mock.arc).toHaveBeenCalledTimes(coolingCount);
+    expect(mock.fillRect).toHaveBeenCalledTimes(progressCount);
+
+    // Every entity's shape draw wraps in its own save/restore, plus one
+    // more pair around the whole render() call.
+    expect(mock.save).toHaveBeenCalledTimes(entities.length + 1);
+    expect(mock.restore).toHaveBeenCalledTimes(entities.length + 1);
+  });
+
+  it('draws nothing (no shape calls) for an empty entity list, but still clears/scales', () => {
+    const mock = createMockCtx();
+    render(asCtx(mock), [], 1);
+
+    expect(mock.clearRect).toHaveBeenCalledTimes(1);
+    expect(mock.scale).toHaveBeenCalledWith(1, 1);
+    expect(mock.roundRect).not.toHaveBeenCalled();
+    expect(mock.arc).not.toHaveBeenCalled();
+  });
+
+  it('does not draw a progress bar for an entity with progress left undefined', () => {
+    const mock = createMockCtx();
+    const entity: SceneEntity = { id: 'r1', kind: 'rack', x: 0, y: 0, w: 40, h: 40, state: 'ok' };
+
+    render(asCtx(mock), [entity], 1);
+
+    expect(mock.fillRect).not.toHaveBeenCalled();
+  });
+
+  it('draws a founder walker (arc, not roundRect) for a staff entity', () => {
+    const mock = createMockCtx();
+    const entity: SceneEntity = { id: 'staff-1', kind: 'staff', x: 0, y: 0, w: 4, h: 4, state: 'ok' };
+
+    render(asCtx(mock), [entity], 1);
+
+    expect(mock.arc).toHaveBeenCalledTimes(1);
+    expect(mock.roundRect).not.toHaveBeenCalled();
+  });
+});
