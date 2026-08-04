@@ -326,6 +326,148 @@ function anchorEligibleStars(pairTier: HardwareTier): 3 | 4 | 5 {
   return 3;
 }
 
+// Shared manual/auto assignment implementation (Beta B4.3, §3.10): the
+// SAME code path used by applyAction's 'contract.assign' case (manual) AND
+// contracts.tick's auto-assign step (below) — brief: "must reuse the SAME
+// assignment code path as the manual action ... never a parallel
+// reimplementation." Extracted verbatim from the pre-B4.3 inline
+// 'contract.assign' case body — no legality change.
+function assignContractToRack(state: ContractsState, targetContractId: ContractId, rackId: RackId, ctx: TickContext): { state: ContractsState; events: DomainEvent[] } {
+  const contract = state.active[targetContractId];
+  if (!contract || contract.cancelled) return { state, events: [] };
+
+  const rack = ctx.selectors.assets.selectRack(ctx.prevState, rackId);
+  if (!rack?.online) return { state, events: [] };
+  if (!tierMeetsRequirement(rack.tier, contract.offer.requiredTier)) return { state, events: [] };
+
+  const used = usedComputeSlotsOnRack(state, rackId);
+  const capacity = BALANCE.tiers[rack.tier].computeSlots;
+  if (used + contract.offer.computeSlots > capacity) return { state, events: [] };
+
+  const newPlacementId = placementId(`placement-${contract.id}-${rackId}`);
+  if (state.placements[newPlacementId]) return { state, events: [] }; // already assigned to this exact rack
+
+  const placement: Placement = { id: newPlacementId, contractId: contract.id, rackId, suspended: false, suspendedReason: null };
+  const updatedContract: ActiveContract = { ...contract, placements: [...contract.placements, newPlacementId] };
+
+  return {
+    state: {
+      ...state,
+      active: { ...state.active, [contract.id]: updatedContract },
+      placements: { ...state.placements, [newPlacementId]: placement },
+    },
+    events: [],
+  };
+}
+
+// --- Orchestration auto-assign ranking (Beta B4.3, §3.10) ---
+//
+// Nominal (contracted) draw share on `rackId`: sum of every live placement's
+// contract.offer.maxDrawMW hosted there, divided by that rack's tier
+// capacity. Deliberately NOT the live pattern-modulated instantaneous draw
+// (selectPlacementDrawMW, selectors/contracts.ts) — this function must be
+// callable identically from contracts.tick (mid-pass, no settled "now") and
+// from selectAssignmentSuggestion (a plain GameState read with no imputed
+// tick semantics beyond s.meta.tick); the nominal contracted figure is a
+// stable, tick-independent measure of "how much of this rack's power budget
+// is already spoken for," which is exactly what the ranking needs a
+// secondary tiebreak on.
+function drawShareOnRack(state: ContractsState, rackId: RackId, capacityMaxDrawMW: number): number {
+  if (capacityMaxDrawMW <= 0) return 0;
+  let drawMW = 0;
+  for (const placement of Object.values(state.placements)) {
+    if (placement.rackId !== rackId) continue;
+    const contract = state.active[placement.contractId];
+    if (contract && !contract.cancelled) drawMW += contract.offer.maxDrawMW;
+  }
+  return drawMW / capacityMaxDrawMW;
+}
+
+// THE single ranking implementation shared, byte-for-byte, between
+// contracts.tick's auto-assign step and selectAssignmentSuggestion
+// (selectors/contracts.ts) — the brief's "one shared pure function ... the
+// selector and the tick path must be provably identical, tested as such"
+// requirement. `candidateRackIds`/`getRack` are supplied by each caller
+// (ctx.selectors.assets.selectAllRackIds/selectRack from the tick path;
+// selectAllRackIds/selectRack imported directly from selectors/assets.ts by
+// the selector path) — same values either way, since both read from the
+// same committed GameState (ctx.prevState IS that state during tick()).
+//
+// Legality mirrors contract.assign's own manual gates exactly (tier, online,
+// remaining compute-slot capacity for the WHOLE contract) — reused, never
+// reimplemented, per this task's kickoff. Deterministic ranking (brief,
+// verbatim): most free compute slots, then lowest current draw share, then
+// rack id.
+//
+// Tier-agnostic by design — no verdigris read anywhere in this function:
+// the brief's "selectAssignmentSuggestion exposes the same ranking ... at
+// any tier" requires the ranking itself to carry no tier gate. Gating on
+// selectAutomationEnabled lives solely in tick()'s decision of WHETHER to
+// act on this ranking's answer (see the tick() call site's own comment),
+// the same "check every site, act only if any qualifies" idiom
+// progression.ts's buyEv2 already uses for a different tier-gated feature.
+export function selectBestRackForContract(
+  state: ContractsState,
+  contract: ActiveContract,
+  candidateRackIds: readonly RackId[],
+  getRack: (rackId: RackId) => { tier: HardwareTier; online: boolean } | null,
+): RackId | null {
+  let best: { id: RackId; free: number; drawShare: number } | null = null;
+
+  for (const rackId of candidateRackIds) {
+    const rack = getRack(rackId);
+    if (!rack?.online) continue;
+    if (!tierMeetsRequirement(rack.tier, contract.offer.requiredTier)) continue;
+
+    const capacity = BALANCE.tiers[rack.tier].computeSlots;
+    const free = capacity - usedComputeSlotsOnRack(state, rackId);
+    if (free < contract.offer.computeSlots) continue; // must fit the WHOLE contract on this one rack
+
+    const drawShare = drawShareOnRack(state, rackId, BALANCE.tiers[rack.tier].maxDrawMW);
+
+    const better =
+      best === null ||
+      free > best.free ||
+      (free === best.free && drawShare < best.drawShare) ||
+      (free === best.free && drawShare === best.drawShare && rackId < best.id);
+    if (better) best = { id: rackId, free, drawShare };
+  }
+
+  return best?.id ?? null;
+}
+
+// Accepted-but-unplaced, non-anchor contracts, sorted by id (deterministic
+// iteration order) — shared by tick()'s auto-assign step and
+// selectAssignmentSuggestion's own eligibility gate (selectors/
+// contracts.ts), so "which contracts are even candidates" can't drift
+// between the two call sites either.
+export function isAutoAssignEligible(contract: ActiveContract): boolean {
+  return !contract.cancelled && contract.anchorVariant === null && contract.placements.length === 0;
+}
+
+// One contract-and-rack pairing to hand auto-assign this tick — "one
+// contract per tick" (brief): only the FIRST eligible contract (id order)
+// that ALSO has >=1 legal candidate rack is actually returned; earlier
+// eligible contracts with no legal rack right now are skipped over (not
+// "used up"), so one illegal-tier backlog item never blocks a later,
+// assignable one, and no single tick ever performs more than one
+// contract.assign-equivalent mutation.
+function pickAutoAssignment(
+  state: ContractsState,
+  candidateRackIds: readonly RackId[],
+  getRack: (rackId: RackId) => { tier: HardwareTier; online: boolean } | null,
+): { contractId: ContractId; rackId: RackId } | null {
+  const eligible = Object.values(state.active)
+    .filter(isAutoAssignEligible)
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+  for (const contract of eligible) {
+    const rackId = selectBestRackForContract(state, contract, candidateRackIds, getRack);
+    if (rackId !== null) return { contractId: contract.id, rackId };
+  }
+  return null;
+}
+
 function pushHistory(state: ContractsState, entry: ContractHistoryEntry): Pick<ContractsState, 'history' | 'lifetime'> {
   const history = [entry, ...state.history].slice(0, BALANCE.retention.contracts);
   const lifetime = { ...state.lifetime };
@@ -887,6 +1029,30 @@ export const contractsRealModule: DomainModule<ContractsState> = {
       next = updateAnchorOfferForSite(next, ctx, site, highestOwnedTier);
     }
 
+    // 7. Orchestration auto-assign (Beta B4.3, §3.10): "at verdigris tier
+    //    >=3" is checked HERE, not inside selectBestRackForContract/
+    //    pickAutoAssignment (see those functions' own comments on why the
+    //    ranking itself must stay tier-agnostic) — same "check every site,
+    //    act if any qualifies" idiom as progression.ts's buyEv2. Runs last
+    //    so it never assigns a contract/rack pairing this same tick's
+    //    earlier steps are about to invalidate (e.g. step 3 completing a
+    //    fixed-term contract, or step 4 suspending a rack). At most ONE
+    //    contract.assign-equivalent mutation per tick() call — see
+    //    pickAutoAssignment's own comment.
+    const automationEnabled = ctx.selectors.topology
+      .selectAllSiteIds(ctx.prevState)
+      .some((site) => ctx.selectors.verdigris.selectAutomationEnabled(ctx.prevState, site));
+    if (automationEnabled) {
+      const candidateRackIds = ctx.selectors.assets.selectAllRackIds(ctx.prevState);
+      const getRack = (rackId: RackId): { tier: HardwareTier; online: boolean } | null => ctx.selectors.assets.selectRack(ctx.prevState, rackId);
+      const picked = pickAutoAssignment(next, candidateRackIds, getRack);
+      if (picked) {
+        const assigned = assignContractToRack(next, picked.contractId, picked.rackId, ctx);
+        next = assigned.state;
+        events.push(...assigned.events);
+      }
+    }
+
     return { state: next, events };
   },
 
@@ -920,33 +1086,8 @@ export const contractsRealModule: DomainModule<ContractsState> = {
         return { state: { ...state, board, active: { ...state.active, [newContractId]: contract } }, events: [] };
       }
 
-      case 'contract.assign': {
-        const contract = state.active[action.contractId];
-        if (!contract || contract.cancelled) return { state, events: [] };
-
-        const rack = ctx.selectors.assets.selectRack(ctx.prevState, action.rackId);
-        if (!rack?.online) return { state, events: [] };
-        if (!tierMeetsRequirement(rack.tier, contract.offer.requiredTier)) return { state, events: [] };
-
-        const used = usedComputeSlotsOnRack(state, action.rackId);
-        const capacity = BALANCE.tiers[rack.tier].computeSlots;
-        if (used + contract.offer.computeSlots > capacity) return { state, events: [] };
-
-        const newPlacementId = placementId(`placement-${contract.id}-${action.rackId}`);
-        if (state.placements[newPlacementId]) return { state, events: [] }; // already assigned to this exact rack
-
-        const placement: Placement = { id: newPlacementId, contractId: contract.id, rackId: action.rackId, suspended: false, suspendedReason: null };
-        const updatedContract: ActiveContract = { ...contract, placements: [...contract.placements, newPlacementId] };
-
-        return {
-          state: {
-            ...state,
-            active: { ...state.active, [contract.id]: updatedContract },
-            placements: { ...state.placements, [newPlacementId]: placement },
-          },
-          events: [],
-        };
-      }
+      case 'contract.assign':
+        return assignContractToRack(state, action.contractId, action.rackId, ctx);
 
       case 'contract.buyout': {
         const contract = state.active[action.contractId];

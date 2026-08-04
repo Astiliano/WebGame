@@ -6,8 +6,16 @@
 import { BALANCE } from '../balance';
 import type { Archetype } from '../domain-types';
 import type { ContractId, PlacementId, RackId, SiteId } from '../ids';
-import { anchorOfferId, archetypeRateMultiplier, computeRepStars, computeUptimePct } from '../domains/contracts';
+import {
+  anchorOfferId,
+  archetypeRateMultiplier,
+  computeRepStars,
+  computeUptimePct,
+  isAutoAssignEligible,
+  selectBestRackForContract,
+} from '../domains/contracts';
 import type { ActiveContract, ContractHistoryEntry, Offer, Placement } from '../domains/contracts';
+import { selectAllRackIds, selectRack } from './assets';
 import type { GameState } from '../types';
 
 // §3.7: uptime % over a trailing window, computed from timestamped outage
@@ -149,6 +157,24 @@ export function selectPlacementDrawMW(s: Readonly<GameState>, placementId: Place
   const index = ((tick % pattern.length) + pattern.length) % pattern.length;
   const step = pattern[index] ?? 0;
   return step * contract.offer.maxDrawMW;
+}
+
+// Beta B4.3 (orchestration auto-assign, §3.10, task-B4.3-brief.md's explicit
+// signature): "what rack would auto-assign pick for this contract right
+// now" — exposed at ANY tier (no verdigris read here), so the UI can show
+// this as a manual-assign hint even before Orchestration unlocks. Calls the
+// EXACT SAME shared ranking function contracts.tick's auto-assign step
+// calls (selectBestRackForContract, domains/contracts.ts) with equivalent
+// arguments (selectAllRackIds/selectRack here vs.
+// ctx.selectors.assets.selectAllRackIds/selectRack there, both reading the
+// same committed GameState) — "provably identical," not just same formula.
+// Eligibility mirrors auto-assign's own gate (isAutoAssignEligible): a
+// contract that's unknown, cancelled, an anchor, or already placed has
+// nothing to suggest.
+export function selectAssignmentSuggestion(s: Readonly<GameState>, contractId: ContractId): RackId | null {
+  const contract = s.contracts.active[contractId];
+  if (!contract || !isAutoAssignEligible(contract)) return null;
+  return selectBestRackForContract(s.contracts, contract, selectAllRackIds(s), (rackId) => selectRack(s, rackId));
 }
 
 // Added by task-T5.2-brief.md (catchup.ts's buildAwayReport needs a
