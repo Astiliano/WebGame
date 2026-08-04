@@ -106,10 +106,14 @@ const DOMAINS_WITH_SELECTORS: Record<string, { mod: object; names: string[] }> =
     mod: incidents,
     names: ['selectActiveIncidents', 'selectUnacknowledgedCount', 'selectIncidentsSince', 'selectFeed'],
   },
+  progression: {
+    mod: progression,
+    names: ['selectMilestoneReachedTick', 'selectTutorialStep'],
+  },
 };
 
 // No consumers named in this plan (task-F9-brief.md) — empty modules.
-const EMPTY_SELECTOR_MODULES: Record<string, object> = { construction, network, events, progression };
+const EMPTY_SELECTOR_MODULES: Record<string, object> = { construction, network, events };
 
 describe('selector signature stubs (task-F9-brief.md)', () => {
   for (const [domain, { mod, names }] of Object.entries(DOMAINS_WITH_SELECTORS)) {

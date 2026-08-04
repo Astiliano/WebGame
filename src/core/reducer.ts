@@ -13,7 +13,7 @@ import { eventsStubModule } from './domains/events.stub';
 import { incidentsStubModule } from './domains/incidents.stub';
 import { networkStubModule } from './domains/network.stub';
 import { powerStubModule } from './domains/power.stub';
-import { progressionStubModule } from './domains/progression.stub';
+import { progressionRealModule } from './domains/progression';
 import { thermalStubModule } from './domains/thermal.stub';
 import { topologyRealModule } from './domains/topology';
 import { verdigrisRealModule } from './domains/verdigris';
@@ -67,7 +67,7 @@ export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
   // === events region — append-only ===
   events: eventsStubModule,
   // === progression region — append-only ===
-  progression: progressionStubModule,
+  progression: progressionRealModule,
   // === incidents region — append-only ===
   incidents: incidentsStubModule,
 };

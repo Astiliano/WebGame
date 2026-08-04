@@ -46,13 +46,14 @@ describe('modules registry', () => {
     }
   });
 
-  // verdigris (T1.5), topology (T1.2), economy (T4.3), and workforce (T3.2)
-  // are real — their modules are no longer identity (each interprets its own
-  // real action kind(s); calling them with `undefined as never` the way this
-  // generic pass does for the remaining all-`never`/stub domains is not a
-  // valid exercise). Their real behavior is covered by their own domain test
-  // files; this loop runs over the domains still on their F7 stub module.
-  const REAL_DOMAINS = new Set<DomainKey>(['verdigris', 'topology', 'economy', 'workforce']);
+  // verdigris (T1.5), topology (T1.2), economy (T4.3), workforce (T3.2), and
+  // progression (T6.3) are real — their modules are no longer identity (each
+  // interprets its own real action kind(s) and/or polls other domains'
+  // selectors every tick; calling them with `undefined as never` the way
+  // this generic pass does for the remaining all-`never`/stub domains is not
+  // a valid exercise). Their real behavior is covered by their own domain
+  // test files; this loop runs over the domains still on their F7 stub module.
+  const REAL_DOMAINS = new Set<DomainKey>(['verdigris', 'topology', 'economy', 'workforce', 'progression']);
   const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => !REAL_DOMAINS.has(key));
 
   test('every remaining stub module is identity: no state change, no events, no scheduled jumps', () => {
@@ -151,6 +152,23 @@ describe('modules registry', () => {
     expect(tickResult.events).toEqual([]);
     expect(mod.nextScheduledEventTick(stubOnlyState.workforce)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.workforce, 0, 100, ctx)).toBe(stubOnlyState.workforce);
+  });
+
+  test('progression module is real: identity on stubOnlyState (nothing to detect yet), but not the same function as the stub', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.progression;
+
+    // stubOnlyState has no sites/rooms/racks/placements/revenue at all, so
+    // every milestone check and every tutorial-advance check is false —
+    // tick() legitimately returns the same reference, same as the stub
+    // would have. The real behavior (each milestone firing, no-double-fire,
+    // the tutorial sequence) is exercised against realistic fixtures in
+    // src/core/domains/progression.test.ts.
+    const tickResult = mod.tick(stubOnlyState.progression, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.progression);
+    expect(tickResult.events).toEqual([]);
+    expect(mod.nextScheduledEventTick(stubOnlyState.progression)).toBeNull();
+    expect(mod.advanceContinuous(stubOnlyState.progression, 0, 100, ctx)).toBe(stubOnlyState.progression);
   });
 });
 
