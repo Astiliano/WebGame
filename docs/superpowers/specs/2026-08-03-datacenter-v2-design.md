@@ -1,7 +1,7 @@
-# Data Center Operations — "Hyperscale" — Design Spec (Revision 3)
+# Data Center Operations — "Hyperscale" — Design Spec (Revision 4)
 
 Date: 2026-08-03
-Status: Revision 3. Single coherent spec incorporating round 1 and round 2 adversarial review resolutions inline. Supersedes all prior drafts (including the original file's own §9 addendum layer) and v1 (single-file `index.html`, 5-minute timed demo).
+Status: Revision 4. Single coherent spec incorporating round 1, round 2, and round 3 adversarial review resolutions inline. Supersedes all prior drafts (including the original file's own §9 addendum layer) and v1 (single-file `index.html`, 5-minute timed demo).
 
 ## 1. Vision & Pillars
 
@@ -18,11 +18,11 @@ Player arc: two racks in a leased colo row → a multi-site AI infrastructure op
 
 **Non-goals** (recorded as future work, not built now, and reinforced against future feature-creep pressure): prestige/reset meta; multiplayer, leaderboards, PvP, stock-market mechanics, or sabotage — reinforced as a permanent non-goal (ServerTycoon precedent: player-vs-player pressure curdles this genre); procedural site maps; debt/financing; staff night-shift scheduling; mobile-first layout (must be *usable* on tablet, optimized for desktop); a general sound-design system beyond a small curated SFX set (6–8 cues, §2).
 
-Time-of-day power pricing, demand-response events, and a light event system (heat waves, GPU gluts, contract floods) ARE in scope (§3.4, §9.5-equivalent content folded into §3 and §9.3) — they are bounded, deterministic systems, not the open-ended "grid events" the non-goals list originally excluded.
+Time-of-day power pricing, demand-response events, and a light event system (heat waves, GPU gluts, contract floods) ARE in scope (§3.4, §3.11, §9.3) — they are bounded, deterministic systems, not the open-ended "grid events" the non-goals list originally excluded.
 
 ## 2. Player Experience Arc
 
-- **First 10 minutes** (tutorial-by-doing, no menus-first onboarding): accept a starter inference contract, drag it onto a rack. The starter rack ships with a **trial EV2 meter** — a taste of live power draw that then goes dark again once the trial ends, doubling as the sales beat for the real purchase. Trip a breaker once (cheap, safe lesson). Buy EV2 metering for real. Place a second contract safely.
+- **First 10 minutes** (tutorial-by-doing, no menus-first onboarding): accept a starter **CPU-inference** contract (legal on the starter AC1 rack, §3.6), drag it onto a rack. The starter rack ships with a **trial EV2 meter**, expiring after **30 minutes of play** (or immediately on purchasing real EV2) — a taste of live power draw that then goes dark again once the trial ends, doubling as the sales beat for the real purchase. Trip a breaker once (cheap, safe lesson). Buy EV2 metering for real. Place a second contract safely.
 - **First hour**: fill the starter row, lease a second row, buy first GPU racks (G1), take a training/batch-flavored fixed-term contract, first component failure (silent without Signals, warned with it), first rack move to rebalance a row.
 - **Day 2+**: multiple rooms, cooling becomes equipment with real footprint and creates stranded capacity to engineer around, hire first staff, Orchestration automates placement/restarts, lease-vs-buy-vs-build decisions on a second room, first site construction.
 - **Away time**: revenue accrues, contracts complete, hazards roll, work orders progress. Ungated risk without upgrades; safe, bounded autonomy with them (§4.7, §5.4). Return opens with a one-line **severity headline** ("Clean run" / worst incident), styled distinctly, then line items: earnings, incidents, expirations, budget breaches, one-click catch-up actions (repair all / reset all, costed).
@@ -37,6 +37,28 @@ Time-of-day power pricing, demand-response events, and a light event system (hea
 | Multiple sites | Cross-site routing, link capacity | Multi-site play, bandwidth planning, Fleet Command (1.0) |
 
 **Milestone/SFX mapping** (6–8 cue budget, all of it spent on first-of-kind moments): first rack POST (boot chime), first site construction complete, first prevented failure (a Signals warning acted on in time), first $1M month, plus milestone beats "First Megawatt," "Five Nines," "Three Sites."
+
+**Target pacing table** — the beats above map to concrete elapsed-time targets (balance-tuned, asserted by the bot-player sim, §8.4):
+
+| Beat | Target elapsed play time | Day (game clock) |
+|---|---|---|
+| First contract revenue | 5 min | Day 0 |
+| Trial EV2 granted | 15 min | Day 0 |
+| First component failure | 35 min | Day 1 |
+| Starter row filled | 50 min | Day 1–2 |
+| Signals purchased | 70 min | Day 2 |
+| First hire | ~100 min | Day 3–4 |
+| G1 tier unlocked | ~2.2 hr | Day 5–6 |
+| Second row | ~3.5 hr | Day 7–9 |
+| Room build started | ~4.5 hr | Day 9–11 |
+| G2 tier unlocked | ~6 hr | Day 12–14 |
+| Orchestration purchased | ~7.5 hr | Day 14–17 |
+| L1 tier unlocked | ~9 hr | Day 16–19 |
+| Second site | ~11 hr | Day 18–21 |
+| First fiber link | ~13 hr | Day 20–23 |
+| Fleet Command | ~15 hr | Day 21–25 |
+
+**Hand-packing vs. automation, as a design target**: pattern-complementary manual placement (§3.4) is deliberately worth more than naive/auto packing — target **3–10× revenue-per-MW-of-breaker-capacity**, asserted by the bot-sim comparing a naive-bot to an optimal-bot (§8.4). Manual-reset trip risk (§3.4) is real but is not the only reason to hand-pack; the revenue differential is.
 
 ## 3. Simulation Model
 
@@ -81,6 +103,7 @@ Determinism is enforced by tests: replay (same seed + action script twice ⇒ de
 - **Startup surge**: a placement draws 115% of max for its first 5 ticks after start/restart (breaker-reset discipline, kept because it makes recovery a puzzle).
 - **Row breaker**: if row instantaneous draw exceeds the row limit, it trips — all placements in the row suspend (draw 0, revenue 0, SLA clock still runs). Manual reset requires projected surge sum ≤ limit. With Orchestration: auto staggered restart.
 - **Facility power pool**: each room's cooling equipment draws from a facility feed that is *separate from IT row breakers* — cooling load can never trip an IT row breaker. The facility feed has its own capacity and is independently upgradeable. **Site feed = IT draw + facility draw**, and exceeding *site* feed browns out the whole site for 60s (harsh, rare, telegraphed in UI — the incentive to buy feed upgrades before overbuilding). **PUE = (IT + facility) / IT**: a real, computable, billable, and improvable headline metric alongside cash.
+- **Facility feed overdraw**: (a) commissioning a cooling unit that would exceed facility feed capacity is hard-blocked at install time — the work order cannot be placed; (b) if runtime facility draw exceeds capacity anyway (degradation edge cases), installed cooling units throttle proportionally (reduced heat rejection → rooms heat up) with an alert. This never trips an IT-side breaker and is never silent.
 - **Power cost**: $/MWh, billed continuously per tick from actual draw; time-of-day pricing applies (peak/off-peak multipliers, balance-file constants). Starting point $80/MWh at baseline time.
 - **Demand response**: the utility can call curtailment events (interval: start/duration/magnitude, scheduled via hashed randomness, can fire offline) that pay the operator to cut draw. Modeled as an outage-interval type exempt from SLA accounting.
 
@@ -99,23 +122,23 @@ Cooling is purchased, physically installed equipment (CRAC/CRAH units, chillers)
 
 | Tier | Name | Cost | Compute slots | Idle draw | Max draw | Heat ratio | Notes |
 |---|---|---|---|---|---|---|---|
-| 1 | AC1 "Air CPU" | $8k | 4 | 0.2 MW | 1.0 MW | ~1:1 | starter; CPU/Research contracts only |
-| 2 | G1 "GPU Gen1" | $30k | 4 | 0.4 MW | 2.5 MW | 1:1 | unlocks GPU contracts |
+| 1 | AC1 "Air CPU" | $8k | 4 | 0.2 MW | 1.0 MW | ~1:1 | starter; CPU workloads only (CPU-inference, CPU-batch, research) |
+| 2 | G1 "GPU Gen1" | $21k | 4 | 0.4 MW | 2.5 MW | 1:1 | unlocks GPU contracts; ~2.6× the AC1 price, bridgeable in 5–7 days from 2 AC1 racks' margin |
 | 3 | G2 "GPU Gen2" | $90k | 6 | 0.5 MW | 4.0 MW | 1:1 | better $/slot; wants row ≥20MW total to be worth it |
 | 4 | L1 "Liquid GPU" | $220k | 8 | 0.6 MW | 6.0 MW | 0.6:1 | liquid-cooled: 40% less room-cooling load per §3.5 |
 
 Rack **condition** (0–100%) decays with load-hours and heat stress; low condition raises failure hazard (§3.8). A maintenance work order restores condition (§4).
 
-**Hardware generations & obsolescence**: new GPU generations launch on a slow cadence (scheduled events, fire during catch-up, populate the refresh queue below). Later contracts demand newer tiers. Obsolete racks aren't dead weight: they resell/refurbish at book value (asset registry, §5.5) or demote to batch-tier work, which is what removes the need for a prestige/reset system entirely. Generation launches populate an actionable **refresh queue** — sell/refurb/demote decisions the player makes, not a passive notification (this is late game's active surface, §7.1).
+**Hardware generations & obsolescence**: new GPU generations launch on a slow cadence (scheduled events, fire during catch-up, populate the refresh queue below). Later contracts demand newer tiers. Obsolete racks aren't dead weight: they resell/refurbish at book value (asset registry, §5.5) or demote to batch-tier work, which is what removes the need for a prestige/reset system entirely. Generation launches populate an actionable **refresh queue** — sell/refurb/demote decisions the player makes, not a passive notification (this is late game's active surface, §7.1). The refresh queue is not a separate tool: it **is a saved filtered view inside the asset registry** (§5.5), inheriting the registry's bulk-select/bulk-action tooling rather than duplicating it.
 
 ### 3.7 Contracts (the demand side)
 
-- A **contract board** refreshes periodically with offers; the player accepts and assigns (or Orchestration auto-assigns within envelope, §5.4). Offer rate and size scale with the site's unfilled capacity and utilization, and the board guarantees something time-sensitive within a few hours of any check-in — the genre's "return clock."
-- Contract fields: archetype (Training / Inference / Batch / Research-CPU), required tier(s), compute slots, max draw, revenue rate ($/hr), duration (fixed-term for training/batch; open-ended for inference), **bandwidth requirement** (for distributed archetypes — multi-site training, geo-redundant inference — validated against installed link capacity, §3.9), and **SLA**: uptime % over a trailing window, computed from timestamped outage intervals (not per-tick sampling). SLA breach ⇒ revenue penalty; repeat breach ⇒ contract cancelled + reputation hit.
+- A **contract board** refreshes periodically with offers; the player accepts and assigns (or Orchestration auto-assigns within envelope, §5.4). Offer rate and size scale with the site's unfilled capacity and utilization, and the board guarantees something time-sensitive within a few hours of any check-in — the genre's "return clock." The board also guarantees **fill-able (if smaller) offers for owned capacity at the player's current reputation** — baseline demand never starves while capacity outpaces reputation; large anchor tenants remain rep-gated on top of that floor.
+- Contract fields: archetype (Training / Inference / Batch / Research-CPU), with **Inference and Batch each carrying a CPU-class or GPU-class variant** — CPU-class is legal on AC1, GPU-class requires G1+ (Training and Research-CPU are always GPU/CPU-committed per their own tier requirements) — required tier(s), compute slots, max draw, revenue rate ($/hr), duration (fixed-term for training/batch; open-ended for inference), **bandwidth requirement** (for distributed archetypes — multi-site training, geo-redundant inference — validated against installed link capacity, §3.9), and **SLA**: uptime % over a trailing window, computed from timestamped outage intervals (not per-tick sampling). SLA breach ⇒ revenue penalty; repeat breach ⇒ contract cancelled + reputation hit, **capped per-event at the same cap as forced-abandonment reputation loss (§5.3)** — no uncapped rep spiral from a bad stretch of breaches.
 - Offers carry explicit expiry timestamps and expire during offline catch-up (board simulated via hashed randomness, deterministic).
 - **Archetype-infrastructure fit** is a real strategic axis, not flavor text: Training rewards high tiers plus power headroom; Inference rewards steady uptime and low-variance draw; Batch tolerates cheap/loose SLA. Matching contract archetype to site capability is a fit decision, not generic maximization.
 - **Voluntary exit**: a contract buyout (cash cost + small reputation hit) lets the player exit an open-ended contract on their own terms — always cheaper, reputationally, than breach-cancellation.
-- **Reputation** (0–5 stars): completing contracts and honoring SLAs raises it; cancellations/breaches lower it. Regen is deliberately slow — on the order of one star-tier per multi-day period of clean operation — so reputation is the main progression valve (large anchor tenants only appear at high rep) and not something to farm.
+- **Reputation** (0–5 stars): completing contracts and honoring SLAs raises it; cancellations/breaches lower it. Regen is deliberately slow — on the order of one star-tier per multi-day period of clean operation — so reputation is the main progression valve (large anchor tenants only appear at high rep) and not something to farm. The SLA-breach rep-loss cap (above) keeps an unlucky-but-well-run site recoverable: the bot-sim (§8.4) asserts a site that eats 2–3 hazard-driven breaches in its first week still returns to anchor-eligible reputation within a bounded number of in-game days.
 
 ### 3.8 Failures
 
@@ -136,12 +159,20 @@ Purchased **per site** — new sites re-create the darkness → visibility arc w
 | Tier | In-game name | Effect |
 |---|---|---|
 | 0 | No monitoring | Only breaker trips and failures are visible after the fact; power shown as `???`; no patterns, no warnings |
-| — | *Trial EV2* | Starter rack only, time-limited: live power + patterns, then reverts to Tier 0 until purchased (§2 tutorial beat) |
+| — | *Trial EV2* | Starter rack only, time-limited (**30 minutes of play**, or immediately on purchasing real EV2): live power + patterns, then reverts to Tier 0 until purchased (§2 tutorial beat) |
 | 1 | **EV2 Metering** | Live rack/row draw, pattern graphs, history charts |
 | 2 | **Signals** | Failure warnings, anomaly alerts, stranded-capacity finder (with binding-constraint breakdown), over-temp diagnostics |
-| 3 | **Orchestration** | Auto-placement suggestions & auto-assign, staggered breaker recovery, auto-maintenance scheduling (incl. cooling), Blueprint stamping, envelope-capped offline autonomy, contract auto-router at Fleet Command scope. **Orchestration never hires staff** — it dispatches and schedules existing staff and contractor fallback only. |
+| 3 | **Orchestration** | Auto-placement suggestions & auto-assign, staggered breaker recovery, auto-maintenance scheduling (incl. cooling), Blueprint stamping, envelope-capped offline autonomy, contract auto-router at Fleet Command scope — auto-router only auto-places offers **below a size/value threshold and within envelopes** (§7.2); significant contracts always require manual Fleet Command placement. **Orchestration never hires staff** — it dispatches and schedules existing staff and contractor fallback only. |
 
 Fleet Command (1.0, §7.2) is the cross-site view built on top of Orchestration-tier sites: KPIs and binding constraints per site, a contract auto-router that places new offers on the best-fit site within budget envelopes, and side-by-side site comparison.
+
+### 3.11 Event system (1.0, §9.3)
+
+Events are **interval-based scheduled effects using hashed randomness** — the same discipline as demand-response windows (§3.4): fully deterministic, fire during catch-up, no sequential-PRNG desync risk. Frequency is low, on the order of **one event per site per week**; all effects are bounded and time-boxed, and every event is visible in the away report (§6.5) when it fires while the player is offline. Three archetypes, built last in 1.0 scope:
+
+- **Heat wave**: a site-wide ambient-temperature modifier that raises cooling load and heat stress for 6–24h — stresses the facility-feed/cooling-throttle rules of §3.4–3.5.
+- **GPU glut**: used-market resale/refurbish prices on the asset registry (§5.5) drop 30–50% for a few days — a refresh-queue (§3.6) opportunity, not a threat.
+- **Contract flood**: the contract board gains bonus offers for 24h — a capacity-utilization spike, not a hazard.
 
 ## 4. Workforce & Work Orders
 
@@ -157,7 +188,7 @@ Staff roles:
 
 Staff have skill levels 1–3 that grow with completed jobs; named staff with light personality. Salaries are opex.
 
-**The founder is a worker**: a special staff unit, always available, a decent generalist. Early game the player does their own rack-and-stack and troubleshooting. Hands-on tasks are decision-shaped (what to check/swap, in what order), never twitch minigames. Troubleshooting depth scales with monitoring tier:
+**The founder is a worker**: a special staff unit, always available, a decent generalist. Early game the player does their own rack-and-stack and troubleshooting. Hands-on tasks are decision-shaped (what to check/swap, in what order), never twitch minigames. **The founder is also staff-of-one in the §4.7 offline dispatch queue**: while the player is away, the founder auto-executes queued work orders at reduced effectiveness — the same skill/tools/travel-derived scaling that applies to any other responder, plus a founder-fatigue modifier — so the very first idle gaps (before any hire exists) still make progress rather than stalling the queue. Troubleshooting depth scales with monitoring tier:
 - Tier 0 — trial-and-error part swaps.
 - EV2 — power signature narrows the subsystem.
 - Signals — fault pinpointed.
@@ -178,7 +209,7 @@ Priority bands, with travel-time-aware cost used to break ties *within* a band. 
 
 ### 4.4 Spare parts (Beta)
 
-From Beta, parts are real: repairs consume parts from a per-site inventory; a stockout delays repair by freight time (or a contractor premium that includes parts). **Alpha simplification**: parts cost is folded into the cash repair cost, and the asset registry tracks only racks, cooling units, and tools in alpha (no parts SKUs yet).
+From Beta, parts are real: repairs consume parts from a per-site inventory; a stockout delays repair by freight time (or a contractor premium that includes parts). Parts are sourced from a **central regional supplier**: a stockout triggers a parts order that is a freight shipment reusing the §3.3 freight cost/time model, not a separate logistics system. An optional auto-restock rule (Beta, off by default) is **envelope-capped** like all automated spend (§5.4). **Alpha simplification**: parts cost is folded into the cash repair cost, and the asset registry tracks only racks, cooling units, and tools in alpha (no parts SKUs yet).
 
 ### 4.5 Construction durations & crew scaling
 
@@ -190,7 +221,7 @@ Stamp a saved row/rack layout as one large work order — the tool that makes re
 
 ### 4.7 Offline dispatch policy
 
-While the player is away, staff execute the standing priority-band queue exactly as they would online — staffing is always-available in v2.0 (no night-shift gaps; deferred, §1). A new failure creates an auto-repair order at standing priority. Contractor auto-escalation fires only if the player has enabled it per-category, and it is **envelope-capped** (§5.4) — it cannot spend past the hard ceiling regardless of urgency.
+While the player is away, staff — including the founder as staff-of-one (§4.1) — execute the standing priority-band queue exactly as they would online — staffing is always-available in v2.0 (no night-shift gaps; deferred, §1). **Claiming and assignment logic is identical online and offline** (§4.3); what differs offline is *spend authorization*: online, budget envelopes alert (decision support); offline/automated spend is hard-capped at the envelope ceiling (§5.4). A new failure creates an auto-repair order at standing priority. Contractor auto-escalation fires only if the player has enabled it per-category, and it is **envelope-capped** (§5.4) — it cannot spend past the hard ceiling regardless of urgency.
 
 **Signals offline effectiveness scales, it isn't a binary flag**: success probability and resolution speed derive from the responder's skill, the tools available at that site, and travel time. A skill-1 tech 20 minutes away misses short-lead warnings; an equipped skill-3 tech on-site catches nearly all of them. Signals-tier + staffed = meaningfully protected; Signals-tier + unstaffed = exposed, and the away report attributes each save or miss to the responder by name — the mechanical statement that staff are the hands that act on Signals, and Orchestration only removes the human bottleneck.
 
@@ -201,6 +232,18 @@ While the player is away, staff execute the standing priority-band queue exactly
 - **Cash** is the single currency. Income: contract revenue, demand-response payments.
 - **Capex**: racks, rows (fit-out), cooling units, feed upgrades, room purchase, site unlock, Verdigris tiers, tools.
 - **Opex**: power ($/MWh, time-of-day priced), room lease ($/day), salaries, repairs, maintenance, freight (cross-site moves), contractor fees. Freight and contractor fees are explicit P&L lines, not folded into "misc."
+
+**Revenue formula**: `revenue/hr = drawShare_MW × $80/MWh × marginMultiplier(archetype, tier)`. This makes negative margin impossible by construction — every placement earns a positive multiple of its own power cost. `balance.ts` holds the multiplier table:
+
+| Archetype / tier | Multiplier |
+|---|---|
+| Research / Batch @ AC1 | 1.8× |
+| Batch / Inference @ G1 | 2.0× |
+| @ G2 | 2.2× |
+| @ L1 | 2.4× |
+| Training | +10–15% over Inference at the same tier |
+
+**Starting price list** (tunable in `balance.ts`; these seed the pacing curve of §2): starting cash **$25k**; EV2 **$6k/site**; Signals **$18k/site**; Orchestration **$45k/site**; row fit-out **$4k**; row breaker **12 MW**; room lease **$150/day** (starter class); hire cost **$2k** + salary **$400/day** (technician baseline); site build **$150k**; fiber link **$25k** + fit-out work order.
 
 ### 5.2 Lease vs. buy vs. build
 
@@ -214,13 +257,13 @@ No loans/debt in v2.0. Bankruptcy is impossible by construction: opex for an idl
 
 ### 5.4 Budget envelopes — teeth, not just alerts
 
-The player sets budget envelopes per spend category. **Online, they alert** — decision support, a forecast-vs-envelope warning. **For all automated or offline spending** (Orchestration actions, auto-maintenance, contractor auto-escalation) **they are hard ceilings** — spend simply cannot cross them, regardless of urgency. This is what bounds offline cash exposure and makes the budget system load-bearing gameplay rather than a readout. Budget breaches are logged to the away-report incident list (§2).
+The player sets budget envelopes per spend category, defined as **shares of trailing 30-day revenue** (percentages the player allocates, not absolute numbers), recomputed monthly with a re-allocation prompt. Category shares sum to 100%, so raising one is a real tradeoff against the others — and because the pool itself is trailing revenue, fleet growth mechanically forces periodic re-allocation rather than a set-and-forget slider. **Online, they alert** — decision support, a forecast-vs-envelope warning. **For all automated or offline spending** (Orchestration actions, auto-maintenance, contractor auto-escalation) **they are hard ceilings** — spend simply cannot cross them, regardless of urgency. This is what bounds offline cash exposure and makes the budget system load-bearing gameplay rather than a readout. Budget breaches are logged to the away-report incident list (§2).
 
 A monthly P&L (revenue, power, leases, salaries, maintenance, depreciation, freight, contractor fees), capex/opex breakdown, and cash-flow forecast make this the CFO layer that keeps scaling legible as the fleet grows — one of the active decision surfaces that keeps late game from becoming an automation vacuum (§7.1).
 
 ### 5.5 Asset registry
 
-Every physical thing — rack, GPU sled, cooling unit, tool, spare part (Beta), fiber segment — is a tracked asset: id, tier/model, purchase date/price, location, condition, warranty, book value (depreciation schedule), and history. Resale/salvage flows read book value; obsolescence (§3.6) operates on the registry. The registry ships **at introduction** with bulk actions, filters, and saved views — not retrofitted later — and the ledger UI uses list virtualization/windowing from day one (a "DOM is fine" argument does not extend to thousands-of-row screens). Alpha scope: tracks racks, cooling units, and tools only (no parts SKUs until Beta, §4.4).
+Every physical thing — rack, GPU sled, cooling unit, tool, spare part (Beta), fiber segment — is a tracked asset: id, tier/model, purchase date/price, location, condition, warranty, book value (depreciation schedule), and history. Resale/salvage flows read book value; obsolescence (§3.6) operates on the registry. The registry ships **at introduction** with bulk actions, filters, and saved views — not retrofitted later — and the ledger UI uses list virtualization/windowing from day one (a "DOM is fine" argument does not extend to thousands-of-row screens). The **refresh queue** (§3.6) is one such saved view — a filtered AssetLedger view (§6.1, §8.2) inheriting the registry's bulk-select/bulk-action tooling, not a separate tool. Alpha scope: tracks racks, cooling units, and tools only (no parts SKUs until Beta, §4.4).
 
 **Retention rules** (bound save-file growth): work-order history — rolling last 200/site plus lifetime aggregates. Per-asset history — rolling last 50 events/asset plus aggregates. Alert/incident feed — rolling last 500 plus aggregates. Contract history — rolling last 100 plus lifetime stats. All of this is part of the save schema (§8.3); the debug log stays save-excluded.
 
@@ -228,12 +271,16 @@ Every physical thing — rack, GPU sled, cooling unit, tool, spare part (Beta), 
 
 ### 6.1 Shell & stage
 
-Three-column shell: left rail = fleet nav (sites/rooms) + finances; right rail = contract board / alert feed / away-report access; top bar = cash (mono, live), power draw, PUE, reputation stars, sim clock. The center panel is a **stage** that swaps between two views of the same room:
+Three-column shell: left rail = fleet nav (sites/rooms), named finance destinations **BudgetPanel** and **AssetLedger** (not a generic "finances" bucket), plus **StaffPanel** (appears at first-hire unlock) and **FleetCommandPanel** (entry point at 1.0 unlock, also a center-stage state, §7.2); right rail = **Now Panel** (top, always visible — see below), contract board / alert feed / away-report access, plus **WorkOrderPanel** (site-wide work-order queue, a right-rail tab; work orders are also a Table-view entity type, see Table view below); top bar = cash (mono, live), power draw, PUE, reputation stars, sim clock — exempt from progressive disclosure (§6.6), always fully populated regardless of unlock state (the PUE chip appears with the cooling system, alpha-present per §9.1). The center panel is a **stage** that swaps between views of the same room, plus two additional center-stage states unlocked later:
 
 - **Scene view**: a top-down, schematic/vector "digital twin" — the default, high-fidelity view (§6.2).
-- **Table view**: a dense data table of the same entities and actions. This is the **accessibility floor** — a hard requirement, not a fallback: every action available in Scene view must be achievable in Table view via keyboard/AT.
+- **Table view**: a dense data table of the same entities and actions, including work orders as a first-class entity type. This is the **accessibility floor** — a hard requirement, not a fallback: every action available in Scene view must be achievable in Table view via keyboard/AT.
+- **MapView** (center-stage state, multi-site unlock): geography, travel times, and inter-site links (§3.9, §4.2). Fleet nav in the left rail stays a tree; the map is specifically for geography/travel/links, not a nav replacement.
+- **FleetCommandPanel** (center-stage state, 1.0 unlock): the cross-site dashboard of §7.2.
 
 A persistent alert strip is visible in every view, regardless of which stage is active.
+
+**Now Panel** (top of right rail, always visible from alpha) is the glanceable check-in surface for pillar #1 (§1): blocked/idle work orders, envelope re-allocation prompts, refresh-queue candidate count (§3.6), expiring board offers, and unacknowledged incidents. The intended 2-minute check-in reads the Now Panel plus the alert strip and acts directly from there, rather than hunting across panels.
 
 ### 6.2 Scene rendering
 
@@ -257,7 +304,9 @@ Modal on return: severity headline first (§2), then duration, net cash Δ, cont
 
 ### 6.6 Progressive disclosure
 
-UI panels appear only when the system they represent unlocks — no bandwidth/PUE surfaces before fiber/cooling exist, no asset-registry filters for asset classes the player hasn't purchased yet. This keeps the interface's apparent complexity matched to the player's actual current scope.
+UI panels appear only when the system they represent unlocks — no bandwidth surfaces before fiber exists, no asset-registry filters for asset classes the player hasn't purchased yet. This keeps the interface's apparent complexity matched to the player's actual current scope.
+
+**Top bar is exempt**: the top-bar chrome (cash, power draw, PUE, reputation stars, sim clock, §6.1) is always present regardless of unlock state — it does not participate in progressive disclosure like other panels do. The PUE chip specifically populates once the cooling system exists, which per §9.1 is alpha-present, so in practice it reads live from the first session.
 
 ### 6.7 Brand & charts
 
@@ -271,7 +320,9 @@ Fleet growth is deliberately kept from turning into a pure automation vacuum by 
 
 ### 7.2 Fleet Command (1.0)
 
-A cross-site dashboard: KPIs and the binding constraint per site (drawing on the stranded-capacity finder's constraint breakdown, §3.5), a contract auto-router (Orchestration-tier) that routes new offers to the best-fit site within budget envelopes, and side-by-side site comparison. This is what actually backs the fleet-level-optimization promise made in §2's Day 2+ beat.
+A cross-site dashboard: KPIs and the binding constraint per site (drawing on the stranded-capacity finder's constraint breakdown, §3.5), a contract auto-router (Orchestration-tier), and side-by-side site comparison. This is what actually backs the fleet-level-optimization promise made in §2's Day 2+ beat.
+
+**Auto-router scope is deliberately partial**: it auto-places only offers **below a size/value threshold (balance.ts) and within budget envelopes** — small, routine contracts get placed without a click. Significant contracts always require **manual Fleet Command placement**; the router surfaces them as ranked suggestions with reasons rather than acting on its own. This keeps Fleet Command an active decision surface (§7.1) instead of re-automating the late game the way Orchestration automated the mid game.
 
 ## 8. Architecture
 
@@ -301,6 +352,7 @@ src/
   ui/            # Preact; subscribes to state, dispatches actions
     App, ScreenRouter, SitePanel, RoomScene, RoomTable, RowCard, RackCard,
     ContractBoard, AwayReportModal, StatsBar, AlertFeed, AssetLedger, BudgetPanel, SettingsPanel,
+    NowPanel, StaffPanel, WorkOrderPanel, FleetCommandPanel, MapView,
     dnd/pointer-drag.ts        # pointer-events drag layer (contracts→racks, racks→slots)
     dnd/canvas-hit-test.ts     # canvas hit-testing + DOM overlay coord-sync (§6.3)
   scene/         # hand-rolled canvas2d renderer — shapes/motion only, no text
@@ -323,7 +375,7 @@ src/
 - **Save/load round-trip** mid-run ⇒ identical continuation.
 - **Catch-up scheduler** has its own unit-test suite, separate from the tick reducer.
 - **Work-order claiming** is covered by replay tests to guarantee atomic, deterministic assignment (§4.3).
-- **Bot-player balance sim**: an integration/balance harness, not TDD-first (reducer-level unit tests are the TDD-first layer) — plays N hours of scripted strategies and asserts economy sanity bounds: no runaway exponential, first-hour progression hits milestones, daily check-ins strictly out-earn 3-day gaps per elapsed day (§3.2), habitual lease-and-abandon nets worse than planning (§5.3).
+- **Bot-player balance sim**: an integration/balance harness, not TDD-first (reducer-level unit tests are the TDD-first layer) — plays N hours of scripted strategies and asserts economy sanity bounds: no runaway exponential, first-hour progression hits milestones, daily check-ins strictly out-earn 3-day gaps per elapsed day (§3.2), habitual lease-and-abandon nets worse than planning (§5.3). Round-3 pacing additions: **margin-floor structural check** (revenue formula, §5.1, never yields negative margin across the multiplier table); **tier-window-across-seeds** (each hardware-tier unlock lands inside its target pacing window, §2, across a range of seeds, not just the modal seed); **rep-vs-capacity bound** (reputation-vs-capacity-utilization tracked as its own curve, asserting owned capacity is never starved of fill-able offers at current rep, §3.7); **packing-band 3–10×** (naive-bot vs. optimal-bot revenue-per-MW-of-breaker-capacity falls in the target 3–10× band, §2); **no beat gap >5–6 days pre-Orchestration** (consecutive pacing-table beats, §2, never separated by more than 5–6 in-game days before Orchestration unlocks); **unlucky-run rep recovery** (a site eating 2–3 hazard-driven SLA breaches in week 1 still returns to anchor-eligible reputation within a bounded number of in-game days, §3.7).
 
 ### 8.5 Quality gates & perf budgets
 
@@ -339,14 +391,14 @@ src/
 
 ### 9.1 Alpha (first playable, ships to a preview URL — playtest gate here)
 
-- 1 site; founder does all labor (no hiring yet); lease-only rooms.
-- 2 rack tiers (AC1, G1); 2 contract archetypes (Inference, Batch).
-- EV2 + Signals; in-room rack moves.
+- 1 site; founder does all labor (no hiring yet, but the founder auto-executes the offline queue as staff-of-one, §4.1/§4.7); lease-only rooms.
+- 2 rack tiers (AC1, G1); 2 contract archetypes (Inference, Batch), each with a CPU-class variant legal on AC1 and a GPU-class variant requiring G1+ (§3.6, §3.7). Tutorial starter contract is a small CPU-inference offer.
+- EV2 + Signals; **within-site** rack moves (in-room and cross-room, §3.3) — cross-*site* moves are Beta-scope.
 - Basic cooling units on the facility-power-pool model (§3.4–3.5 apply from alpha — they're foundational electrical plumbing, not a later add-on).
 - Asset registry tracking racks/cooling/tools only (parts arrive Beta, §4.4).
 - Programmatic placeholder art (§6.2).
 - Saves + offline catch-up + away report; brand skin.
-- Budget envelopes (alerts online; hard caps apply to whatever offline spend exists in alpha, i.e. auto-maintenance).
+- Budget envelopes (alerts online; hard caps apply to alpha's actual offline spend, which is **founder-executed reactive repairs, envelope-capped** — auto-maintenance scheduling itself doesn't exist until Orchestration, Beta, §4.7).
 
 ### 9.2 Beta
 
@@ -361,7 +413,7 @@ src/
 
 - Multi-site + map + geography staffing (§4.2).
 - Inter-site networking (§3.9); Blueprints.
-- Light event system (heat waves, GPU gluts, contract floods — sparse, built last).
+- Light event system (§3.11: heat waves, GPU gluts, contract floods — sparse, built last).
 - Milestones/SFX polish.
 - Fleet Command (§7.2).
 
