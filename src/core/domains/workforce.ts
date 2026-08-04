@@ -358,6 +358,18 @@ function convertToContractor(order: WorkOrder, ctx: TickContext): { order: WorkO
 // contents. Also rejects an already-contractor job (re-converting would
 // double-charge and re-emit a spend request for a job that already has one
 // in flight).
+//
+// RECORDED DECISION (fix round 1, MEDIUM — coordinator review): also rejects
+// a 'construction'-kind order. Contractors handle discrete jobs, not
+// standing crew assignments — a converted construction order would never be
+// claimable again (claimJobs excludes contractor:true), would fall straight
+// into tickImpl's separate construction-kind branch (keyed purely on
+// payload.kind, checked BEFORE this file's contractor progression logic),
+// which requires claimedBy !== null to ever signal crew labor — and would
+// therefore sit in the queue forever: never progressing, never
+// contributing construction.laborContributed, never removed. Silent
+// soft-brick, not a crash, which is exactly why it needs an explicit guard
+// rather than relying on some other path to catch it.
 function assignContractorAction(
   state: WorkforceState,
   action: Extract<WorkforceAction, { kind: 'job.assignContractor' }>,
@@ -367,7 +379,7 @@ function assignContractorAction(
   if (index === -1) return { state, events: [] };
   const order = state.queue[index];
   if (order === undefined) return { state, events: [] };
-  if (order.claimedBy !== null || order.contractor) return { state, events: [] };
+  if (order.claimedBy !== null || order.contractor || order.payload.kind === 'construction') return { state, events: [] };
 
   const { order: converted, events } = convertToContractor(order, ctx);
   const queue = [...state.queue];
@@ -402,7 +414,13 @@ function autoEscalateContractorStep(state: WorkforceState, ctx: TickContext): { 
   for (let i = 0; i < state.queue.length; i++) {
     const order = state.queue[i];
     if (order === undefined) continue;
-    if (order.claimedBy !== null || order.contractor) continue;
+    // 'construction'-kind is excluded explicitly (fix round 1, MEDIUM,
+    // RECORDED DECISION — same reasoning as assignContractorAction above:
+    // contractors handle discrete jobs, not standing crew) — redundant with
+    // envelopeCategoryForOrder already returning null for that kind, but
+    // explicit here too so this stays correct even if a future task ever
+    // gives construction its own category.
+    if (order.claimedBy !== null || order.contractor || order.payload.kind === 'construction') continue;
 
     const category = envelopeCategoryForOrder(order);
     if (category === null || !state.contractorAutoEscalate[category]) continue;
@@ -1111,8 +1129,57 @@ function applyEventImpl(state: WorkforceState, event: DomainEvent, ctx: TickCont
 function nextScheduledEventTickImpl(state: WorkforceState): number | null {
   let min: number | null = null;
   for (const order of state.queue) {
-    if (order.dueAtTick === null) continue;
-    if (min === null || order.dueAtTick < min) min = order.dueAtTick;
+    if (order.dueAtTick !== null && (min === null || order.dueAtTick < min)) {
+      min = order.dueAtTick;
+    }
+
+    // Beta B3.3 fix round 1 (HIGH, coordinator review): an unclaimed job
+    // whose own envelope category has auto-escalation enabled has a real
+    // upcoming scheduled transition too — its escalation deadline — even
+    // though it carries no dueAtTick (dueAtTick is only ever populated once
+    // claimed or already converted). Without surfacing this, catchUp()'s
+    // discrete-event jump loop has no reason to stop anywhere near
+    // BALANCE.contractorAutoEscalateAfterTicks (the fine-resolution window
+    // is only 1h, half the 2h default threshold) and sails straight through
+    // it — auto-escalation would only ever fire on the first LIVE tick()
+    // call after catch-up ends, defeating its entire offline purpose
+    // (design §4.7). Anchored on spendRequestedAtTick, the SAME field
+    // autoEscalateContractorStep itself reads for its own elapsed-time
+    // check, so the two stay consistent by construction (no separate
+    // "enqueued at" field exists — global-constraints.md's migration list
+    // for this task names only `contractor`/`contractorAutoEscalate`).
+    // Construction-kind orders are explicitly excluded (task-B3.3 fix round
+    // 1, MEDIUM — same recorded decision as assignContractorAction/
+    // autoEscalateContractorStep below: contractors handle discrete jobs,
+    // not standing crew); redundant with envelopeCategoryForOrder already
+    // returning null for that kind, but explicit here too so this stays
+    // correct even if a future task ever gives construction its own
+    // category.
+    if (order.claimedBy !== null || order.contractor || order.payload.kind === 'construction') continue;
+    if (order.spendRequestedAtTick === null) continue;
+    const category = envelopeCategoryForOrder(order);
+    if (category === null || !state.contractorAutoEscalate[category]) continue;
+
+    // The tick catchUp() must land on is the ABSOLUTE tick its own
+    // documented contract expects: "the tick() call that brings meta.tick
+    // from dueTick-1 to dueTick is where the due transition fires"
+    // (catchup.test.ts). autoEscalateContractorStep's own condition is
+    // STRICT (`elapsed > threshold`, task-B3.3-brief.md's "> 2h",
+    // boundary-tested) — the tick() call that actually performs the
+    // conversion is the one whose ctx.tick equals
+    // spendRequestedAtTick + threshold + 1 (the first tick at which elapsed
+    // exceeds the threshold), one MORE than the naive
+    // "spendRequestedAtTick + threshold". The reported dueTick is that
+    // firing ctx.tick PLUS this file's own dueAtTick "+1" convention on top
+    // — +2 total. (A "+1" candidate was tried and empirically lands
+    // catchUp()'s jump one tick short of the strict boundary, where
+    // autoEscalateContractorStep correctly still declines to fire; since a
+    // job that didn't convert re-reports the SAME candidate, the event-jump
+    // loop's own `t > from` staleness guard then filters it out forever —
+    // stranding the job. The catchUp() x workforce integration test,
+    // task-catchup.test.ts, exercises exactly this boundary.)
+    const escalationDueTick = order.spendRequestedAtTick + BALANCE.contractorAutoEscalateAfterTicks + 2;
+    if (min === null || escalationDueTick < min) min = escalationDueTick;
   }
   return min;
 }
