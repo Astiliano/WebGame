@@ -273,6 +273,66 @@ describe('construction.tick — completion + catch-up scheduler hooks', () => {
   });
 });
 
+// task-B3.1 fix round 1 (Low — pins already-reviewed-correct behavior).
+// requiredEffectiveTicks is recomputed from the CURRENT crew every tick
+// (progressAndCompleteBuilds reads ctx.selectors.workforce.selectConstructionCrew
+// fresh each call) — it is never frozen at build-creation time. Combined
+// with Model A's flat per-tick accrual rate (crew size affects only the
+// THRESHOLD, never the rate — see workforce.ts's construction-crew-signal
+// comment), this means a build's completion moment can jump forward the
+// instant crew increases, using ALREADY-accrued labor that wasn't enough
+// for the old (smaller) crew but is enough for the new (larger) one.
+describe('mid-build crew change (task-B3.1 fix round 1, Low): pins the confirmed-correct crew-scaling mechanism', () => {
+  function selectorsWithCrew(crew: StaffMember[]): SelectorBag {
+    return { ...selectorBag, workforce: { ...selectorBag.workforce, selectConstructionCrew: () => crew } };
+  }
+
+  function stateWithBuild(overrides: Partial<Build> = {}): ConstructionState {
+    const build: Build = {
+      id: BUILD_ID,
+      targetKind: 'room',
+      targetId: ROOM,
+      laborTicksContributed: 0,
+      baselineTicks: BALANCE.roomBuildBaselineTicks,
+      startedAtTick: 0,
+      status: 'inProgress',
+      dueAtTick: null,
+      ...overrides,
+    };
+    return { builds: { [BUILD_ID]: build } };
+  }
+
+  test('2 crew for N ticks (not yet done), then switching to 4 crew completes immediately at the SAME accrued-labor total — a hand-computed expected crossing, dueAtTick advisory only', () => {
+    const requiredEffectiveTicks2 = computeRequiredEffectiveTicks(BALANCE.roomBuildBaselineTicks, 2);
+    const requiredEffectiveTicks4 = computeRequiredEffectiveTicks(BALANCE.roomBuildBaselineTicks, 4);
+    expect(requiredEffectiveTicks4).toBeLessThan(requiredEffectiveTicks2); // sanity: more crew ⇒ a smaller threshold
+
+    // "2 crew worked N ticks" and "N ticks of accrued labor" are the same
+    // value under Model A (flat 1/tick accrual regardless of crew size) —
+    // hand-computed to land strictly between the two thresholds: not yet
+    // enough for 2 crew, already enough for 4.
+    const laborAfterNTicksWith2Crew = Math.ceil((requiredEffectiveTicks2 + requiredEffectiveTicks4) / 2);
+    expect(laborAfterNTicksWith2Crew).toBeLessThan(requiredEffectiveTicks2);
+    expect(laborAfterNTicksWith2Crew).toBeGreaterThanOrEqual(requiredEffectiveTicks4);
+
+    const twoCrew = [makeStaff('tech-1', 'technician'), makeStaff('tech-2', 'technician')];
+    const fourCrew = [...twoCrew, makeStaff('tech-3', 'technician'), makeStaff('tech-4', 'technician')];
+
+    // Stale/advisory dueAtTick (as if computed on an earlier tick under the
+    // OLD 2-crew assumption, now wildly wrong) — must NOT influence the
+    // completion decision below; only laborTicksContributed vs the freshly
+    // recomputed (crew-CURRENT) threshold does.
+    const build = stateWithBuild({ laborTicksContributed: laborAfterNTicksWith2Crew, dueAtTick: 999_999 });
+
+    const { state: stillBuilding } = constructionRealModule.tick(build, makeCtx({ selectors: selectorsWithCrew(twoCrew) }));
+    expect(stillBuilding.builds[BUILD_ID]?.status).toBe('inProgress'); // correctly not yet done — still 2 crew
+
+    const { state: completed, events } = constructionRealModule.tick(build, makeCtx({ selectors: selectorsWithCrew(fourCrew) }));
+    expect(completed.builds[BUILD_ID]?.status).toBe('complete'); // same accrued labor, now enough for 4 crew's smaller threshold
+    expect(events).toEqual([{ kind: 'construction.completed', buildId: BUILD_ID, targetKind: 'room', targetId: ROOM }]);
+  });
+});
+
 describe('construction.advanceContinuous — exact aggregate progress over a catch-up span', () => {
   test('advances laborTicksContributed by elapsed*rate for a crewed build, without completing it', () => {
     const tech = makeStaff('tech-1', 'technician');

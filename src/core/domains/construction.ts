@@ -206,10 +206,29 @@ function advanceContinuousImpl(state: ConstructionState, fromTick: number, toTic
 
     const laborTicksContributed = build.laborTicksContributed + elapsed * rate;
     const requiredEffectiveTicks = computeRequiredEffectiveTicks(build.baselineTicks, crew.length);
-    // Same convention as workforce.ts's advanceContinuousImpl: "now" for this
-    // refresh is toTick itself (no +1 here — that convention is specific to
-    // tickImpl's own ctx.tick-before-increment read).
-    const dueAtTick = toTick + Math.ceil(Math.max(0, requiredEffectiveTicks - laborTicksContributed) / rate);
+    // task-B3.1 fix round 1 (review finding, Medium): MUST use the same +1
+    // fire-tick convention tickImpl's own dueAtTick refresh uses, NOT the
+    // bare `toTick + ceil(...)` this originally copied from workforce.ts's
+    // advanceContinuousImpl. Reason this matters here specifically: when
+    // `remaining` (requiredEffectiveTicks - laborTicksContributed) hits
+    // exactly 0 at a continuous-span's end (accrual lands exactly on the
+    // threshold at a bucket edge/budget boundary), the bare formula yields
+    // `dueAtTick === toTick` — and `toTick` is exactly what catchup.ts's
+    // event-jump loop uses as its NEXT `from`. Its `t > from` staleness
+    // filter then discards that candidate as stale on every SUBSEQUENT
+    // iteration too (remaining stays clamped at 0, so the recomputed
+    // dueAtTick keeps re-latching onto whatever the new `from` is, forever)
+    // — the build's own laborTicksContributed keeps accruing correctly, but
+    // nothing ever schedules the discrete tick() that actually detects
+    // "threshold met" and fires construction.completed, so it never
+    // completes within that catch-up span, instead sitting at
+    // status:'inProgress' until some unrelated domain's due event happens to
+    // force a discrete tick() (or, if nothing else is scheduled, forever).
+    // +1 keeps this ALWAYS strictly greater than the span's own end tick, so
+    // it's still a valid "due" candidate one loop iteration later —
+    // consistent with tickImpl's identical +1 (contract-deltas.md's
+    // documented convention for exactly this class of off-by-one).
+    const dueAtTick = toTick + 1 + Math.ceil(Math.max(0, requiredEffectiveTicks - laborTicksContributed) / rate);
 
     builds = { ...builds, [build.id]: { ...build, laborTicksContributed, dueAtTick } };
     changed = true;

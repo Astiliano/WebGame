@@ -458,8 +458,51 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
     requested = { ...state, queue: withRequests };
   }
 
+  // 0.5. Release completed-build crew assignments (task-B3.1 fix round 1 —
+  // review-confirmed BLOCKER). A claimed 'construction' order is a
+  // PERSISTENT standing crew assignment (step 2 below) that never completes
+  // through the normal progressTicks path — without this release,
+  // claimJobs' `busy` set (below) would mark that staff member permanently
+  // unavailable for ANY other job forever, even after their build finishes,
+  // because construction.completed is owned/consumed by topology (arch
+  // §2.10) — there's no event path back into workforce's queue to tell it
+  // "this crew assignment is done." Same next-tick-poll pattern
+  // construction.ts itself uses to discover new underConstruction rooms: a
+  // frozen ctx.prevState read via ctx.selectors.construction, checking each
+  // claimed construction order's OWN target build's status. Runs BEFORE
+  // claimJobs (not folded into step 2's loop below) specifically so a
+  // freed-up staff member is eligible to claim a DIFFERENT waiting job in
+  // this SAME tick, not one tick later. A build that doesn't exist YET
+  // (still forming — construction.ts creates it on the tick after
+  // room.build, its own next-tick poll) is left alone: only an EXPLICIT
+  // status:'complete' releases the crew, never "no build found".
+  // Single pass (perf: an extra `.some()` + `.filter()` double-scan here
+  // showed up as measurable overhead in the SAME bot-sim budget round 1's
+  // crew-signal merge was fixed for) — only allocates a new queue array
+  // when a release actually happens; a queue with no claimed construction
+  // orders (the common case) costs one cheap `kind` check per entry and
+  // nothing else.
+  let released = requested;
+  let releasedQueue: WorkOrder[] | null = null;
+  for (let i = 0; i < requested.queue.length; i++) {
+    const order = requested.queue[i];
+    if (!order) continue;
+    const isReleasable =
+      order.payload.kind === 'construction' &&
+      order.claimedBy !== null &&
+      ctx.selectors.construction.selectBuildForTarget(ctx.prevState, order.payload.targetId)?.status === 'complete';
+    if (isReleasable) {
+      releasedQueue ??= requested.queue.slice(0, i);
+    } else if (releasedQueue) {
+      releasedQueue.push(order);
+    }
+  }
+  if (releasedQueue) {
+    released = { ...requested, queue: releasedQueue };
+  }
+
   // 1. Claim — unclaimed, unblocked jobs pick up idle staff.
-  const claimed = claimJobs(requested, ctx);
+  const claimed = claimJobs(released, ctx);
 
   // 2. Progress + complete — every claimed, unblocked job advances by 1
   // tick's worth of work (0.5 for a founder during any isCatchUp tick,
@@ -495,12 +538,10 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
   // slows down the same way every other founder-worked job does, without
   // multiplying the fatigue by crew size.
   //
-  // KNOWN GAP (flagged, task-B3.1-report.md): nothing yet releases this
-  // standing assignment once its build completes — construction.completed
-  // is owned/consumed by topology (arch §2.10), which has no path back into
-  // workforce's queue. A follow-up task must cancel/reclaim these orders
-  // once their build's room goes active, or the assigned crew is stuck on a
-  // phantom job forever.
+  // Assignments for already-complete builds are released BEFORE this loop
+  // even sees them (step 0.5, above) — a completed build's construction
+  // order never reaches `claimed.queue`, so it never emits a labor signal
+  // here either (task-B3.1 fix round 1 — review-confirmed blocker).
   let constructionRatesByBuild: Map<string, number> | null = null;
 
   for (const order of claimed.queue) {

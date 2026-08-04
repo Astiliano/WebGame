@@ -72,7 +72,7 @@ const DOMAINS_WITH_SELECTORS: Record<string, { mod: object; names: string[] }> =
   },
   construction: {
     mod: construction,
-    names: ['selectActiveBuilds', 'selectBuildProgress'],
+    names: ['selectActiveBuilds', 'selectBuildProgress', 'selectBuildForTarget'],
   },
   contracts: {
     mod: contracts,

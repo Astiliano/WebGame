@@ -700,6 +700,100 @@ describe('construction jobs — persistent crew signal (task-B3.1-brief.md, arch
 
     expect(next).toBe(state); // no-op — isProgressable excludes 'construction'-kind orders entirely
   });
+
+  // task-B3.1 fix round 1 (review-confirmed BLOCKER): without an explicit
+  // release, claimJobs' `busy` set marked ANY staff member who ever joined a
+  // construction crew permanently unavailable for ANY other job forever
+  // (their order never completes through the normal path, and
+  // construction.completed has no event route back into workforce's queue
+  // to signal "this build is done"). tickImpl's new step 0.5 releases a
+  // claimed construction order as soon as ctx.selectors.construction reports
+  // its target's build status:'complete' — a next-tick poll of construction
+  // state, same pattern construction.ts itself uses to discover topology's
+  // underConstruction rooms.
+  describe('crew release (task-B3.1 fix round 1)', () => {
+    function selectorsWithBuildStatus(status: 'inProgress' | 'complete' | null): SelectorBag {
+      return {
+        ...selectorBag,
+        construction: {
+          ...selectorBag.construction,
+          selectBuildForTarget: (_s, targetId) =>
+            status === null
+              ? null
+              : {
+                  id: buildId(`build-${String(targetId)}`),
+                  targetKind: 'room',
+                  targetId,
+                  laborTicksContributed: 0,
+                  baselineTicks: BALANCE.roomBuildBaselineTicks,
+                  startedAtTick: 0,
+                  status,
+                  dueAtTick: null,
+                },
+        },
+      };
+    }
+
+    test('a completed build releases its crew\'s construction order — the freed staff claims a WAITING job in the SAME tick', () => {
+      const tech = makeStaff({ id: staffId('tech-1') });
+      const constructionOrder = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: tech.id });
+      const maintenanceOrder = makeOrder({
+        id: jobId('job-maintenance-1'),
+        payload: { kind: 'maintenance', targetAssetId: rackId('rack-1') },
+        claimedBy: null,
+        requiredTicks: 100,
+      });
+      const state: WorkforceState = {
+        staff: { [tech.id]: tech },
+        queue: [constructionOrder, maintenanceOrder],
+        history: {},
+        blueprints: [],
+      };
+
+      const { state: next, events } = workforceRealModule.tick(state, makeCtx({ selectors: selectorsWithBuildStatus('complete') }));
+
+      expect(next.queue.find((o) => o.payload.kind === 'construction')).toBeUndefined();
+      const maint = next.queue.find((o) => o.payload.kind === 'maintenance');
+      expect(maint?.claimedBy).toBe(tech.id); // released BEFORE claimJobs runs — same-tick reassignment, not one tick later
+      expect(events).toEqual([]); // released before the crew-signal step ever sees it — no labor signal this tick
+    });
+
+    test('a build still inProgress does NOT release its crew', () => {
+      const tech = makeStaff({ id: staffId('tech-1') });
+      const order = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: tech.id });
+      const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [] };
+
+      const { state: next, events } = workforceRealModule.tick(state, makeCtx({ selectors: selectorsWithBuildStatus('inProgress') }));
+
+      expect(next.queue).toHaveLength(1);
+      expect(next.queue[0]?.claimedBy).toBe(tech.id);
+      expect(events).toEqual([{ kind: 'construction.laborContributed', buildId: buildId('build-room-1'), ticks: 1 }]);
+    });
+
+    test('a build that does not exist yet (still forming) does NOT release its crew — only an explicit status:\'complete\' does', () => {
+      const tech = makeStaff({ id: staffId('tech-1') });
+      const order = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: tech.id });
+      const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [] };
+
+      const { state: next, events } = workforceRealModule.tick(state, makeCtx({ selectors: selectorsWithBuildStatus(null) }));
+
+      expect(next.queue).toHaveLength(1);
+      expect(next.queue[0]?.claimedBy).toBe(tech.id);
+      expect(events).toEqual([{ kind: 'construction.laborContributed', buildId: buildId('build-room-1'), ticks: 1 }]);
+    });
+
+    test('laborContributed emissions stop entirely once released, even across subsequent ticks', () => {
+      const tech = makeStaff({ id: staffId('tech-1') });
+      const order = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: tech.id });
+      const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [] };
+
+      const { state: released } = workforceRealModule.tick(state, makeCtx({ tick: 0, selectors: selectorsWithBuildStatus('complete') }));
+      expect(released.queue.find((o) => o.payload.kind === 'construction')).toBeUndefined();
+
+      const { events } = workforceRealModule.tick(released, makeCtx({ tick: 1, selectors: selectorsWithBuildStatus('complete') }));
+      expect(events).toEqual([]);
+    });
+  });
 });
 
 describe('history retention — 200/site boundary (§5.5)', () => {
