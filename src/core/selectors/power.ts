@@ -2,6 +2,7 @@
 // bodies (task-T2.1-brief.md) — Track 2 replaces them in place; signatures
 // never change (a signature change is a review-blocking diff).
 import type { RoomId, RowId, SiteId } from '../ids';
+import { currentRateCentsPerMWh } from '../domains/power';
 import type { Row } from '../domains/topology';
 import type { GameState } from '../types';
 
@@ -53,6 +54,19 @@ export function selectSiteBrownedOut(s: Readonly<GameState>, siteId: SiteId, tic
 // always empty through alpha.
 export function selectDrIntervals(_s: Readonly<GameState>): readonly never[] {
   return [];
+}
+
+// §3.4 time-of-day pricing (task-B2.1-brief.md): base $80/MWh ×
+// todMultiplier(hourOfDay(tick)) per BALANCE.tod's three bands. The rate is
+// a pure function of `tick` and BALANCE — it doesn't depend on GameState at
+// all — but keeps the `(s, ...params)` selector convention every other
+// selector here follows (same unused-`_s` pattern as selectDrIntervals
+// above). Reuses domains/power.ts's currentRateCentsPerMWh verbatim so the
+// band math has exactly one implementation, shared with the reducer's own
+// tick()/advanceContinuous billing (same domain-exports-pure-fn /
+// selector-reuses-it pattern as economy.ts's computeEffectiveEnvelopeCapCents).
+export function selectCurrentRateCentsPerMWh(_s: Readonly<GameState>, tick: number): number {
+  return currentRateCentsPerMWh(tick);
 }
 
 // --- Non-frozen additions (task-T2.2-brief.md) ---
