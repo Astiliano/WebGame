@@ -292,6 +292,14 @@ const BALANCE_UNFROZEN = {
     speedMultiplier: 0.6,
   },
 
+  // task-B3.3-brief.md: deterministic auto-escalation threshold — a job
+  // sitting unclaimed this long (game ticks, not wall time) with its own
+  // envelope category's auto-escalate toggle enabled converts to a
+  // contractor automatically (workforce.tick, depth-1). Not part of B0.2's
+  // balance table (that table predates this task's threshold requirement),
+  // added here per this task's own carve-out (global-constraints.md).
+  contractorAutoEscalateAfterTicks: 7200,
+
   // §4.1 tool catalog.
   tools: {
     serverLift: { costCents: 350_000, multiplier: 1.25, appliesTo: ['install', 'move'] },

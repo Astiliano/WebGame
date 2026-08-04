@@ -83,6 +83,7 @@ function baseStateWithBusyFounder(): GameState {
     spendAuth: 'notRequired',
     dueAtTick: null,
     spendRequestedAtTick: null,
+    contractor: false,
   };
   return { ...gameStateMinimal, workforce: { ...gameStateMinimal.workforce, queue: [dummyJob] } };
 }

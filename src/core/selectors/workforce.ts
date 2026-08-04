@@ -2,6 +2,7 @@
 // Real bodies (task-T3.1-brief.md) — signatures unchanged from the frozen
 // contract.
 import { BALANCE } from '../balance';
+import type { EnvelopeCategory } from '../domain-types';
 import type { RoomId, SiteId, StaffId } from '../ids';
 import type { StaffMember, WorkOrder } from '../domains/workforce';
 import type { GameState } from '../types';
@@ -82,4 +83,12 @@ export function selectPmBonusForSite(s: Readonly<GameState>, siteId: SiteId): nu
     if (member.role === 'pm' && member.siteId === siteId) pmCount++;
   }
   return pmCount === 0 ? 1 : Math.pow(BALANCE.pm.siteSpeedBonus, pmCount);
+}
+
+// Additive (task-B3.3-brief.md, §4.4/§4.7): read the fleet-wide per-category
+// contractor auto-escalate toggle — the Orchestration-tier automation panel
+// (task-B6.4-brief.md) reflects each category's stored state via one call
+// per toggle row, and dispatches contractor.setAutoEscalate to flip it.
+export function selectContractorPolicy(s: Readonly<GameState>, category: EnvelopeCategory): boolean {
+  return s.workforce.contractorAutoEscalate[category];
 }

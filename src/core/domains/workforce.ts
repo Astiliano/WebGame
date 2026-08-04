@@ -25,7 +25,7 @@ import {
   type SlotId,
   type StaffId,
 } from '../ids';
-import type { HardwareTier } from '../domain-types';
+import type { EnvelopeCategory, HardwareTier } from '../domain-types';
 import { BALANCE } from '../balance';
 import type { DomainEvent } from '../domain-events';
 import type { DomainModule, TickContext } from '../domain-module';
@@ -81,6 +81,15 @@ export interface WorkOrder {
   // from an action dispatch — legal) but stamps this field too, for
   // uniformity with the reactive path.
   spendRequestedAtTick: number | null;
+  // Beta B3.3 (§4.1/§4.4/§4.7): true once this job has been converted to an
+  // external contractor — either manually (job.assignContractor) or via
+  // envelope-capped auto-escalation (workforce.tick, depth-1). A contractor
+  // job never gets a claimedBy (progresses unclaimed at
+  // BALANCE.contractor.speedMultiplier, no staff/skill/PM interplay,
+  // task-B3.3-brief.md's recorded decision) and, once true, never reverts —
+  // there's no un-escalate action. Migration default: false (a v1 save
+  // predates contractor fallback entirely).
+  contractor: boolean;
 }
 
 // BlueprintTemplate.rowSpec references this; arch §2.9 leaves it undefined.
@@ -141,10 +150,38 @@ export interface WorkforceState {
   queue: WorkOrder[]; // per-site, priority-band-ordered
   history: Record<SiteId, WorkOrderHistoryEntry[]>; // rolling 200/site + lifetime aggregates, §5.5
   blueprints: BlueprintTemplate[]; // §4.6, coverage fix
+  // Beta B3.3 (§4.4/§4.7): per-category "auto-escalate unclaimed jobs to
+  // contractor after BALANCE.contractorAutoEscalateAfterTicks" toggle,
+  // fleet-wide (not per-site — mirrors economy's own fleet-wide envelope
+  // shares, arch §5.4). Keyed by the JOB's own envelope category (only
+  // 'repair'-kind jobs have one today, envelopeCategoryForOrder below), not
+  // the resulting 'contractors' spend category. Migration default: every
+  // category false (off by default, task-B3.3-brief.md/design §4.7).
+  contractorAutoEscalate: Record<EnvelopeCategory, boolean>;
+}
+
+// The full EnvelopeCategory enumeration (domain-types.ts), duplicated here
+// rather than imported from economy.ts — domains never import each other's
+// modules directly (arch doctrine, cross-domain reads go through
+// ctx.selectors only); economy.ts's own ENVELOPE_CATEGORIES const is not
+// exported for this reason.
+const ALL_ENVELOPE_CATEGORIES: readonly EnvelopeCategory[] = [
+  'repairs',
+  'maintenance',
+  'freight',
+  'contractors',
+  'capex',
+  'salaries',
+];
+
+function allFalseAutoEscalate(): Record<EnvelopeCategory, boolean> {
+  const result = {} as Record<EnvelopeCategory, boolean>;
+  for (const category of ALL_ENVELOPE_CATEGORIES) result[category] = false;
+  return result;
 }
 
 export function initialWorkforceState(): WorkforceState {
-  return { staff: {}, queue: [], history: {}, blueprints: [] };
+  return { staff: {}, queue: [], history: {}, blueprints: [], contractorAutoEscalate: allFalseAutoEscalate() };
 }
 
 export type WorkforceAction =
@@ -152,7 +189,15 @@ export type WorkforceAction =
   | { kind: 'job.cancel'; jobId: JobId }
   | { kind: 'staff.hire'; siteId: SiteId; role: HireableStaffRole } // real; UI-unreachable in alpha
   | { kind: 'blueprint.save'; template: BlueprintTemplate } // real; UI-unreachable until 1.0
-  | { kind: 'blueprint.stamp'; templateId: string; targetRoomId: RoomId };
+  | { kind: 'blueprint.stamp'; templateId: string; targetRoomId: RoomId }
+  // Beta B3.3 (§4.1): manual contractor conversion — rejects (unchanged
+  // state, zero events) if the job doesn't exist, is already claimed, or is
+  // already a contractor job (same no-op convention as job.cancel's unknown
+  // jobId).
+  | { kind: 'job.assignContractor'; jobId: JobId }
+  // Beta B3.3 (§4.4/§4.7): per-category auto-escalation toggle, off by
+  // default.
+  | { kind: 'contractor.setAutoEscalate'; category: EnvelopeCategory; enabled: boolean };
 
 // ============================================================================
 // Real reducer body (task-T3.2-brief.md)
@@ -168,6 +213,15 @@ export type WorkforceAction =
 // who's assigned.
 
 const HISTORY_RETENTION_PER_SITE = BALANCE.retention.workOrdersPerSite; // 200, §5.5
+
+// Beta B3.3: a contractor job never has a claimedBy (progresses unclaimed,
+// task-B3.3-brief.md), but WorkOrderHistoryEntry.executedBy is a required
+// StaffId — no UI or other domain reads this field today (verified: it's
+// consumed nowhere outside this file's own history bookkeeping), so a
+// sentinel "external contractor" id is the minimal honest fill, rather than
+// widening executedBy to `StaffId | null` across every existing consumer/
+// fixture for a field nothing currently reads.
+const CONTRACTOR_STAFF_ID = staffId('contractor');
 
 // jobsCompleted -> skill (Beta B3.2, §4.1 verbatim): level = min(3, 1 +
 // floor(jobsCompleted / BALANCE.skills.jobsPerLevel)) — boundary flips at
@@ -226,6 +280,144 @@ function computeRequiredTicks(
   const toolMult = ctx.selectors.assets.selectToolMultiplier(ctx.prevState, siteId, kind);
   const pmBonus = pmBonusForSite(Object.values(state.staff), siteId, ctx);
   return Math.round((ctx.balance.laborHours[kind] * TICKS_PER_HOUR) / (skillRate * toolMult * pmBonus));
+}
+
+// requiredTicks for a job ONCE CONVERTED to contractor (task-B3.3-brief.md,
+// §4.1 recorded decision): "no claim, no skill, no PM interplay" — skill
+// rate is the flat baseline (1.0, no in-house skill ever applies to
+// external labor) and pmBonus is excluded entirely (a site's PM roster has
+// no authority over a contractor's own crew), unlike computeRequiredTicks
+// above which bakes the CURRENT site pmBonus in even for an unclaimed
+// in-house job. toolMult still applies — tools are site equipment available
+// to whoever's doing the work, contractor included; only the staffing-
+// specific multipliers (skill, PM) are stripped. The actual progress-rate
+// handicap (0.6×, "slower") is applied separately, per tick, in the
+// progression loop below (BALANCE.contractor.speedMultiplier) — this
+// function only controls the baseline duration.
+function computeContractorRequiredTicks(kind: WorkOrderPayload['kind'], siteId: SiteId, ctx: TickContext): number {
+  const toolMult = ctx.selectors.assets.selectToolMultiplier(ctx.prevState, siteId, kind);
+  return Math.round((ctx.balance.laborHours[kind] * TICKS_PER_HOUR) / toolMult);
+}
+
+// The only WorkOrderPayload kind that carries an explicit cash cost today is
+// 'repair' (costCents) — every other kind's labor is folded into staff time
+// with no direct $ line (same reading enqueueOrder's own `isCosted`/
+// history's `costCents` derivation already uses). "Base job cost" for the
+// contractor cost formula (task-B3.3-brief.md: "cost = base job cost ×
+// BALANCE.contractor.costMultiplier") is this same value — 0 for every
+// non-repair kind, so converting one of those to contractor carries no
+// spend (and, symmetrically, envelopeCategoryForOrder below never gates
+// auto-escalation on a category those kinds don't have).
+function baseCostCentsFor(order: WorkOrder): number {
+  return order.payload.kind === 'repair' ? order.payload.costCents : 0;
+}
+
+// The job's OWN envelope category (task-B3.3-brief.md: "'Category' here =
+// the job's own envelope category, which is what the toggle keys on") —
+// distinct from 'contractors', the category the resulting spend always
+// posts against. Only 'repair' jobs have a real one today (they're the only
+// kind that ever posts a spendRequested at all, 'repairs' — see
+// enqueueOrder's `isCosted`); every other kind returns null, meaning it can
+// never participate in per-category auto-escalation (there's no toggle to
+// check) even though it CAN still be converted manually via
+// job.assignContractor (at zero cost, baseCostCentsFor above).
+function envelopeCategoryForOrder(order: WorkOrder): EnvelopeCategory | null {
+  return order.payload.kind === 'repair' ? 'repairs' : null;
+}
+
+// Shared by the manual job.assignContractor action and workforce.tick's own
+// auto-escalation step (task-B3.3-brief.md) — the one place a WorkOrder
+// actually flips to contractor: true, so "contractor jobs never claim, and
+// recompute their required-ticks baseline without skill/PM" is true by
+// construction rather than every call site remembering to do it.
+// Idempotency (never re-convert an already-contractor job, never double-
+// charge) is the CALLER's responsibility (both call sites already guard on
+// `!order.contractor` before reaching here).
+function convertToContractor(order: WorkOrder, ctx: TickContext): { order: WorkOrder; events: DomainEvent[] } {
+  const costCents = Math.round(baseCostCentsFor(order) * ctx.balance.contractor.costMultiplier);
+  const requiredTicks = computeContractorRequiredTicks(order.payload.kind, order.siteId, ctx);
+
+  const events: DomainEvent[] = [];
+  let spendAuth = order.spendAuth;
+  let spendRequestedAtTick = order.spendRequestedAtTick;
+  if (costCents > 0) {
+    events.push({ kind: 'economy.spendRequested', category: 'contractors', amountCents: costCents, refId: String(order.id) });
+    spendAuth = 'pending'; // blocks progress until economy answers, same handshake as any other costed job
+    spendRequestedAtTick = ctx.tick;
+  }
+
+  return {
+    order: { ...order, contractor: true, requiredTicks, spendAuth, spendRequestedAtTick },
+    events,
+  };
+}
+
+// task-B3.3-brief.md: "converts any unclaimed job (reject claimed ones...)".
+// Reject shape mirrors job.cancel's own unknown-jobId no-op (below): the
+// SAME state reference back, zero events — not a new object with identical
+// contents. Also rejects an already-contractor job (re-converting would
+// double-charge and re-emit a spend request for a job that already has one
+// in flight).
+function assignContractorAction(
+  state: WorkforceState,
+  action: Extract<WorkforceAction, { kind: 'job.assignContractor' }>,
+  ctx: TickContext,
+): { state: WorkforceState; events: DomainEvent[] } {
+  const index = state.queue.findIndex((order) => order.id === action.jobId);
+  if (index === -1) return { state, events: [] };
+  const order = state.queue[index];
+  if (order === undefined) return { state, events: [] };
+  if (order.claimedBy !== null || order.contractor) return { state, events: [] };
+
+  const { order: converted, events } = convertToContractor(order, ctx);
+  const queue = [...state.queue];
+  queue[index] = converted;
+  return { state: { ...state, queue }, events };
+}
+
+// task-B3.3-brief.md (workforce.tick, depth-1): a job unclaimed for longer
+// than BALANCE.contractorAutoEscalateAfterTicks, whose OWN envelope category
+// has its contractorAutoEscalate toggle enabled, converts to contractor
+// automatically — AT MOST ONE conversion per tick (brief verbatim), and
+// never a claimed job. Elapsed time is measured from spendRequestedAtTick
+// (the only "when did this job become active" timestamp WorkOrder carries,
+// stamped at/near enqueue for every costed — i.e. category-bearing — job;
+// see the file header's dueAtTick/spendRequestedAtTick commentary) rather
+// than a new persisted field, since global-constraints.md's migration list
+// for this task names exactly two new fields (contractorAutoEscalate,
+// WorkOrder.contractor), neither of which is an enqueue timestamp. This
+// also means only 'repair' jobs (the only kind with both a category AND a
+// populated spendRequestedAtTick) are ever auto-escalation candidates —
+// consistent with envelopeCategoryForOrder's null return for every other
+// kind. Ordering when several qualify: state.queue's own insertion order
+// IS enqueue order (arch §2.9, no explicit sequence field — same reasoning
+// selectQueueForSite's FIFO comment documents), so a plain left-to-right
+// scan already visits the oldest-enqueued qualifying job first.
+// Deliberately NOT gated on order.spendAuth: a job stuck 'pending'/
+// 'rejected' (e.g. the original in-house spend was rejected offline, over
+// the 'repairs' cap) is exactly the deadlock this mechanism exists to break
+// — converting emits a FRESH request against the separate 'contractors'
+// cap, which may well have room even when 'repairs' doesn't.
+function autoEscalateContractorStep(state: WorkforceState, ctx: TickContext): { state: WorkforceState; events: DomainEvent[] } {
+  for (let i = 0; i < state.queue.length; i++) {
+    const order = state.queue[i];
+    if (order === undefined) continue;
+    if (order.claimedBy !== null || order.contractor) continue;
+
+    const category = envelopeCategoryForOrder(order);
+    if (category === null || !state.contractorAutoEscalate[category]) continue;
+    if (order.spendRequestedAtTick === null) continue;
+
+    const elapsed = ctx.tick - order.spendRequestedAtTick;
+    if (elapsed <= ctx.balance.contractorAutoEscalateAfterTicks) continue; // "> 2h", boundary itself does NOT escalate yet
+
+    const { order: converted, events } = convertToContractor(order, ctx);
+    const queue = [...state.queue];
+    queue[i] = converted;
+    logger.debug('workforce', { jobId: String(order.id), elapsed: String(elapsed) }, 'auto-escalated to contractor', ctx.tick);
+    return { state: { ...state, queue }, events }; // one conversion per tick, max
+  }
+  return { state, events: [] };
 }
 
 // Role eligibility (task-B3.2-brief.md, §4.1): PMs never claim any job kind;
@@ -301,6 +493,7 @@ function enqueueOrder(
     spendAuth: isCosted ? 'pending' : 'notRequired',
     dueAtTick: null, // unclaimed — set once a staff member claims it (tick()'s progression step)
     spendRequestedAtTick: requestNow ? ctx.tick : null,
+    contractor: false, // every job starts in-house; conversion is an explicit later step (job.assignContractor / auto-escalation)
   };
 
   const costCents = payload.kind === 'repair' ? payload.costCents : 0;
@@ -347,7 +540,10 @@ function claimJobs(state: WorkforceState, ctx: TickContext): WorkforceState {
 
   const claimable = state.queue
     .map((order, index) => ({ order, index }))
-    .filter(({ order }) => order.claimedBy === null && order.spendAuth !== 'pending' && order.spendAuth !== 'rejected')
+    .filter(
+      ({ order }) =>
+        order.claimedBy === null && !order.contractor && order.spendAuth !== 'pending' && order.spendAuth !== 'rejected',
+    )
     .sort((a, b) =>
       a.order.priorityBand !== b.order.priorityBand ? a.order.priorityBand - b.order.priorityBand : a.index - b.index,
     );
@@ -602,7 +798,17 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
   }
 
   // 1. Claim — unclaimed, unblocked jobs pick up idle staff.
-  const claimed = claimJobs(released, ctx);
+  let claimed = claimJobs(released, ctx);
+
+  // 1.5. Auto-escalation (task-B3.3-brief.md, §4.4/§4.7) — runs AFTER
+  // claiming, not before: an available in-house responder should still pick
+  // up an eligible job this same tick if one exists (claimJobs above already
+  // ran), so this step only ever sees jobs claimJobs left unclaimed. At most
+  // one conversion per tick (autoEscalateContractorStep's own contract);
+  // this IS the settle pass's depth-1 emission (never a chained reaction).
+  const escalated = autoEscalateContractorStep(claimed, ctx);
+  claimed = escalated.state;
+  events.push(...escalated.events);
 
   // 2. Progress + complete — every claimed, unblocked job advances by 1
   // tick's worth of work (0.5 for a founder during any isCatchUp tick,
@@ -666,14 +872,30 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
       continue;
     }
 
+    // Beta B3.3: a contractor job's claimedBy stays null forever (never
+    // claimed, task-B3.3-brief.md), so the usual "unclaimed -> stillQueued,
+    // skip" gate must not apply to it — only spendAuth still blocks it
+    // (a fresh, unresolved contractor spend request behaves exactly like
+    // any other costed job's pending/rejected block).
     const claimedBy = order.claimedBy;
-    if (claimedBy === null || order.spendAuth === 'pending' || order.spendAuth === 'rejected') {
+    if (!order.contractor && claimedBy === null) {
+      stillQueued.push(order);
+      continue;
+    }
+    if (order.spendAuth === 'pending' || order.spendAuth === 'rejected') {
       stillQueued.push(order);
       continue;
     }
 
-    const claimant = staffState[claimedBy];
-    const rate = claimant?.role === 'founder' && ctx.isCatchUp ? ctx.balance.founderOfflineEffectiveness : 1;
+    const claimant = claimedBy !== null ? staffState[claimedBy] : undefined;
+    // Contractor progress is a flat BALANCE.contractor.speedMultiplier —
+    // no skill, no PM interplay, no founder catch-up fatigue (recorded
+    // decision, task-B3.3-brief.md: "contractors are external").
+    const rate = order.contractor
+      ? ctx.balance.contractor.speedMultiplier
+      : claimant?.role === 'founder' && ctx.isCatchUp
+        ? ctx.balance.founderOfflineEffectiveness
+        : 1;
     const progressTicks = order.progressTicks + rate;
 
     if (progressTicks < order.requiredTicks) {
@@ -722,8 +944,17 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
       payloadKind: completedOrder.payload.kind,
       completedAtTick: ctx.tick + 1,
       durationTicks: completedOrder.requiredTicks,
-      executedBy: claimedBy,
-      costCents: completedOrder.payload.kind === 'repair' ? completedOrder.payload.costCents : 0,
+      executedBy: claimedBy ?? CONTRACTOR_STAFF_ID,
+      // Contractor repairs cost the MULTIPLIED (2×) amount actually charged
+      // to the 'contractors' envelope, not the in-house payload.costCents —
+      // recomputed here (rather than stored) since the multiplier is
+      // deterministic from balance + the order's own `contractor` flag.
+      costCents:
+        completedOrder.payload.kind === 'repair'
+          ? completedOrder.contractor
+            ? Math.round(completedOrder.payload.costCents * ctx.balance.contractor.costMultiplier)
+            : completedOrder.payload.costCents
+          : 0,
     };
     historyBySite ??= {};
     const existingBucket = historyBySite[completedOrder.siteId] ?? claimed.history[completedOrder.siteId] ?? [];
@@ -805,6 +1036,15 @@ function applyActionImpl(state: WorkforceState, action: WorkforceAction, ctx: Ti
 
     case 'blueprint.stamp':
       return stampBlueprintAction(state, action, ctx);
+
+    case 'job.assignContractor':
+      return assignContractorAction(state, action, ctx);
+
+    case 'contractor.setAutoEscalate':
+      return {
+        state: { ...state, contractorAutoEscalate: { ...state.contractorAutoEscalate, [action.category]: action.enabled } },
+        events: [],
+      };
   }
 }
 
@@ -895,8 +1135,16 @@ function nextScheduledEventTickImpl(state: WorkforceState): number | null {
 // advanceContinuous, not this one. Leaving them out here keeps
 // nextScheduledEventTickImpl from ever reporting a meaningless dueAtTick for
 // a job that never actually completes through this file's own path.
+// Beta B3.3: a contractor job is progressable UNCLAIMED (claimedBy stays
+// null forever, task-B3.3-brief.md) — `order.contractor` substitutes for
+// the claimedBy-!==-null check every other job still needs.
 function isProgressable(order: WorkOrder): boolean {
-  return order.payload.kind !== 'construction' && order.claimedBy !== null && order.spendAuth !== 'pending' && order.spendAuth !== 'rejected';
+  return (
+    order.payload.kind !== 'construction' &&
+    (order.claimedBy !== null || order.contractor) &&
+    order.spendAuth !== 'pending' &&
+    order.spendAuth !== 'rejected'
+  );
 }
 
 function advanceContinuousImpl(state: WorkforceState, fromTick: number, toTick: number, ctx: TickContext): WorkforceState {
@@ -905,9 +1153,13 @@ function advanceContinuousImpl(state: WorkforceState, fromTick: number, toTick: 
   if (!state.queue.some(isProgressable)) return state;
 
   const queue = state.queue.map((order) => {
-    if (!isProgressable(order) || order.claimedBy === null) return order;
-    const claimant = state.staff[order.claimedBy];
-    const rate = claimant?.role === 'founder' && ctx.isCatchUp ? ctx.balance.founderOfflineEffectiveness : 1;
+    if (!isProgressable(order)) return order;
+    const claimant = order.claimedBy !== null ? state.staff[order.claimedBy] : undefined;
+    const rate = order.contractor
+      ? ctx.balance.contractor.speedMultiplier
+      : claimant?.role === 'founder' && ctx.isCatchUp
+        ? ctx.balance.founderOfflineEffectiveness
+        : 1;
     const progressTicks = order.progressTicks + elapsed * rate;
     // Same ABSOLUTE dueAtTick refresh as tickImpl's progression step
     // (contract-deltas.md) — "now" here is toTick, this call's end point.
@@ -942,6 +1194,8 @@ export const workforceRealModule: DomainModule<WorkforceState> = {
       case 'staff.hire':
       case 'blueprint.save':
       case 'blueprint.stamp':
+      case 'job.assignContractor':
+      case 'contractor.setAutoEscalate':
         return applyActionImpl(state, action, ctx);
       default:
         return { state, events: [] };
@@ -952,26 +1206,34 @@ export const workforceRealModule: DomainModule<WorkforceState> = {
   advanceContinuous: advanceContinuousImpl,
   retentionPolicy: retentionPolicyImpl,
 
-  // global-constraints.md save-migration mechanism: v1 -> v2 (Beta B3.2)
-  // fills the new required StaffMember.jobsCompleted field with 0 on every
-  // staff record — a v1 save predates job-completion tracking entirely, so
-  // 0 is the only honest default (this mirrors construction.ts's own
-  // migrations[1] reasoning for its own new fields). `role` is NOT filled
-  // here — it already exists on every v1 StaffMember (verified against
-  // save-v1-minimal.json: the alpha founder's raw JSON already stores
-  // `"role": "founder"`), and 'founder' is still a valid StaffRole value
-  // under this task's broadened enum (StaffRole just gained 'electrician'/
-  // 'pm' as ADDITIONAL values technician/founder already had company with —
-  // no existing value needs remapping). `prev`/`prev.staff` can be
-  // undefined (save.test.ts's synthetic v0->v1 chaining test constructs a
-  // save with no `workforce` key at all) — treated the same as an
-  // already-empty staff map rather than throwing.
+  // global-constraints.md save-migration mechanism: v1 -> v2 (Beta B3.2,
+  // EXTENDED by B3.3 — same filler function, per global-constraints.md's
+  // "B3.2 + B3.3 + B3.4 (workforce — later tasks EXTEND the same filler)").
+  // B3.2's half: fills the new required StaffMember.jobsCompleted field with
+  // 0 on every staff record — a v1 save predates job-completion tracking
+  // entirely, so 0 is the only honest default (this mirrors construction.ts's
+  // own migrations[1] reasoning for its own new fields). `role` is NOT
+  // filled here — it already exists on every v1 StaffMember (verified
+  // against save-v1-minimal.json: the alpha founder's raw JSON already
+  // stores `"role": "founder"`), and 'founder' is still a valid StaffRole
+  // value under this task's broadened enum (StaffRole just gained
+  // 'electrician'/'pm' as ADDITIONAL values technician/founder already had
+  // company with — no existing value needs remapping).
+  // B3.3's half: fills WorkOrder.contractor false on every v1 queue entry
+  // (a v1 save predates contractor fallback entirely — no job was ever
+  // converted) and WorkforceState.contractorAutoEscalate all-false (every
+  // category starts disabled, matching a brand-new game's default per
+  // initialWorkforceState).
+  // `prev`/`prev.staff` can be undefined (save.test.ts's synthetic v0->v1
+  // chaining test constructs a save with no `workforce` key at all) —
+  // treated the same as an already-empty staff map/queue rather than
+  // throwing.
   migrations: {
     1: (prev: unknown): WorkforceState => {
       const v1 = prev as
         | {
             staff?: Record<string, Omit<StaffMember, 'jobsCompleted'>>;
-            queue?: WorkforceState['queue'];
+            queue?: Omit<WorkOrder, 'contractor'>[];
             history?: WorkforceState['history'];
             blueprints?: WorkforceState['blueprints'];
           }
@@ -980,11 +1242,13 @@ export const workforceRealModule: DomainModule<WorkforceState> = {
       for (const [id, member] of Object.entries(v1?.staff ?? {})) {
         staff[id] = { ...member, jobsCompleted: 0 };
       }
+      const queue: WorkOrder[] = (v1?.queue ?? []).map((order) => ({ ...order, contractor: false }));
       return {
         staff,
-        queue: v1?.queue ?? [],
+        queue,
         history: v1?.history ?? {},
         blueprints: v1?.blueprints ?? [],
+        contractorAutoEscalate: allFalseAutoEscalate(),
       };
     },
   },

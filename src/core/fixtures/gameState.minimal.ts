@@ -102,6 +102,7 @@ const workforceState: WorkforceState = {
   queue: [],
   history: {},
   blueprints: [],
+  contractorAutoEscalate: { repairs: false, maintenance: false, freight: false, contractors: false, capex: false, salaries: false },
 };
 
 const starterOffer: Offer = {

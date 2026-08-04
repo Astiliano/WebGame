@@ -56,6 +56,7 @@ function makePendingRepairOrder(costCents: number): WorkOrder {
     spendAuth: 'pending',
     dueAtTick: null,
     spendRequestedAtTick: null,
+    contractor: false,
   };
 }
 
@@ -66,6 +67,7 @@ function buildState(order: WorkOrder): GameState {
     queue: [order],
     history: {},
     blueprints: [],
+    contractorAutoEscalate: { repairs: false, maintenance: false, freight: false, contractors: false, capex: false, salaries: false },
   };
   return { ...stubOnlyState, workforce };
 }
