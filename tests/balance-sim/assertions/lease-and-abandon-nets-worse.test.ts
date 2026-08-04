@@ -94,11 +94,22 @@ describe('lease-and-abandon nets worse (design §5.3)', () => {
     expect(baselineFinal.netWorthCents).toBeGreaterThan(churnFinal.netWorthCents);
   });
 
-  test('the net-worth gap grows monotonically with elapsed leased-room-days — every check-in it holds or widens, never narrows (the lease-fee drain is cumulative, not a one-off)', () => {
+  // Asserts operatingNetCents (revenue + DR payments minus operating costs),
+  // not netWorthCents: investigation-lease-dr.md (2026-08-04) found that
+  // B2.2's DR income shifted baseline's 7th-rack purchase to day 10 (one day
+  // earlier than churn's), and a rack purchase's 50%-book-value haircut on
+  // its purchase day briefly inverted the netWorthCents ordering at day 10
+  // even though the lease-fee drain this test targets never reversed. Capex
+  // is never posted to any P&L line, so operatingNetCents is immune to that
+  // purchase-timing confound by construction — it isolates exactly the
+  // "lease fees are a pure cost with no offsetting revenue" claim this test
+  // is actually making, the same claim the file header already documents
+  // the netWorthCents metric as being vulnerable to past day 11.
+  test('the operating-net gap grows monotonically with elapsed leased-room-days — every check-in it holds or widens, never narrows (the lease-fee drain is cumulative, not a one-off)', () => {
     for (let day = 1; day <= DAYS; day++) {
       const c = must(traceForDay(churn.trace, day), `churn day-${String(day)} entry`);
       const b = must(traceForDay(baseline.trace, day), `baseline day-${String(day)} entry`);
-      expect(b.netWorthCents).toBeGreaterThanOrEqual(c.netWorthCents);
+      expect(b.operatingNetCents).toBeGreaterThanOrEqual(c.operatingNetCents);
     }
   });
 

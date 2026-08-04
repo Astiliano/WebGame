@@ -45,6 +45,18 @@ export interface DayTraceEntry {
   // start" in practice; assertion files that want a single day's revenue
   // take the delta between two consecutive entries.
   readonly cumulativeRevenueCents: number;
+  // Cumulative operating profitability since the current (still-open)
+  // month's start: revenue + DR payments, minus every operating-cost P&L
+  // line (power/leases/salaries/maintenance/repairs/freight/contractor).
+  // Deliberately excludes capex and book-value/depreciation entirely —
+  // rack purchases are a pure cash<->asset transfer, never posted to any
+  // P&L line — so unlike netWorthCents this figure is immune to which day
+  // a scenario happens to convert cash into a rack (see the investigation
+  // this addresses: .superpowers/sdd/2026-08-04-hyperscale-beta/
+  // investigation-lease-dr.md, "capex-purchase-timing noise"). Same
+  // month-boundary caveat as cumulativeRevenueCents above: only correct as
+  // "since game start" while the run stays within month 0.
+  readonly operatingNetCents: number;
   // Reputation stars for the FIRST site (`selectAllSiteIds(state)[0]`) — the
   // only site alpha's bot-sim ever reaches (second-site is a Beta/1.0 stub,
   // manifest.md's ⛔ rows). 0 if no site exists yet (never true after
@@ -121,6 +133,19 @@ function currentMonthRevenueCents(state: Readonly<GameState>): number {
   return open ? open.revenueCents : 0;
 }
 
+// See DayTraceEntry.operatingNetCents above for what this measures and why
+// (capex-timing-immune operating profitability, not balance-sheet value).
+function currentMonthOperatingNetCents(state: Readonly<GameState>): number {
+  const history = selectMonthlyPL(state);
+  const open = history[history.length - 1];
+  if (!open) return 0;
+  return (
+    open.revenueCents + open.drPaymentsCents
+    - open.powerCents - open.leasesCents - open.salariesCents
+    - open.maintenanceCents - open.repairsCents - open.freightCents - open.contractorCents
+  );
+}
+
 function firstSiteRepStars(state: Readonly<GameState>): 0 | 1 | 2 | 3 | 4 | 5 {
   const siteId = selectAllSiteIds(state)[0];
   return siteId ? selectRepStars(state, siteId) : 0;
@@ -177,6 +202,7 @@ export function runBotSim(opts: RunBotSimOptions): RunBotSimResult {
       cashCents: selectCashCents(state),
       netWorthCents: netWorthCents(state),
       cumulativeRevenueCents: currentMonthRevenueCents(state),
+      operatingNetCents: currentMonthOperatingNetCents(state),
       repStars: firstSiteRepStars(state),
       events: describeEvents(before, state, [...decided, ...scripted]),
     });
