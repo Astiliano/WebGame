@@ -9,6 +9,7 @@ import { describe, expect, test } from 'vitest';
 import { BALANCE } from '../balance';
 import type { TickContext } from '../domain-module';
 import { KNOWN_INCIDENT_KINDS } from '../domain-types';
+import type { IncidentKind } from '../domain-types';
 import { stubOnlyState } from '../fixtures/gameState.stubOnly';
 import { contractId, incidentId, offerId, siteId } from '../ids';
 import { makeRng } from '../prng';
@@ -358,6 +359,24 @@ describe('nextScheduledEventTick / advanceContinuous', () => {
 // incident.recorded with no primary-effect sibling, since nothing has
 // actually happened yet to pair it with — only the eventual breach-severity
 // occurrence (the failure/trip/breach itself) carries siblings.
+// Shared by both the misuse-guard scan below and the OMISSION guard
+// (T4.4 addendum) further down — kept at module scope so neither
+// describe block needs its own copy.
+function readDomainSource(filename: string): string {
+  return readFileSync(fileURLToPath(new URL(`./${filename}`, import.meta.url)), 'utf-8');
+}
+
+// Finds the smallest `{ ... }` span enclosing `matchIndex`, assuming flat
+// (non-nested) event object literals — true of every DomainEvent shape in
+// this codebase (arch §1.1: payloads are plain data, no nested objects).
+function enclosingObjectLiteral(source: string, matchIndex: number): string | null {
+  const openIndex = source.lastIndexOf('{', matchIndex);
+  if (openIndex === -1) return null;
+  const closeIndex = source.indexOf('}', matchIndex);
+  if (closeIndex === -1) return null;
+  return source.slice(openIndex, closeIndex + 1);
+}
+
 describe('companion-event static source scan (arch §2.10, regex-based lint-adjacent test)', () => {
 
   const REAL_DOMAIN_FILES = [
@@ -375,21 +394,6 @@ describe('companion-event static source scan (arch §2.10, regex-based lint-adja
     'progression.ts',
     // incidents.ts deliberately excluded — it's the consumer, not a producer.
   ];
-
-  function readDomainSource(filename: string): string {
-    return readFileSync(fileURLToPath(new URL(`./${filename}`, import.meta.url)), 'utf-8');
-  }
-
-  // Finds the smallest `{ ... }` span enclosing `matchIndex`, assuming flat
-  // (non-nested) event object literals — true of every DomainEvent shape in
-  // this codebase (arch §1.1: payloads are plain data, no nested objects).
-  function enclosingObjectLiteral(source: string, matchIndex: number): string | null {
-    const openIndex = source.lastIndexOf('{', matchIndex);
-    if (openIndex === -1) return null;
-    const closeIndex = source.indexOf('}', matchIndex);
-    if (closeIndex === -1) return null;
-    return source.slice(openIndex, closeIndex + 1);
-  }
 
   test('every source occurrence of incidentKind: <known kind> sits inside an incident.recorded or incident.resolved object literal', () => {
     let totalOccurrences = 0;
@@ -419,4 +423,63 @@ describe('companion-event static source scan (arch §2.10, regex-based lint-adja
       expect(() => new RegExp(`incidentKind:\\s*'${kind.replace('.', '\\.')}'`)).not.toThrow();
     }
   });
+});
+
+// --- Companion-event OMISSION guard (T4.4 review addendum) ---
+//
+// The misuse-guard scan above only flags a MISPLACED incidentKind — it
+// finds zero occurrences (and so passes vacuously) if a domain adds a new
+// incident-worthy detection and simply never emits incident.recorded for
+// it at all. This complementary test catches that omission: an explicit
+// IncidentKind -> emitting-file map (derived from arch §2.10's tables),
+// asserted to cover EXACTLY KNOWN_INCIDENT_KINDS (so a newly added
+// IncidentKind fails this test the moment it exists, until someone maps
+// it here), then — for every mapped kind whose file is a real emitter
+// today — a source-scan assertion that the named file contains at least
+// one `incident.recorded` object literal carrying that incidentKind.
+// link.cut maps to network.ts (arch §2.10's designated owner) but its
+// emission assertion is skipped: network.ts is still F6's no-op stub
+// (task-T4.4-brief.md) with no incident.recorded call sites to find yet —
+// the KEY still counts toward map coverage, so a genuinely new/unmapped
+// kind still fails this test even with link.cut present.
+describe('companion-event OMISSION guard — IncidentKind -> emitting-file map (T4.4 addendum)', () => {
+  const INCIDENT_KIND_SOURCE: Record<IncidentKind, { file: string; skipEmissionCheck?: string }> = {
+    'rack.failed': { file: 'assets.ts' }, // scheduledFailure.dueTick fire (warn) + repair-timeout (breach)
+    'cooling.failed': { file: 'assets.ts' },
+    'breaker.tripped': { file: 'power.ts' }, // breaker trip
+    'power.brownout': { file: 'power.ts' },
+    'contract.slaBreached': { file: 'contracts.ts' }, // repeat (2nd) breach — evaluateBreach
+    'budget.breach': { file: 'economy.ts' },
+    'link.cut': {
+      file: 'network.ts',
+      skipEmissionCheck: "network.ts is still F6's no-op stub (task-T4.4-brief.md) — no incident.recorded emission exists yet to scan for",
+    },
+  };
+
+  test('the map covers every KNOWN_INCIDENT_KINDS entry — a new IncidentKind fails here until mapped', () => {
+    expect(Object.keys(INCIDENT_KIND_SOURCE).sort()).toEqual([...KNOWN_INCIDENT_KINDS].sort());
+  });
+
+  for (const kind of KNOWN_INCIDENT_KINDS) {
+    const mapping = INCIDENT_KIND_SOURCE[kind];
+    if (mapping.skipEmissionCheck) {
+      test.skip(`${kind}: emission check skipped — ${mapping.skipEmissionCheck}`, () => {
+        // Intentionally empty — test.skip with a descriptive title records
+        // WHY this kind's emission isn't scanned, without silently
+        // dropping it from the suite's output.
+      });
+      continue;
+    }
+
+    test(`${kind}: ${mapping.file} contains at least one incident.recorded emission carrying this incidentKind`, () => {
+      const source = readDomainSource(mapping.file);
+      const pattern = new RegExp(`incidentKind:\\s*'${kind.replace('.', '\\.')}'`, 'g');
+      let recordedEmissionCount = 0;
+      for (const match of source.matchAll(pattern)) {
+        const enclosing = enclosingObjectLiteral(source, match.index);
+        if (enclosing !== null && /kind:\s*'incident\.recorded'/.test(enclosing)) recordedEmissionCount += 1;
+      }
+      expect(recordedEmissionCount, `${mapping.file} has no incident.recorded object literal carrying incidentKind: '${kind}'`).toBeGreaterThan(0);
+    });
+  }
 });
