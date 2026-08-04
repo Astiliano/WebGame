@@ -488,6 +488,7 @@ export interface PartsDepot { stock: number; pending: { qty: number; arrivesAtTi
 - Exemplars: every existing pairwise file
 
 - [ ] **Steps:** write red where behavior is missing → fix owning domains (findings loop) → green → commit `test(integration): beta pairwise + invariant extensions`.
+- [ ] **Added scope (recurring flake, 3 sightings during Beta waves):** a single-test transient failure appears in ~1-in-3 FULL-suite runs and never reproduces in isolation — best identification so far is `tests/integration/tick-pipeline.test.ts`'s 6h-simulation case timing out under parallel worker load (B6.1's reviewer isolated one occurrence to exactly that). Diagnose properly (run the full suite with `--reporter=verbose` a few times to capture the failing test's identity and failure mode), then fix the root cause (likely: an explicit per-test timeout budget for the long-sim cases, or pool isolation for the heavy integration files — NOT a blind global timeout bump). The suite must survive 5 consecutive full runs clean before BI1 closes.
 
 ### Task BI2: Balance pass — the saturation window + un-gated manifest rows
 
