@@ -194,7 +194,14 @@ type Registry = typeof modules;
 
 // 1 tick-emitted pass + 1 settle-emitted cascade pass; exceeding this is a
 // dev-time assertion failure, never a real gameplay chain (arch §2.5/R17).
-const MAX_SETTLE_DEPTH = 2;
+// Exported (task-I2-report.md) so integration tests can reference the
+// authoritative constant instead of re-hardcoding `2` — settle() throws
+// unconditionally whenever a cascade would exceed it, so "an extended run
+// never throws" is itself the proof depth never exceeded this value; no
+// other instrumentation seam was added (depth isn't threaded through
+// anything a registry override could intercept without changing settle()'s
+// own signature).
+export const MAX_SETTLE_DEPTH = 2;
 
 // Generic dispatch helpers — correlate a single domain key K to that
 // domain's own state type via a type parameter, rather than indexing

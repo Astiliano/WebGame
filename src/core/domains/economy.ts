@@ -486,6 +486,15 @@ export const economyRealModule: DomainModule<EconomyState> = {
   // room-enumeration gap (lease charges); day-boundary lease/salary charges
   // are folded in as an exact count of boundaries crossed (see
   // daysCrossedIn below) rather than requiring per-tick stepping.
+  //
+  // task-I2-report.md finding, fixed here (trivial + obvious — mirrors
+  // tick()'s own creditLiveMonth calls line-for-line): this function
+  // previously updated cashCents (and spendThisMonthCents.salaries) but
+  // never called creditLiveMonth, so a catch-up span that went through
+  // advanceContinuous rather than tick() moved cash without ever recording
+  // *why* in plHistory's open month — selectMonthlyPL would silently
+  // under-report revenue/power/leases for any offline-jumped period. Same
+  // reference-identity-when-unchanged discipline as tick()'s own guard.
   advanceContinuous(state, fromTick, toTick, ctx) {
     if (toTick <= fromTick) return state;
     const rate = ctx.offlineRateMultiplier;
@@ -494,12 +503,18 @@ export const economyRealModule: DomainModule<EconomyState> = {
     const elapsedTicks = toTick - fromTick;
     const revenueCents = Math.round(exactRevenueCentsOverRange(ctx, fromTick, toTick) * rate);
     const powerCostCents = Math.round(((tickPowerCostMW(ctx) * elapsedTicks * BALANCE.powerRateCentsPerMWh) / 3600) * rate);
+    if (revenueCents !== 0 || powerCostCents !== 0) {
+      next = creditLiveMonth(next, { revenueCents, powerCents: powerCostCents });
+    }
     next = { ...next, cashCents: next.cashCents + revenueCents - powerCostCents };
 
     const daysCrossed = daysCrossedIn(fromTick, toTick);
     if (daysCrossed > 0) {
       const leaseCents = Math.round(dailyLeaseCents(ctx) * daysCrossed * rate);
       const salaryCents = Math.round(dailySalaryCents(ctx) * daysCrossed * rate);
+      if (leaseCents !== 0) {
+        next = creditLiveMonth(next, { leasesCents: leaseCents });
+      }
       next = {
         ...next,
         cashCents: next.cashCents - leaseCents - salaryCents,

@@ -674,6 +674,30 @@ describe('advanceContinuous (exact aggregates, not averaged)', () => {
     expect(jumped.cashCents).toBe(state.cashCents - 3 * 15_000);
   });
 
+  // task-I2-report.md finding: advanceContinuous moved cashCents for
+  // revenue/power/leases but never called creditLiveMonth, so a catch-up
+  // jump's accrual was invisible to plHistory's open month — selectMonthlyPL
+  // would under-report for any offline-jumped period. Fixed to mirror
+  // tick()'s own creditLiveMonth calls; these assert the open month's
+  // revenue/power/lease fields now move exactly in step with cashCents.
+  test('credits the open plHistory month (revenue/power) exactly in step with cashCents', () => {
+    const state = initialEconomyState();
+    const ctx = makeCtx(gameStateWithContracts, { tick: 0 });
+
+    const jumped = economyRealModule.advanceContinuous(state, 0, 120, ctx);
+
+    expect(jumped.plHistory[0]?.revenueCents).toBeGreaterThan(0);
+    const cashDelta = jumped.cashCents - state.cashCents;
+    const plDelta = (jumped.plHistory[0]?.revenueCents ?? 0) - (jumped.plHistory[0]?.powerCents ?? 0);
+    expect(plDelta).toBe(cashDelta);
+  });
+
+  test('credits the open plHistory month (leases) exactly across a multi-day jump', () => {
+    const state = initialEconomyState();
+    const jumped = economyRealModule.advanceContinuous(state, 0, 3 * TICKS_PER_DAY, makeCtx(gameStateWithStarterRoom));
+    expect(jumped.plHistory[0]?.leasesCents).toBe(3 * 15_000);
+  });
+
   test('offlineRateMultiplier scales the aggregate the same way tick() does', () => {
     const state = initialEconomyState();
     const full = economyRealModule.advanceContinuous(state, 0, TICKS_PER_DAY, makeCtx(gameStateWithStarterRoom, { offlineRateMultiplier: 1.0 }));
