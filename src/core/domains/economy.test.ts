@@ -430,6 +430,8 @@ describe('indexed repairs/maintenance floor (§5.4, mixed-tier fleets)', () => {
       preventedFailureCount: 0,
       unlockedTiers: ['AC1', 'G1'],
       lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+      overTempRooms: {},
+      nextAssetSeq: 1,
     };
     const gs: GameState = { ...stubOnlyState, assets: g1Assets, economy: { ...initialEconomyState(), trailing30dRevenueCents: 0 } };
     expect(selectEffectiveEnvelopeCap(gs, 'repairs')).toBe(300_000);
@@ -456,6 +458,8 @@ describe('indexed repairs/maintenance floor (§5.4, mixed-tier fleets)', () => {
       preventedFailureCount: 0,
       unlockedTiers: ['AC1', 'G1', 'G2'],
       lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+      overTempRooms: {},
+      nextAssetSeq: 1,
     };
     const gs: GameState = { ...stubOnlyState, assets: g2Assets, economy: { ...initialEconomyState(), trailing30dRevenueCents: 0 } };
     expect(selectEffectiveEnvelopeCap(gs, 'repairs')).toBe(900_000);
