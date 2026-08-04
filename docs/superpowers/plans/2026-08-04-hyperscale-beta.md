@@ -475,6 +475,8 @@ export interface PartsDepot { stock: number; pending: { qty: number; arrivesAtTi
 
 **Semantics:** widen to `nextScheduledEventTick(state, now: number): number | null` — each domain filters its own candidates to `> now` before its min (so stale candidates can't mask live ones); catchup passes its `from`; B2.2's DR interval reverts to reporting BOTH start and end candidates (removing the workaround + its comment); power's surge candidates filter naturally. Regression tests: the surge-masking scenario (continuous placement past SURGE_DURATION_TICKS + a pending DR end ⇒ DR end is still returned); DR start candidate wakes catch-up at interval start again.
 
+**Added scope (B4.4 review finding):** extract power's billing math (tod segments, DR split, jitter, cycles+remainder integration) into exported pure helpers OWNED by domains/power.ts, and make `selectors/power.ts`'s `selectExactPowerCostCentsForRange` consume them instead of its current line-identical reimplementation (drift risk: nothing enforces lockstep today). Add a property test pinning selector≡domain agreement across a span set covering band edges, DR overlaps, and cycle remainders. Also review whether manual breaker.reset's DR-scaled admission projection should align with B2.3's unscaled-conservative choice (deferred finding from B2.3's review) — one decision, documented either way.
+
 - [ ] Steps: failing tests → mechanical widening across domains → gates → commit `refactor(core): nextScheduledEventTick takes now, stale candidates can't mask`.
 
 ### Task BI1: Beta pairwise + level-2 extensions
