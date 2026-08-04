@@ -1,0 +1,355 @@
+// T5.3 — versioned saves, migration chain, retention orchestration (arch §2.7).
+// No domain has shipped a real `migrations` or `retentionPolicy` yet
+// (CURRENT_VERSION is still 1; BALANCE.retention's numbers exist but no
+// domain module wires a pruning function to them) — tests that exercise
+// those orchestration mechanisms inject a registry with fake/test-only
+// DomainModules, the same registry seam reducer.ts's tick()/apply() (T5.1)
+// and catchup.ts's catchUp() (T5.2) use.
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { BALANCE } from '@core/balance';
+import type { DomainModule } from '@core/domain-module';
+import { contractId, jobId, rackId, siteId, staffId } from '@core/ids';
+import { logger } from '@core/log';
+import { modules } from '@core/reducer';
+import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
+import { assetsRealisticFixture } from '@core/domains/__fixtures__/assets.realistic';
+import { constructionRealisticFixture } from '@core/domains/__fixtures__/construction.realistic';
+import { contractsRealisticState } from '@core/domains/__fixtures__/contracts.realistic';
+import { powerRealisticFixture } from '@core/domains/__fixtures__/power.realistic';
+import { realisticTopologyFixture } from '@core/domains/__fixtures__/topology.realistic';
+import { verdigrisRealisticFixture } from '@core/domains/__fixtures__/verdigris.realistic';
+import { workforceRealisticFixture } from '@core/domains/__fixtures__/workforce.realistic';
+import type { AssetsState } from '@core/domains/assets';
+import type { ContractsState } from '@core/domains/contracts';
+import type { IncidentsState } from '@core/domains/incidents';
+import type { WorkforceState } from '@core/domains/workforce';
+import type { DomainKey, GameState } from '@core/types';
+import {
+  CURRENT_VERSION,
+  SaveMigrationError,
+  deserialize,
+  exportSave,
+  importSave,
+  loadFromStorage,
+  migrate,
+  saveToStorage,
+  serialize,
+} from '@core/save';
+
+// A midgame-ish composite (T5.4's "real" fixture assembly hasn't landed
+// yet) — every domain with a realistic fixture spread over the all-stub
+// baseline, same composition catchup-perf.test.ts (T5.2) uses.
+const midgameState: GameState = {
+  ...stubOnlyState,
+  topology: realisticTopologyFixture,
+  assets: assetsRealisticFixture,
+  power: powerRealisticFixture,
+  workforce: workforceRealisticFixture,
+  contracts: contractsRealisticState,
+  construction: constructionRealisticFixture,
+  verdigris: verdigrisRealisticFixture,
+};
+
+// Generic-correlation helpers (same trick as reducer.ts's/catchup.ts's own
+// dispatch helpers, T5.1/T5.2).
+function overrideMigrations<K extends DomainKey>(
+  key: K,
+  migrations: Record<number, (prev: unknown) => unknown>,
+): DomainModule<GameState[K]> {
+  return { ...modules[key], migrations };
+}
+
+function overrideRetention<K extends DomainKey>(
+  key: K,
+  retentionPolicy: (state: GameState[K]) => GameState[K],
+): DomainModule<GameState[K]> {
+  return { ...modules[key], retentionPolicy };
+}
+
+describe('serialize/deserialize round-trip', () => {
+  test('deserialize(migrate(serialize(s))) deep-equals s — stubOnly', () => {
+    const result = deserialize(migrate(serialize(stubOnlyState)));
+    expect(result).toEqual(stubOnlyState);
+  });
+
+  test('deserialize(migrate(serialize(s))) deep-equals s — a realistic composite (midgame-ish) state', () => {
+    const result = deserialize(migrate(serialize(midgameState)));
+    expect(result).toEqual(midgameState);
+  });
+
+  test('importSave(exportSave(s)) round-trips through the string boundary too', () => {
+    const result = importSave(exportSave(midgameState));
+    expect(result).toEqual(midgameState);
+  });
+});
+
+describe('migrate() — version handling', () => {
+  test('a save version newer than CURRENT_VERSION throws a typed SaveMigrationError', () => {
+    const future = { version: CURRENT_VERSION + 1, seed: 'seed', state: {} };
+    expect(() => migrate(future)).toThrow(SaveMigrationError);
+  });
+
+  test('a synthetic v0 -> v1 domain migration chains correctly', () => {
+    const registry: typeof modules = {
+      ...modules,
+      economy: overrideMigrations('economy', {
+        0: (prev) => ({ ...(prev as Record<string, unknown>), migratedMarker: true }),
+      }),
+    };
+    const v0Save = { version: 0, seed: 'seed-x', state: { economy: { cashCents: 500 } } };
+
+    const migrated = migrate(v0Save, registry);
+
+    expect(migrated.version).toBe(CURRENT_VERSION);
+    const state = migrated.state as { economy: unknown; meta: { saveVersion: number } };
+    expect(state.economy).toEqual({ cashCents: 500, migratedMarker: true });
+    expect(state.meta.saveVersion).toBe(CURRENT_VERSION);
+  });
+});
+
+describe('retention pruning on deserialize', () => {
+  test('oversized histories are pruned to BALANCE.retention\'s limits (200/50/500/100)', () => {
+    const SITE = siteId('site-1');
+    const oversizedWorkforce: WorkforceState = {
+      staff: {},
+      queue: [],
+      blueprints: [],
+      history: {
+        [SITE]: Array.from({ length: 260 }, (_, i) => ({
+          jobId: jobId(`job-${String(i)}`),
+          siteId: SITE,
+          payloadKind: 'repair' as const,
+          completedAtTick: i,
+          durationTicks: 1,
+          executedBy: staffId('staff-1'),
+          costCents: 0,
+        })),
+      },
+    };
+    const oversizedAssets: AssetsState = {
+      racks: {
+        [rackId('rack-1')]: {
+          id: rackId('rack-1'),
+          tier: 'AC1',
+          condition: 90,
+          ageTicks: 0,
+          purchaseCents: 0,
+          purchasedAtTick: 0,
+          location: { kind: 'storage', siteId: SITE },
+          online: true,
+          scheduledFailure: null,
+          history: Array.from({ length: 70 }, (_, i) => ({ atTick: i, kind: 'maintained' as const })),
+        },
+      },
+      coolingUnits: {},
+      tools: {},
+      preventedFailureCount: 0,
+      unlockedTiers: ['AC1'],
+      lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+    };
+    const oversizedContracts: ContractsState = {
+      board: {},
+      active: {},
+      placements: {},
+      repPoints: {},
+      anchorSlot: {},
+      history: Array.from({ length: 130 }, (_, i) => ({
+        contractId: contractId(`c-${String(i)}`),
+        archetype: 'inference' as const,
+        outcome: 'completed' as const,
+        closedAtTick: i,
+        lifetimeRevenueCents: 0,
+        breaches: 0,
+      })),
+      lifetime: { completed: 0, cancelled: 0, breached: 0 },
+    };
+    // incidents.ts (still F7's stub, IncidentsState = { items: Record<IncidentId, never> })
+    // has no array field yet to meaningfully prune — synthetic `feed` array
+    // grafted on purely to exercise the orchestration mechanism against
+    // BALANCE.retention.incidents (500), same as the not-yet-real
+    // clearSessionSnoozes hook below. Not a claim about real incidents shape.
+    const oversizedIncidents = {
+      items: {},
+      feed: Array.from({ length: 600 }, (_, i) => ({ atTick: i })),
+    } as unknown as IncidentsState;
+
+    const registry: typeof modules = {
+      ...modules,
+      workforce: overrideRetention('workforce', (state) => ({
+        ...state,
+        history: Object.fromEntries(
+          Object.entries(state.history).map(([site, entries]) => [site, entries.slice(-BALANCE.retention.workOrdersPerSite)]),
+        ),
+      })),
+      assets: overrideRetention('assets', (state) => ({
+        ...state,
+        racks: Object.fromEntries(
+          Object.entries(state.racks).map(([id, rack]) => [id, { ...rack, history: rack.history.slice(-BALANCE.retention.eventsPerAsset) }]),
+        ),
+      })),
+      contracts: overrideRetention('contracts', (state) => ({
+        ...state,
+        history: state.history.slice(-BALANCE.retention.contracts),
+      })),
+      incidents: overrideRetention('incidents', (state) => {
+        const typed = state as unknown as { items: unknown; feed: unknown[] };
+        return { items: typed.items, feed: typed.feed.slice(-BALANCE.retention.incidents) } as unknown as IncidentsState;
+      }),
+    };
+
+    const oversizedState: GameState = {
+      ...stubOnlyState,
+      workforce: oversizedWorkforce,
+      assets: oversizedAssets,
+      contracts: oversizedContracts,
+      incidents: oversizedIncidents,
+    };
+
+    const result = deserialize(migrate(serialize(oversizedState), registry), registry);
+
+    expect(Object.values(result.workforce.history).flat()).toHaveLength(BALANCE.retention.workOrdersPerSite);
+    expect(result.assets.racks[rackId('rack-1')]?.history).toHaveLength(BALANCE.retention.eventsPerAsset);
+    expect(result.contracts.history).toHaveLength(BALANCE.retention.contracts);
+    expect((result.incidents as unknown as { feed: unknown[] }).feed).toHaveLength(BALANCE.retention.incidents);
+  });
+});
+
+describe('incidents session-snooze clearing hook', () => {
+  test('runs during deserialize when the incidents module exposes clearSessionSnoozes', () => {
+    let called = false;
+    const registry: typeof modules = {
+      ...modules,
+      incidents: {
+        ...modules.incidents,
+        clearSessionSnoozes: (state: IncidentsState) => {
+          called = true;
+          return { ...state, snoozesCleared: true } as unknown as IncidentsState;
+        },
+      } as unknown as typeof modules.incidents,
+    };
+
+    const result = deserialize(migrate(serialize(stubOnlyState), registry), registry);
+
+    expect(called).toBe(true);
+    expect((result.incidents as unknown as { snoozesCleared: boolean }).snoozesCleared).toBe(true);
+  });
+
+  test('deserialize does not throw when the incidents module has no such hook (current F7 stub)', () => {
+    expect(() => deserialize(migrate(serialize(stubOnlyState)))).not.toThrow();
+  });
+});
+
+describe('malformed input never crashes — typed SaveMigrationError instead', () => {
+  test('malformed JSON', () => {
+    expect(() => importSave('{ this is not valid json')).toThrow(SaveMigrationError);
+  });
+
+  test('valid JSON, wrong top-level shape', () => {
+    expect(() => importSave(JSON.stringify({ foo: 'bar' }))).toThrow(SaveMigrationError);
+    expect(() => importSave(JSON.stringify([1, 2, 3]))).toThrow(SaveMigrationError);
+    expect(() => importSave(JSON.stringify(null))).toThrow(SaveMigrationError);
+  });
+
+  test('valid top-level shape, non-object state', () => {
+    expect(() => importSave(JSON.stringify({ version: 1, seed: 'x', state: 'not-an-object' }))).toThrow(SaveMigrationError);
+  });
+
+  test('a state object missing a required domain key', () => {
+    const badSave = { version: CURRENT_VERSION, seed: 'x', state: { meta: {} } }; // no domain keys at all
+    expect(() => deserialize(migrate(badSave))).toThrow(SaveMigrationError);
+  });
+
+  test('a missing/non-string seed', () => {
+    expect(() => importSave(JSON.stringify({ version: 1, state: {} }))).toThrow(SaveMigrationError);
+  });
+
+  test('migrate() called directly (bypassing importSave\'s own validation) with a non-object state', () => {
+    expect(() => migrate({ version: 0, seed: 'x', state: 'not-an-object' })).toThrow(SaveMigrationError);
+  });
+
+  test('deserialize() called directly (bypassing migrate) with the wrong version', () => {
+    const staleSave = { version: 0, seed: 'x', state: stubOnlyState } as unknown as Parameters<typeof deserialize>[0];
+    expect(() => deserialize(staleSave)).toThrow(SaveMigrationError);
+  });
+});
+
+describe('the log ring buffer is never serialized', () => {
+  test('a WARN logged before exportSave does not appear in the serialized output', () => {
+    const marker = `save-test-marker-${String(Math.random())}`;
+    logger.warn('save-test', {}, marker, 0);
+
+    const json = exportSave(stubOnlyState);
+
+    expect(json).not.toContain(marker);
+  });
+});
+
+describe('localStorage adapter (the only impure code in core/)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function fakeStorage(): { getItem: (k: string) => string | null; setItem: (k: string, v: string) => void } {
+    const store = new Map<string, string>();
+    return {
+      getItem: (k) => store.get(k) ?? null,
+      setItem: (k, v) => {
+        store.set(k, v);
+      },
+    };
+  }
+
+  test('saveToStorage then loadFromStorage round-trips a GameState', () => {
+    vi.stubGlobal('localStorage', fakeStorage());
+
+    expect(saveToStorage(stubOnlyState)).toBe(true);
+    expect(loadFromStorage()).toEqual(stubOnlyState);
+  });
+
+  test('loadFromStorage returns null when nothing is stored', () => {
+    vi.stubGlobal('localStorage', fakeStorage());
+
+    expect(loadFromStorage()).toBeNull();
+  });
+
+  test('saveToStorage catches a quota-exceeded throw, logs WARN, and returns false — never crashes', () => {
+    const warnSpy = vi.spyOn(logger, 'warn');
+    vi.stubGlobal('localStorage', {
+      getItem: () => null,
+      setItem: () => {
+        throw new DOMException('quota exceeded', 'QuotaExceededError');
+      },
+    });
+
+    const ok = saveToStorage(stubOnlyState);
+
+    expect(ok).toBe(false);
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    expect(warnSpy.mock.calls[0]?.[0]).toBe('save');
+  });
+
+  test('loadFromStorage catches a storage-access throw (privacy mode), logs WARN, and returns null — never crashes', () => {
+    const warnSpy = vi.spyOn(logger, 'warn');
+    vi.stubGlobal('localStorage', {
+      getItem: () => {
+        throw new Error('storage unavailable in this context');
+      },
+      setItem: () => undefined,
+    });
+
+    const result = loadFromStorage();
+
+    expect(result).toBeNull();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test('loadFromStorage catches a corrupt stored value and returns null gracefully', () => {
+    vi.stubGlobal('localStorage', {
+      getItem: () => '{ not valid json at all',
+      setItem: () => undefined,
+    });
+
+    expect(loadFromStorage()).toBeNull();
+  });
+});
