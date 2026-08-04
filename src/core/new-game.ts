@@ -36,6 +36,7 @@ import { initialConstructionState } from './domains/construction';
 import { initialNetworkState } from './domains/network';
 import { initialPowerState } from './domains/power';
 import { initialProgressionState } from './domains/progression';
+import { ALL_HARDWARE_TIERS } from './domains/assets';
 import type { Rack } from './domains/assets';
 import type { Room, Row, Site, Slot } from './domains/topology';
 import { initialThermalState } from './domains/thermal';
@@ -175,17 +176,19 @@ export function initialGameState(seed: string): GameState {
       coolingUnits: {},
       tools: {},
       preventedFailureCount: 0,
-      // Orchestrator ruling (I5 Finding 1 follow-up): alpha's own tier table
-      // (design §9.1) lists AC1+G1 as available from game start — the
-      // pacing table's "G1 tier unlocked day 5-6" beat is ECONOMIC (first
-      // G1 becomes affordable off 2 AC1 racks' margin, §3.6's own "bridgeable
-      // in 5-7 days" note), not a gated unlock. The real unlock MECHANISM
-      // (hardware-generation launches gating G1/G2/L1 progressively, §3.6)
-      // is Beta's events system — `unlockedTiers` stays a static seed here
-      // until that lands; G2/L1 remain locked (no alpha path reaches them).
-      unlockedTiers: ['AC1', 'G1'],
+      // Beta B1.1 recorded decision (extends the alpha's own I5 Finding 1
+      // affordability-not-mechanism ruling, design §9.1/§3.6): all FOUR
+      // tiers are purchasable from Beta start — §8.4's greedy bot "tried L1
+      // every day" implies always-purchasable, not gated by an unlock
+      // mechanism. Hardware-generation LAUNCHES (BALANCE.generations.
+      // launches) are a separate, later concept — scheduled SUPERSESSION
+      // events (book value 50%->25%), not purchase gates.
+      unlockedTiers: ALL_HARDWARE_TIERS,
       lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
       overTempRooms: {},
+      // Additive (Beta B1.1) — a brand-new game starts before either
+      // BALANCE.generations.launches entry has fired.
+      generationLaunches: { fired: [] },
       // CRITICAL FIX (found while building first-hour-progression.test.ts,
       // I5 review round 1): must start at 2, not 1. `NEW_GAME_RACK_ID` is
       // hardcoded to `rack-ac1-1` (this file, above) — `applyRackPurchase`

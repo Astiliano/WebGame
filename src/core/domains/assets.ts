@@ -12,6 +12,14 @@ import type { CoolingUnitId, RackId, RoomId, SiteId, SlotId, ToolId } from '../i
 import { coolingUnitId, rackId } from '../ids';
 import { logger } from '../log';
 
+// Beta B1.1 recorded decision (design §3.6, extends alpha's affordability-
+// not-mechanism ruling): all four tiers are PURCHASABLE from Beta start —
+// new-game.ts seeds unlockedTiers to this exact array, and the v1->v2
+// migration below widens any pre-Beta save to it too. Also doubles as the
+// tier ORDER selectSuperseded/selectTierSuperseded (selectors/assets.ts)
+// walk to decide which tiers a fired generation launch supersedes.
+export const ALL_HARDWARE_TIERS: HardwareTier[] = ['AC1', 'G1', 'G2', 'L1'];
+
 export interface AssetEvent {
   atTick: number;
   kind: 'installed' | 'failed' | 'repaired' | 'maintained' | 'moved' | 'resold';
@@ -69,6 +77,11 @@ export interface AssetsState {
   // constraints.md) — a persisted counter is the simplest replay-safe
   // alternative.
   nextAssetSeq: number;
+  // Additive (Beta B1.1, design §3.6): which BALANCE.generations.launches
+  // tiers have already fired. Supersession (selectSuperseded/
+  // selectTierSuperseded, selectors/assets.ts) DERIVES from this + a rack's
+  // own tier — there is no per-rack "superseded" flag to keep in sync.
+  generationLaunches: { fired: HardwareTier[] };
 }
 
 export function initialAssetsState(): AssetsState {
@@ -81,6 +94,7 @@ export function initialAssetsState(): AssetsState {
     lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
     overTempRooms: {},
     nextAssetSeq: 1,
+    generationLaunches: { fired: [] },
   };
 }
 
@@ -394,6 +408,53 @@ function processCoolingTick(state: AssetsState, unit: CoolingUnit, ctx: TickCont
 
   const nextUnit: CoolingUnit = { ...unit, condition, online, scheduledFailure, history };
   return { unit: nextUnit, events, firedFailure };
+}
+
+// === generation launches (§3.6) ===
+
+// Fixed-tick, hashed-roll-free scheduled events (BALANCE.generations.launches
+// — no per-entity id, so no ctx.rng call is needed or appropriate here,
+// unlike scheduledFailure's hazard rolls). Fires each launch the first tick
+// ctx.tick reaches or passes its own atTick (never re-fires — guarded by
+// state.generationLaunches.fired), stamping the fired tier into state AND
+// emitting the sibling event in the same tick() pass; the event's own
+// applyEvent handling (below) is a deliberate no-op — nothing else needs a
+// second write, this domain already made the only state change that
+// matters, and selectSuperseded/selectTierSuperseded (selectors/assets.ts)
+// derive supersession from state.generationLaunches.fired + a rack's tier,
+// not from the event.
+//
+// review round 1 (confirmed hard bug, not a soft edge case): a strict
+// `ctx.tick === launch.atTick` guard can never fire retroactively — a v1
+// save migrated (migrations[1] fills generationLaunches: { fired: [] }
+// unconditionally, no tick-aware backfill) at meta.tick already past a
+// launch's atTick would never again see ctx.tick land exactly on that
+// value, and catchup.ts's event-jump loop (line ~179) discards any
+// nextScheduledEventTick candidate that isn't strictly after `from` from
+// jump-target selection by design, so it can't rescue this either — the
+// launch would be permanently stuck unfired. `>=` makes this self-healing:
+// whatever tick play first resumes on (a live tick, or catchup.ts's very
+// first tick() call at a jump boundary) fires any launch whose atTick has
+// already passed, with no change needed to the migration or to
+// nextScheduledEventTick (its `+1` candidate still correctly wakes the
+// event-jump loop for a launch still pending in the FUTURE; it's simply no
+// longer the only path that can make ctx.tick reach an already-past one).
+function processGenerationLaunches(state: AssetsState, ctx: TickContext): { state: AssetsState; events: DomainEvent[] } {
+  const events: DomainEvent[] = [];
+  let fired = state.generationLaunches.fired;
+  let changed = false;
+
+  for (const launch of BALANCE.generations.launches) {
+    if (fired.includes(launch.tier)) continue;
+    if (ctx.tick >= launch.atTick) {
+      fired = [...fired, launch.tier];
+      changed = true;
+      events.push({ kind: 'assets.generationLaunched', tier: launch.tier, atTick: ctx.tick });
+    }
+  }
+
+  if (!changed) return { state, events: [] };
+  return { state: { ...state, generationLaunches: { fired } }, events };
 }
 
 // === applyAction handlers ===
@@ -715,16 +776,19 @@ export const assetsRealModule: DomainModule<AssetsState> = {
       events.push(...result.events);
     }
 
-    if (!racksChanged && !coolingChanged && failuresDelta === 0) return { state, events: [] };
+    const launches = processGenerationLaunches(state, ctx);
+    events.push(...launches.events);
+
+    if (!racksChanged && !coolingChanged && failuresDelta === 0 && launches.state === state) return { state, events: [] };
 
     const nextState: AssetsState = {
-      ...state,
-      racks: racksChanged ? nextRacks : state.racks,
-      coolingUnits: coolingChanged ? nextCoolingUnits : state.coolingUnits,
+      ...launches.state,
+      racks: racksChanged ? nextRacks : launches.state.racks,
+      coolingUnits: coolingChanged ? nextCoolingUnits : launches.state.coolingUnits,
       lifetimeAggregates:
         failuresDelta === 0
-          ? state.lifetimeAggregates
-          : { ...state.lifetimeAggregates, failures: state.lifetimeAggregates.failures + failuresDelta },
+          ? launches.state.lifetimeAggregates
+          : { ...launches.state.lifetimeAggregates, failures: launches.state.lifetimeAggregates.failures + failuresDelta },
     };
     return { state: nextState, events };
   },
@@ -760,6 +824,11 @@ export const assetsRealModule: DomainModule<AssetsState> = {
         return applyOverTempEntered(state, event);
       case 'thermal.overTempCleared':
         return applyOverTempCleared(state, event);
+      case 'assets.generationLaunched':
+        // No-op by design (see processGenerationLaunches's header comment) —
+        // tick() already stamped generationLaunches.fired in the same pass
+        // that emitted this event; a second write here would be redundant.
+        return { state, events: [] };
       default:
         return { state, events: [] };
     }
@@ -776,6 +845,25 @@ export const assetsRealModule: DomainModule<AssetsState> = {
       if (!unit.scheduledFailure) continue;
       min = minOrNull(min, unit.scheduledFailure.warnAtTick);
       min = minOrNull(min, unit.scheduledFailure.dueTick);
+    }
+    // Beta B1.1 (§3.6): unlike scheduledFailure's warnAtTick/dueTick above
+    // (never adjusted — their own warnLeadTicks window is always well
+    // inside catchup.ts's fine-resolution span, so the event-jump loop's
+    // fromTick/toTick off-by-one below never actually bites them in
+    // practice), a generation launch's atTick is scheduled days out
+    // (BALANCE.generations.launches) — squarely inside the event-jump
+    // loop's own dueTicks bucket. catchup.ts's event-jump loop calls the
+    // discrete tick() with ctx.tick = toTick − 1 (advances continuously to
+    // toTick − 1 first, THEN calls tick(), which reads ctx.tick from
+    // state.meta.tick BEFORE incrementing it to toTick — economy.ts's own
+    // documented convention, file header) — so returning atTick verbatim
+    // would land tick()'s ctx.tick one tick short of the `ctx.tick ===
+    // launch.atTick` equality check processGenerationLaunches actually
+    // gates on, silently never firing. Returned atTick + 1 so toTick − 1
+    // lands exactly on atTick.
+    for (const launch of BALANCE.generations.launches) {
+      if (state.generationLaunches.fired.includes(launch.tier)) continue;
+      min = minOrNull(min, launch.atTick + 1);
     }
     return min;
   },
@@ -819,4 +907,23 @@ export const assetsRealModule: DomainModule<AssetsState> = {
   },
 
   retentionPolicy: pruneAssetsHistory,
+
+  // global-constraints.md save-migration mechanism: v1 -> v2 (Beta B1.1).
+  // A v1 save predates both the hardware-generation-launch scaffold (no
+  // generationLaunches field existed at all) and the Beta "all four tiers
+  // purchasable from start" ruling (a v1 save's unlockedTiers is at most
+  // ['AC1','G1'], per alpha's own I5 Finding 1 ruling) — this fills the new
+  // field with the empty (nothing-fired-yet) default and widens
+  // unlockedTiers to the full Beta set, same as new-game.ts seeds for a
+  // brand-new save.
+  migrations: {
+    1: (prev: unknown): AssetsState => {
+      const v1 = prev as Omit<AssetsState, 'generationLaunches' | 'unlockedTiers'>;
+      return {
+        ...v1,
+        unlockedTiers: ALL_HARDWARE_TIERS,
+        generationLaunches: { fired: [] },
+      };
+    },
+  },
 };

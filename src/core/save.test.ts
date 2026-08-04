@@ -127,6 +127,11 @@ describe('save-v1-minimal.json fixture (task-B0.2-brief.md Step 2 — NEVER chan
     const state = deserialize(migrated);
     expect(state.meta.saveVersion).toBe(CURRENT_VERSION);
     expect(state.economy.plHistory.every((month) => typeof month.drPaymentsCents === 'number')).toBe(true);
+    // Beta B1.1: same loud-failure canary for assets' own migrations[1] —
+    // the fixture's raw JSON has no generationLaunches field at all and an
+    // unlockedTiers of just ['AC1','G1'] (pre-Beta shape).
+    expect(state.assets.generationLaunches).toEqual({ fired: [] });
+    expect(state.assets.unlockedTiers).toEqual(['AC1', 'G1', 'G2', 'L1']);
   });
 });
 
@@ -171,6 +176,7 @@ describe('retention pruning on deserialize', () => {
       lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
       overTempRooms: {},
       nextAssetSeq: 1,
+      generationLaunches: { fired: [] },
     };
     const oversizedContracts: ContractsState = {
       board: {},

@@ -151,4 +151,7 @@ export const assetsRealisticFixture: AssetsState = {
   // already hand-authored above).
   overTempRooms: {},
   nextAssetSeq: 6,
+  // Additive (Beta B1.1) — no generation launch has fired against this
+  // fixture; every rack books at the current-gen (50%) rate by default.
+  generationLaunches: { fired: [] },
 };

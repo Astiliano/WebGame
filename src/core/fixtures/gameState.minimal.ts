@@ -181,6 +181,8 @@ export const gameStateMinimal: GameState = {
     // would let the first purchase overwrite it (same collision new-game.ts
     // fixed in I5's first-hour regression round).
     nextAssetSeq: 2,
+    // Additive (Beta B1.1) — nothing fired against this fixture.
+    generationLaunches: { fired: [] },
   },
   // power/thermal recompute their whole state fresh from selectors every
   // tick() (domains/power.ts, domains/thermal.ts) — starting from their

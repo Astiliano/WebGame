@@ -109,6 +109,7 @@ function baseAssets(): GameState['assets'] {
     lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
     overTempRooms: {},
     nextAssetSeq: 0,
+    generationLaunches: { fired: [] },
   };
 }
 

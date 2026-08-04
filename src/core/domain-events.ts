@@ -30,7 +30,7 @@ import type {
   SiteId,
   SlotId,
 } from './ids';
-import type { EnvelopeCategory, IncidentKind, MilestoneKind } from './domain-types';
+import type { EnvelopeCategory, HardwareTier, IncidentKind, MilestoneKind } from './domain-types';
 
 // === topology region — owner: topology — append-only ===
 export interface TopologySlotOccupancyChangedEvent {
@@ -86,6 +86,17 @@ export interface AssetsCoolingUnitRegisteredEvent {
   readonly kind: 'assets.coolingUnitRegistered';
   readonly coolingUnitId: CoolingUnitId;
   readonly roomId: RoomId;
+}
+
+// Beta B1.1 (§3.6): fired once, exactly at BALANCE.generations.launches'
+// matching atTick — consumer is assets itself (a no-op state stamp; tick()
+// already updates AssetsState.generationLaunches.fired in the same call
+// that emits this). UI notification / B6.3's refresh-queue view derive from
+// selectSuperseded deltas, not this event's payload — no new IncidentKind.
+export interface AssetsGenerationLaunchedEvent {
+  readonly kind: 'assets.generationLaunched';
+  readonly tier: HardwareTier;
+  readonly atTick: number;
 }
 
 // === power region — owner: power — append-only ===
@@ -231,6 +242,7 @@ export type DomainEvent =
   | AssetsMaintenanceCompletedEvent
   | AssetsRackInstalledEvent
   | AssetsCoolingUnitRegisteredEvent
+  | AssetsGenerationLaunchedEvent
   | PowerRackDrawZeroedEvent
   | PowerBreakerResetEvent
   | ThermalOverTempEnteredEvent
@@ -264,6 +276,7 @@ export const KNOWN_EVENT_KINDS = [
   'assets.maintenanceCompleted',
   'assets.rackInstalled',
   'assets.coolingUnitRegistered',
+  'assets.generationLaunched',
   // power
   'power.rackDrawZeroed',
   'power.breakerReset',
