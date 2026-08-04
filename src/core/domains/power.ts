@@ -21,6 +21,22 @@ export interface SurgeWindow {
   startedAtTick: number;
 }
 
+// §3.4 demand-response interval (task-B2.2-brief.md's "Produces" shape,
+// transcribed verbatim). `id` is a plain string (not a branded id type) per
+// the brief. Active while `startTick <= tick < startTick + durationTicks`
+// (same half-open convention as siteBrownoutUntilTick's `tick < until`).
+// curtailFraction/paymentCentsPerMWhAvoided are copied from BALANCE.dr at
+// scheduling time (not re-derived later) so a mid-game BALANCE tuning pass
+// never retroactively changes an already-scheduled interval's terms.
+export interface DrInterval {
+  id: string;
+  siteId: SiteId;
+  startTick: number;
+  durationTicks: number;
+  curtailFraction: number;
+  paymentCentsPerMWhAvoided: number;
+}
+
 export interface PowerState {
   rowDraw: Record<RowId, RowPower>;
   facilityDraw: Record<RoomId, number>; // cooling equipment draw (§3.4)
@@ -31,7 +47,17 @@ export interface PowerState {
   // was — it's just money, kept unrounded/exact rather than lossily
   // rounded to the cent every tick).
   energyBilledCents: number;
-  drCurtailment: never[]; // type-real, always empty in alpha (arch §6 / global-constraints.md: flat $80/MWh, no DR)
+  // Beta B2.2: widened from `never[]` to `DrInterval[]` (type-only widening,
+  // no shape change — a v1 save's `[]` deserializes as a valid, if empty,
+  // DrInterval[] with zero migration needed, global-constraints.md). Holds
+  // AT MOST one entry per known site at all times (invariant maintained by
+  // tick()'s DR housekeeping below): the site's current-or-future scheduled
+  // interval. A site's very first interval is bootstrapped the first tick()
+  // call that ever sees it with no entry; each subsequent interval is
+  // scheduled in the exact same tick() call that retires the previous one
+  // (at its endTick) — so the array never holds more than one live entry
+  // per site, and never holds an already-settled (paid) interval.
+  drCurtailment: DrInterval[];
 }
 
 export function initialPowerState(): PowerState {
@@ -126,6 +152,49 @@ function todSegments(fromTick: number, toTick: number): TodSegment[] {
   return segments;
 }
 
+interface BillingSegment extends TodSegment {
+  readonly curtailFraction: number;
+}
+
+// Splits one ToD hour-band into up to 3 sub-segments against `siteId`'s
+// (at most one) DR interval — before/during/after — each carrying a
+// constant curtailFraction alongside the band's already-constant rate
+// multiplier (task-B2.2-brief.md, §3.4). Not load-bearing for correctness
+// under the normal catch-up path (nextScheduledEventTick's start/end
+// candidates already guarantee no single advanceContinuous call straddles a
+// DR boundary — see that function's comment), but implemented as a real
+// split rather than a single representative sample so a direct
+// advanceContinuous call spanning a whole DR interval (as this task's own
+// coarse≡fine tests do) stays exact regardless. Still O(hours spanned): at
+// most one interval per site, so each hour band splits into at most 3
+// pieces, never per-tick.
+function drSplit(seg: TodSegment, state: PowerState, siteId: SiteId | null): BillingSegment[] {
+  const interval = siteId === null ? undefined : state.drCurtailment.find((iv) => iv.siteId === siteId);
+  if (!interval) return [{ ...seg, curtailFraction: 0 }];
+
+  const activeStart = interval.startTick;
+  const activeEnd = interval.startTick + interval.durationTicks;
+  const overlapStart = Math.max(seg.startTick, activeStart);
+  const overlapEnd = Math.min(seg.endTick, activeEnd);
+  if (overlapEnd <= overlapStart) return [{ ...seg, curtailFraction: 0 }]; // no overlap with the DR window
+
+  const parts: BillingSegment[] = [];
+  if (overlapStart > seg.startTick) parts.push({ startTick: seg.startTick, endTick: overlapStart, multiplier: seg.multiplier, curtailFraction: 0 });
+  parts.push({ startTick: overlapStart, endTick: overlapEnd, multiplier: seg.multiplier, curtailFraction: interval.curtailFraction });
+  if (overlapEnd < seg.endTick) parts.push({ startTick: overlapEnd, endTick: seg.endTick, multiplier: seg.multiplier, curtailFraction: 0 });
+  return parts;
+}
+
+// Per-site billing segments: ToD hour-bands, each further split by that
+// site's DR window (drSplit). Facility draw doesn't call this — DR only
+// curtails PLACEMENT draw (task-B2.2-brief.md: "placement draw scales by
+// (1 − curtailFraction)"), never cooling equipment.
+function billingSegmentsForSite(fromTick: number, toTick: number, state: PowerState, siteId: SiteId | null): BillingSegment[] {
+  const result: BillingSegment[] = [];
+  for (const seg of todSegments(fromTick, toTick)) result.push(...drSplit(seg, state, siteId));
+  return result;
+}
+
 // Minimal shape read off ctx.selectors.topology's Row objects — deliberately
 // NOT topology.ts's own `Row` type: a domain reducer file may not import
 // another domain's file (global-constraints.md), only read it via
@@ -148,13 +217,38 @@ function jitterMultiplier(seed: string, placementId: PlacementId): number {
 
 // Pattern step × maxDrawMW (via contracts' own frozen selector, which
 // deliberately omits jitter, task-T4.1-brief.md) × this placement's fixed
-// jitter × the surge multiplier if `surging`. The one function both tick()
-// and advanceContinuous() route every placement's instantaneous draw
-// through, so the two stay provably in lockstep for the same inputs.
-function placementDrawMW(ctx: TickContext, placementId: PlacementId, tick: number, surging: boolean): number {
+// jitter — no surge, no DR curtailment. The "would have run" baseline both
+// placementDrawMW below and the DR avoided-energy math (computeAvoidedMWh)
+// build on, so the two stay provably in lockstep for the same inputs
+// (task-B2.2-brief.md: "same exact-aggregate math as billing").
+function baseDrawMW(ctx: TickContext, placementId: PlacementId, tick: number): number {
   const base = ctx.selectors.contracts.selectPlacementDrawMW(ctx.prevState, placementId, tick);
   const jitter = jitterMultiplier(ctx.prevState.meta.seed, placementId);
-  return base * jitter * (surging ? SURGE_MULTIPLIER : 1);
+  return base * jitter;
+}
+
+// §3.4 demand response: the active interval's curtailFraction for `siteId`
+// at `tick`, or 0 if none is active. `state.drCurtailment` holds at most one
+// entry per site (see PowerState's own comment), so this is a short scan,
+// never a hot loop over history. A null siteId (defensive — a placement
+// whose rack can't be resolved to a site) never curtails.
+function drCurtailmentFractionAt(state: PowerState, siteId: SiteId | null, tick: number): number {
+  if (siteId === null) return 0;
+  const interval = state.drCurtailment.find((iv) => iv.siteId === siteId);
+  if (!interval) return 0;
+  const active = tick >= interval.startTick && tick < interval.startTick + interval.durationTicks;
+  return active ? interval.curtailFraction : 0;
+}
+
+// baseDrawMW × the surge multiplier if `surging` × (1 − DR curtailFraction
+// if an interval is active for this placement's site at `tick`). The one
+// function both tick() and advanceContinuous() route every placement's
+// instantaneous draw through, so the two stay provably in lockstep for the
+// same inputs.
+function placementDrawMW(state: PowerState, ctx: TickContext, placementId: PlacementId, siteId: SiteId | null, tick: number, surging: boolean): number {
+  const raw = baseDrawMW(ctx, placementId, tick);
+  const curtailment = drCurtailmentFractionAt(state, siteId, tick);
+  return raw * (surging ? SURGE_MULTIPLIER : 1) * (1 - curtailment);
 }
 
 // A row's currently-drawable placement ids: occupied slots -> online racks
@@ -175,6 +269,14 @@ function rowPlacements(ctx: TickContext, row: RowLike): PlacementId[] {
   return ids;
 }
 
+// A row's site, via topology's frozen selectRoomForRow/selectSiteForRoom —
+// power.ts's own selectRowById/selectRoomIdsForSite (selectors/power.ts)
+// don't expose this specific hop, and topology's own frozen list already
+// covers it, so no new selector is needed.
+function siteOfRow(ctx: TickContext, row: RowLike): SiteId | null {
+  return ctx.selectors.topology.selectSiteForRoom(ctx.prevState, row.roomId);
+}
+
 function breakerTrippedIncident(ctx: TickContext, siteId: SiteId, rowId: RowId): DomainEvent {
   return { kind: 'incident.recorded', siteId, incidentKind: 'breaker.tripped', severity: 'warn', refId: rowId, atTick: ctx.tick };
 }
@@ -185,6 +287,102 @@ function brownoutIncident(ctx: TickContext, siteId: SiteId): DomainEvent {
 
 function brownoutResolvedIncident(siteId: SiteId): DomainEvent {
   return { kind: 'incident.resolved', incidentKind: 'power.brownout', refId: siteId };
+}
+
+// ============================================================================
+// Demand response scheduling + payment (task-B2.2-brief.md, §3.4)
+// ============================================================================
+
+// Decorrelates a second [0, 1) draw from `roll` without a second hashRoll
+// call — keeps interval scheduling to exactly the one specified call
+// (hashRoll(seed, siteId, 'dr-schedule', epoch)) while still needing two
+// independent-looking numbers (start offset, duration). Pure fractional-part
+// trick: multiplying by a large prime and dropping the integer part
+// decorrelates from the original value without any extra entropy source.
+function secondaryRoll(roll: number): number {
+  const scaled = roll * 999_983;
+  return scaled - Math.floor(scaled);
+}
+
+// Deterministically schedules the NEXT interval for `siteId`, generated at
+// `schedulingTick` (either the first tick() call that ever sees this site
+// with no DR history, or the exact tick the previous interval ends —
+// tick()'s DR housekeeping below is the only caller). `startTick` is always
+// >= schedulingTick + minLeadTicks (the telegraph guarantee — task-B2.2-
+// brief.md: "≥1h telegraphed; stored ahead so UI can warn"), and always <
+// schedulingTick + meanIntervalTicks, so the mean start-to-start gap across
+// many intervals is meanIntervalTicks. Because a site only ever has its
+// NEXT interval scheduled once the current one has fully ended (or, at
+// bootstrap, none yet exists), successive intervals never overlap by
+// construction — no explicit overlap check is needed.
+function scheduleNextDrInterval(seed: string, siteId: SiteId, schedulingTick: number): DrInterval {
+  const { meanIntervalTicks, minLeadTicks, durationTicks, curtailFraction, paymentCentsPerMWhAvoided } = BALANCE.dr;
+  const roll = hashRoll(seed, siteId, 'dr-schedule', schedulingTick);
+
+  const startTick = schedulingTick + minLeadTicks + Math.floor(roll * (meanIntervalTicks - minLeadTicks));
+  const duration = durationTicks.min + Math.floor(secondaryRoll(roll) * (durationTicks.max - durationTicks.min));
+
+  return {
+    id: `dr-${siteId}-${String(schedulingTick)}`,
+    siteId,
+    startTick,
+    durationTicks: duration,
+    curtailFraction,
+    paymentCentsPerMWhAvoided,
+  };
+}
+
+// Sum of UNCURTAILED ("would have run") placement draw at this site over
+// [interval.startTick, interval.startTick + interval.durationTicks), in
+// MW-ticks — same cycles + remainder exact-aggregate technique as
+// advanceContinuous's own billing loop below (task-B2.2-brief.md: "same
+// exact-aggregate math as billing"). Steady-state assumption: the
+// placement/rack/row set and each row's trip status are read once from
+// ctx.prevState and from `state.rowDraw` (as of the interval's END, when
+// this is called) and held fixed for the whole interval — the identical
+// simplification advanceContinuous's own file-level comment documents for
+// a jump of arbitrary length; a DR interval is capped at 7200 ticks (2h),
+// far short of anything that would make the assumption suspect.
+function avoidedMWTicksForSite(state: PowerState, ctx: TickContext, interval: DrInterval): number {
+  const { startTick } = interval;
+  const totalTicks = interval.durationTicks;
+  let totalRawMWTicks = 0;
+
+  for (const placement of ctx.selectors.contracts.selectActivePlacements(ctx.prevState)) {
+    if (placement.suspended) continue;
+    const rack = ctx.selectors.assets.selectRack(ctx.prevState, placement.rackId);
+    if (!rack || !rack.online || rack.location.kind !== 'slot') continue;
+    const row = ctx.selectors.topology.selectRowForSlot(ctx.prevState, rack.location.slotId);
+    if (!row) continue;
+    if (ctx.selectors.topology.selectSiteForRoom(ctx.prevState, row.roomId) !== interval.siteId) continue;
+    if (state.rowDraw[row.id]?.breakerTripped) continue; // tripped for the whole interval — drew 0 either way
+
+    let oneCycleMW = 0;
+    for (let i = 0; i < PATTERN_CYCLE_TICKS; i++) {
+      oneCycleMW += baseDrawMW(ctx, placement.id, startTick + i);
+    }
+
+    const fullCycles = Math.floor(totalTicks / PATTERN_CYCLE_TICKS);
+    const remainderTicks = totalTicks % PATTERN_CYCLE_TICKS;
+    let remainderMW = 0;
+    for (let i = 0; i < remainderTicks; i++) {
+      remainderMW += baseDrawMW(ctx, placement.id, startTick + i);
+    }
+
+    totalRawMWTicks += oneCycleMW * fullCycles + remainderMW;
+  }
+
+  return totalRawMWTicks * interval.curtailFraction;
+}
+
+// avoided MWh × paymentCentsPerMWhAvoided, rounded to the nearest cent
+// (economy.applyEvent credits event.amountCents verbatim as integer cents —
+// global-constraints.md's "integer cents" rule applies at the event
+// boundary, unlike energyBilledCents, which stays an unrounded running
+// total for exactness across many small additions).
+function drPaymentCents(state: PowerState, ctx: TickContext, interval: DrInterval): number {
+  const avoidedMWh = avoidedMWTicksForSite(state, ctx, interval) / 3600;
+  return Math.round(avoidedMWh * interval.paymentCentsPerMWhAvoided);
 }
 
 export const powerRealModule: DomainModule<PowerState> = {
@@ -205,6 +403,7 @@ export const powerRealModule: DomainModule<PowerState> = {
     const nextSurges: SurgeWindow[] = [];
     const existingSurgeByPlacement = new Map(state.surges.map((w) => [w.placementId, w] as const));
     const nextSiteBrownoutUntilTick: Record<SiteId, number> = { ...state.siteBrownoutUntilTick };
+    const nextDrCurtailment: DrInterval[] = [];
 
     let energyDeltaCents = 0;
     // Same rate for every row/facility this pass — they all bill for the
@@ -250,7 +449,7 @@ export const powerRealModule: DomainModule<PowerState> = {
             const startedAtTick = existing?.startedAtTick ?? ctx.tick;
             const surging = ctx.tick - startedAtTick < SURGE_DURATION_TICKS;
             nextSurges.push({ placementId, startedAtTick });
-            rowMW += placementDrawMW(ctx, placementId, ctx.tick, surging);
+            rowMW += placementDrawMW(state, ctx, placementId, siteId, ctx.tick, surging);
           }
 
           const breakerTripped = rowMW > row.breakerLimitMW;
@@ -298,6 +497,26 @@ export const powerRealModule: DomainModule<PowerState> = {
           nextSiteBrownoutUntilTick[siteId] = 0;
         }
       }
+
+      // §3.4 demand response scheduling/payment (task-B2.2-brief.md).
+      // Invariant: at most one entry per site in state.drCurtailment (see
+      // PowerState's own comment) — either this site has none yet (never
+      // seen before this exact tick() call: bootstrap its first interval),
+      // or it has exactly one, which is either still pending/active (carry
+      // forward unchanged) or has just ended THIS tick (pay for the avoided
+      // energy, then immediately schedule the next one in the same pass —
+      // no tick where the site has zero scheduled intervals, so the
+      // telegraph guarantee never has a gap).
+      const existingInterval = state.drCurtailment.find((iv) => iv.siteId === siteId);
+      if (!existingInterval) {
+        nextDrCurtailment.push(scheduleNextDrInterval(ctx.prevState.meta.seed, siteId, ctx.tick));
+      } else if (ctx.tick >= existingInterval.startTick + existingInterval.durationTicks) {
+        const amountCents = drPaymentCents(state, ctx, existingInterval);
+        events.push({ kind: 'economy.drPaymentEarned', siteId, amountCents });
+        nextDrCurtailment.push(scheduleNextDrInterval(ctx.prevState.meta.seed, siteId, ctx.tick));
+      } else {
+        nextDrCurtailment.push(existingInterval);
+      }
     }
 
     const nextState: PowerState = {
@@ -306,7 +525,7 @@ export const powerRealModule: DomainModule<PowerState> = {
       siteBrownoutUntilTick: nextSiteBrownoutUntilTick,
       surges: nextSurges,
       energyBilledCents: state.energyBilledCents + energyDeltaCents,
-      drCurtailment: [],
+      drCurtailment: nextDrCurtailment,
     };
     return { state: nextState, events };
   },
@@ -327,10 +546,11 @@ export const powerRealModule: DomainModule<PowerState> = {
     const row = ctx.selectors.power.selectRowById(ctx.prevState, rowId);
     if (!row) return { state, events: [] };
 
+    const siteId = siteOfRow(ctx, row);
     const restarting = rowPlacements(ctx, row);
     let projectedMW = 0;
     for (const placementId of restarting) {
-      projectedMW += placementDrawMW(ctx, placementId, ctx.tick, true); // every placement restarts surging together
+      projectedMW += placementDrawMW(state, ctx, placementId, siteId, ctx.tick, true); // every placement restarts surging together
     }
 
     if (projectedMW > row.breakerLimitMW) {
@@ -373,13 +593,14 @@ export const powerRealModule: DomainModule<PowerState> = {
     const current = state.rowDraw[row.id];
     if (!current) return { state, events: [] };
 
+    const siteId = siteOfRow(ctx, row);
     let rackMW = 0;
     for (const placement of ctx.selectors.contracts.selectPlacementsForRack(ctx.prevState, event.rackId)) {
       if (placement.suspended) continue;
       const isSurging = state.surges.some(
         (w) => w.placementId === placement.id && ctx.tick - w.startedAtTick < SURGE_DURATION_TICKS,
       );
-      rackMW += placementDrawMW(ctx, placement.id, ctx.tick, isSurging);
+      rackMW += placementDrawMW(state, ctx, placement.id, siteId, ctx.tick, isSurging);
     }
     if (rackMW <= 0) return { state, events: [] };
 
@@ -388,14 +609,44 @@ export const powerRealModule: DomainModule<PowerState> = {
     return { state: { ...state, rowDraw: nextRowDraw }, events: [] };
   },
 
-  // Earliest of: any surge window's 5-tick expiry, or any active brownout's
-  // expiry — the next tick something in this domain's state actually
-  // changes on its own (task-T2.2-brief.md).
+  // Earliest of: any surge window's 5-tick expiry, any active brownout's
+  // expiry, or any DR interval's END — the next tick something in this
+  // domain's state actually changes on its own (task-T2.2-brief.md; DR
+  // added task-B2.2-brief.md). Uses the same dueTick+1 convention as
+  // contracts.ts's own nextScheduledEventTick (see that file's comment for
+  // the full rationale): catchup.ts's event-jump loop calls tick() with
+  // ctx.tick = toTick − 1, so returning the boundary verbatim would land
+  // tick() one tick short of it actually firing.
+  //
+  // Deliberately does NOT also report an interval's startTick (deviates
+  // from the brief's literal "start AND end" — see task-B2.2-report.md for
+  // the full writeup): this domain's own nextScheduledEventTick(state) has
+  // no "now" parameter, so it can only ever return ONE global minimum
+  // across every candidate it can derive. If it derived BOTH
+  // startTick+1 and startTick+durationTicks+1 from the SAME still-present
+  // interval, then once catch-up's `from` has advanced past startTick+1,
+  // Math.min(...) STILL returns the (now-stale, <= from) startTick+1 —
+  // start is structurally always < end, so it always wins the internal
+  // min — and catchup.ts's caller (`t > from ? t : Infinity`) discards this
+  // domain's ENTIRE contribution for that round, silently masking the
+  // still-pending end candidate for the interval's whole active duration.
+  // Verified experimentally: a real catchUp() over a span containing a full
+  // DR interval never called tick() at its endTick at all, continuously
+  // draining straight through it — the payment never fired. Omitting start
+  // costs nothing observable: billingSegmentsForSite/drSplit below already
+  // split ANY [fromTick, toTick) span exactly around a DR window without
+  // needing a forced stop at its start (unlike the end, no discrete state
+  // transition happens there — the interval was already inserted into
+  // state at SCHEDULING time), and a UI still sees the interval the moment
+  // it's scheduled via selectDrIntervals, independent of this function.
   nextScheduledEventTick(state) {
     const candidates: number[] = [];
     for (const window of state.surges) candidates.push(window.startedAtTick + SURGE_DURATION_TICKS);
     for (const until of Object.values(state.siteBrownoutUntilTick)) {
       if (until > 0) candidates.push(until);
+    }
+    for (const interval of state.drCurtailment) {
+      candidates.push(interval.startTick + interval.durationTicks + 1);
     }
     return candidates.length === 0 ? null : Math.min(...candidates);
   },
@@ -422,11 +673,6 @@ export const powerRealModule: DomainModule<PowerState> = {
     if (toTick <= fromTick) return state;
     let energyDeltaCents = 0;
 
-    // O(hours spanned) segments, shared by every placement and every
-    // facility below — never O(ticks), so a 72h jump costs ~72 segments
-    // regardless of how many placements/rooms exist (catchup-perf gate).
-    const segments = todSegments(fromTick, toTick);
-
     for (const placement of ctx.selectors.contracts.selectActivePlacements(ctx.prevState)) {
       if (placement.suspended) continue;
       const rack = ctx.selectors.assets.selectRack(ctx.prevState, placement.rackId);
@@ -436,13 +682,19 @@ export const powerRealModule: DomainModule<PowerState> = {
       if (state.rowDraw[row.id]?.breakerTripped) continue; // tripped for the whole jump — draws 0
 
       // The placement's draw is 60-tick periodic (pattern × fixed jitter,
-      // never surging mid-jump) — any 60 consecutive ticks sum to the same
-      // total regardless of phase, so this one-cycle profile is computed
-      // once per placement, not once per segment.
+      // never surging or DR-curtailed mid-cycle-sum — that's layered in per
+      // segment below via billingSegmentsForSite) — any 60 consecutive ticks
+      // sum to the same total regardless of phase, so this one-cycle
+      // profile is computed once per placement, not once per segment.
       let oneCycleMW = 0;
       for (let i = 0; i < PATTERN_CYCLE_TICKS; i++) {
-        oneCycleMW += placementDrawMW(ctx, placement.id, fromTick + i, false);
+        oneCycleMW += baseDrawMW(ctx, placement.id, fromTick + i);
       }
+
+      // Per-site: ToD hour-bands further split by this site's (at most one)
+      // DR window (task-B2.2-brief.md) — O(hours spanned), never O(ticks).
+      const siteId = ctx.selectors.topology.selectSiteForRoom(ctx.prevState, row.roomId);
+      const segments = billingSegmentsForSite(fromTick, toTick, state, siteId);
 
       for (const segment of segments) {
         const segmentTicks = segment.endTick - segment.startTick;
@@ -450,21 +702,24 @@ export const powerRealModule: DomainModule<PowerState> = {
         const remainderTicks = segmentTicks % PATTERN_CYCLE_TICKS;
         let remainderMW = 0;
         for (let i = 0; i < remainderTicks; i++) {
-          remainderMW += placementDrawMW(ctx, placement.id, segment.startTick + i, false);
+          remainderMW += baseDrawMW(ctx, placement.id, segment.startTick + i);
         }
-        const segmentMW = oneCycleMW * fullCycles + remainderMW;
+        const segmentMW = (oneCycleMW * fullCycles + remainderMW) * (1 - segment.curtailFraction);
         energyDeltaCents += (segmentMW * BALANCE.powerRateCentsPerMWh * segment.multiplier) / 3600;
       }
     }
 
     // Facility draw is constant for the whole jump (no cooling-unit online/
     // offline transition modeled mid-jump) — no cycle math needed, just the
-    // per-segment rate × segment length.
+    // per-segment rate × segment length. DR never curtails facility draw
+    // (task-B2.2-brief.md: placement draw only), so this stays on the plain
+    // ToD-only segments, shared across every site/room.
+    const facilitySegments = todSegments(fromTick, toTick);
     for (const siteId of ctx.selectors.topology.selectAllSiteIds(ctx.prevState)) {
       for (const roomId of ctx.selectors.power.selectRoomIdsForSite(ctx.prevState, siteId)) {
         const facilityMW = ctx.selectors.assets.selectCoolingCapacityMW(ctx.prevState, roomId);
         if (facilityMW === 0) continue;
-        for (const segment of segments) {
+        for (const segment of facilitySegments) {
           const segmentTicks = segment.endTick - segment.startTick;
           energyDeltaCents += (facilityMW * BALANCE.powerRateCentsPerMWh * segment.multiplier * segmentTicks) / 3600;
         }

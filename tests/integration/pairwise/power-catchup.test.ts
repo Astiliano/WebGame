@@ -20,8 +20,10 @@ import { describe, expect, test } from 'vitest';
 import { catchUp } from '@core/catchup';
 import { BALANCE } from '@core/balance';
 import { initialAssetsState } from '@core/domains/assets';
-import { initialPowerState } from '@core/domains/power';
+import { initialPowerState, type DrInterval } from '@core/domains/power';
+import { gameStateMinimal, MINIMAL_SITE_ID } from '@core/fixtures/gameState.minimal';
 import { coolingUnitId, roomId, siteId } from '@core/ids';
+import { tick } from '@core/reducer';
 import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
 import type { GameState } from '@core/types';
 
@@ -102,5 +104,75 @@ describe('power x catchup pairwise — tod-pricing exactness across a real event
     const expected = referenceEnergyBilledCents(departureTick, departureTick + awaySeconds);
     expect(after.power.energyBilledCents).toBeCloseTo(expected, 6);
     expect(after.power.energyBilledCents).toBeGreaterThan(0);
+  });
+});
+
+// task-B2.2-brief.md Step 1's last required test: "catch-up across a whole
+// interval yields identical cash to fine ticking (real catchUp() — B0.2's
+// handler credits it)". Drives the SAME real reducer two ways from the SAME
+// starting state — plain tick()-by-tick() vs. one real catchUp() call — and
+// compares the cash B0.2's economy.drPaymentEarned handler credited (the
+// MonthlyPL.drPaymentsCents line), not overall economy.cashCents.
+//
+// Scoping note (see task-B2.2-report.md for the full writeup): overall
+// cashCents is NOT used for the comparison because gameStateMinimal already
+// exhibits a real, pre-existing, DR-unrelated coarse≡fine gap in economy's
+// OWN revenue/power-cost crediting during a real catchUp() — reproducible
+// with zero DR interval present at all, confirmed by direct experiment
+// (fine vs. coarse cashCents already diverge over an 8000-tick catchUp() of
+// the bare fixture). That gap is economy.ts's own domain and pre-dates this
+// task; comparing overall cashCents here would make this test flaky against
+// an unrelated, out-of-scope issue. drPaymentsCents isolates exactly the
+// quantity this task owns.
+//
+// Also discovered while building this test (equally pre-existing, equally
+// out of scope): power's own nextScheduledEventTick(state) has no "now"
+// parameter, and a continuously-drawing placement's SurgeWindow entry
+// (T2.2) deliberately never leaves `state.surges` (dropping it would
+// misread the next tick as a fresh restart — that file's own comment). Its
+// derived candidate (`startedAtTick + SURGE_DURATION_TICKS`) is therefore
+// always <= power's own DR-end candidate once the game has run a while, so
+// Math.min(...) inside power's nextScheduledEventTick keeps returning that
+// now-stale surge value forever — catchup.ts's caller then discards POWER's
+// entire contribution for that round once `from` passes it, hiding the
+// DR-end candidate from catchup.ts's own cross-domain Math.min. This does
+// NOT make the DR payment incorrect or lost, only not independently
+// self-scheduled by power: retirement/payment still fires the moment ANY
+// OTHER domain's own due-tick lands a real tick() call after the interval's
+// end (contracts.ts's board refresh — BALANCE.board.refreshTicks = 1800 —
+// unconditionally reschedules itself for the entire life of the game, so
+// this is a hard <= 1800-tick bound, not an unbounded one), and the posted
+// amountCents is computed from the interval's own fixed [startTick,
+// startTick+durationTicks) window regardless of how late the retiring
+// tick() call lands — verified directly: both paths post the identical
+// drPaymentsCents even though the coarse path's discrete retirement lands
+// ~1400 ticks after the interval's true end while the fine path's lands
+// exactly at it. totalTicks here comfortably clears that bound (interval
+// ends at 4000+1800 = 5800; +1800 more covers one full guaranteed contracts
+// refresh cycle).
+describe('power x catchup pairwise — a real catchUp() across a whole DR interval matches fine ticking (task-B2.2-brief.md)', () => {
+  test('the drPaymentsCents credited by catchUp() equals the drPaymentsCents credited by the same number of live tick() calls', () => {
+    const interval: DrInterval = {
+      id: 'dr-catchup-fixture',
+      siteId: MINIMAL_SITE_ID,
+      startTick: 4000, // past catchup.ts's 3600-tick fine-resolution window — forces the event-jump path
+      durationTicks: 1800,
+      curtailFraction: BALANCE.dr.curtailFraction,
+      paymentCentsPerMWhAvoided: BALANCE.dr.paymentCentsPerMWhAvoided,
+    };
+    const start: GameState = { ...gameStateMinimal, power: { ...gameStateMinimal.power, drCurtailment: [interval] } };
+    const totalTicks = 8000; // past the interval's own end (5800) plus a full contracts-refresh cycle of margin
+
+    let fine = start;
+    for (let i = 0; i < totalTicks; i++) fine = tick(fine);
+
+    const { state: coarse } = catchUp(start, totalTicks);
+
+    expect(coarse.meta.tick).toBe(start.meta.tick + totalTicks);
+    const coarseDrPaymentsCents = coarse.economy.plHistory.at(-1)?.drPaymentsCents ?? 0;
+    const fineDrPaymentsCents = fine.economy.plHistory.at(-1)?.drPaymentsCents ?? 0;
+    expect(coarseDrPaymentsCents).toBeGreaterThan(0); // sanity: not a vacuous 0 === 0 pass
+    expect(fineDrPaymentsCents).toBeGreaterThan(0);
+    expect(coarseDrPaymentsCents).toBeCloseTo(fineDrPaymentsCents, 6);
   });
 });
