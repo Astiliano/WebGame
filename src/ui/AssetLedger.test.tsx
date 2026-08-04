@@ -78,6 +78,29 @@ describe('AssetLedger columns', () => {
     expect(bookValue.className).toContain('vg-mono');
     expect(bookValue.textContent).toBe('$4000.00'); // purchaseCents 800_000 * 0.5 (currentGen book value) = 400_000c
   });
+
+  // Same fix as RoomTable (task-I7-brief.md finding, applied here on review):
+  // condition decays via a continuous per-tick float subtraction (assets.ts),
+  // so raw values pick up floating-point noise — 99.99999061018525% was
+  // observed live on the deployed site. Rendered to 1 decimal place, not the
+  // raw float.
+  it('formats rack and cooling condition to 1 decimal place, not the raw float', () => {
+    const rackWithFloatNoise = { ...assetsRealisticFixture.racks[RACK_AC1_1], condition: 99.99999061018525 };
+    const coolingWithFloatNoise = { ...assetsRealisticFixture.coolingUnits[COOLING_UNIT_1], condition: 84.30000000000001 };
+    createStore(buildTestState({
+      topology: realisticTopologyFixture,
+      assets: {
+        ...assetsRealisticFixture,
+        racks: { ...assetsRealisticFixture.racks, [RACK_AC1_1]: rackWithFloatNoise },
+        coolingUnits: { ...assetsRealisticFixture.coolingUnits, [COOLING_UNIT_1]: coolingWithFloatNoise },
+      },
+    }));
+    render(<AssetLedger viewportHeightPx={480} />);
+
+    expect(screen.getByTestId(`asset-condition-${RACK_AC1_1}`).textContent).toBe('100.0%');
+    expect(screen.getByTestId(`asset-condition-${RACK_AC1_1}`).textContent).not.toContain('99.99999061018525');
+    expect(screen.getByTestId(`asset-condition-${COOLING_UNIT_1}`).textContent).toBe('84.3%');
+  });
 });
 
 describe('AssetLedger bulk actions', () => {
@@ -171,7 +194,7 @@ describe('AssetLedger asset scope (racks + cooling + tools)', () => {
 
     const row = screen.getByTestId(`asset-row-${COOLING_UNIT_1}`);
     expect(row.textContent).toContain('8MW');
-    expect(screen.getByTestId(`asset-condition-${COOLING_UNIT_1}`).textContent).toBe('90%');
+    expect(screen.getByTestId(`asset-condition-${COOLING_UNIT_1}`).textContent).toBe('90.0%');
     expect(screen.getByTestId(`asset-age-${COOLING_UNIT_1}`).textContent).toBe('—');
     expect(screen.getByTestId(`asset-book-value-${COOLING_UNIT_1}`).textContent).toBe('—');
   });

@@ -8,6 +8,13 @@
 // dispatchable for racks AND cooling units (the domain fully supports
 // cooling repair — see bulkRepair below); only Resell has no cooling
 // equivalent.
+// Condition is rendered via .toFixed(1) (task-I7-brief.md finding,
+// applied here too on review): condition decays by a continuous
+// per-tick float subtraction (assets.ts), so raw values accumulate
+// floating-point noise (99.99999061018525% observed live on
+// RoomTable's identical, since-fixed bug) — 1 decimal place is the
+// real precision this number means anything at, not a display bug
+// tolerance.
 // Hand-rolled virtualization — fixed row height + a scroll-offset slice,
 // no dependency (windowing libraries weigh more than the 200KB total
 // bundle budget affords, same rationale as the hand-rolled canvas
@@ -297,7 +304,7 @@ export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: num
                   <td>{row.id}</td>
                   <td>{row.label}</td>
                   <td class={row.visualState ? `vg-state-${row.visualState}` : undefined} data-testid={`asset-condition-${row.id}`}>
-                    {row.condition === null ? '—' : `${String(row.condition)}%`}
+                    {row.condition === null ? '—' : `${row.condition.toFixed(1)}%`}
                   </td>
                   <td class="vg-mono" data-testid={`asset-age-${row.id}`}>
                     {row.ageTicks ?? '—'}
