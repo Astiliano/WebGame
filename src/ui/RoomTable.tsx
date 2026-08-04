@@ -17,10 +17,11 @@ import { useCallback } from 'preact/hooks';
 import { BALANCE } from '@core/balance';
 import type { CoolingUnit, Rack } from '@core/domains/assets';
 import type { Incident } from '@core/domains/incidents';
-import type { Row, Slot } from '@core/domains/topology';
+import type { Room, Row, Slot } from '@core/domains/topology';
 import type { WorkOrder } from '@core/domains/workforce';
 import type { IncidentId, RoomId, SiteId } from '@core/ids';
 import { selectRack } from '@core/selectors/assets';
+import { selectBuildForTarget, selectBuildProgress } from '@core/selectors/construction';
 import { selectActiveIncidents } from '@core/selectors/incidents';
 import { selectBreakerTripped, selectRowITDraw } from '@core/selectors/power';
 import { selectRowsInRoom, selectSiteForRoom, selectSlotsForRow } from '@core/selectors/topology';
@@ -28,7 +29,7 @@ import { selectWarningsEnabled } from '@core/selectors/verdigris';
 import { selectQueueForSite } from '@core/selectors/workforce';
 import type { GameState } from '@core/types';
 import { assetVisualState } from '@scene/renderer';
-import { coolingUnitLabel, rackLabel, slotLabel, workOrderKindLabel } from './format';
+import { buildProgressLabel, coolingUnitLabel, rackLabel, roomLabel, slotLabel, workOrderKindLabel } from './format';
 import { onActivateKey } from './keyboardActivation';
 import { useGameSelector, useGameStore } from './store/GameStore';
 
@@ -55,6 +56,12 @@ interface CoolingRow {
 
 interface RoomTableData {
   siteId: SiteId | null;
+  room: Room | null;
+  // null unless room.status === 'underConstruction' AND its Build has
+  // already been created (construction.ts's Build creation is itself a
+  // next-tick poll — task-B3.1-brief.md — so this can briefly be null right
+  // after room.build, before the poll runs).
+  buildProgress: number | null;
   rows: RowData[];
   coolingUnits: CoolingRow[];
   storageRacks: Rack[];
@@ -67,8 +74,15 @@ function byId<T extends { id: string }>(a: T, b: T): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
+function selectRoomBuildProgress(s: GameState, room: Room | null): number | null {
+  if (room?.status !== 'underConstruction') return null;
+  const build = selectBuildForTarget(s, room.id);
+  return build ? selectBuildProgress(s, build.id) : null;
+}
+
 function selectRoomTableData(s: GameState, roomId: RoomId): RoomTableData {
   const siteId = selectSiteForRoom(s, roomId);
+  const room = s.topology.rooms[roomId] ?? null;
 
   const rows: RowData[] = selectRowsInRoom(s, roomId).map((row) => ({
     row,
@@ -95,8 +109,9 @@ function selectRoomTableData(s: GameState, roomId: RoomId): RoomTableData {
   const workOrders = siteId === null ? [] : selectQueueForSite(s, siteId);
   const signalsEnabled = siteId === null ? false : selectWarningsEnabled(s, siteId);
   const activeIncidents = selectActiveIncidents(s, s.meta.tick);
+  const buildProgress = selectRoomBuildProgress(s, room);
 
-  return { siteId, rows, coolingUnits, storageRacks, workOrders, signalsEnabled, activeIncidents };
+  return { siteId, room, buildProgress, rows, coolingUnits, storageRacks, workOrders, signalsEnabled, activeIncidents };
 }
 
 function isHazardous(state: ReturnType<typeof assetVisualState>): boolean {
@@ -174,6 +189,23 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
         </tr>
       </thead>
       <tbody>
+        {/* task-B6.2-brief.md: the room-level build-progress row — the
+            table-view equivalent of Scene view's single 'construction'
+            SceneEntity (scene/renderer.ts's buildScene). Only rendered
+            while buildProgress is non-null (room really is underConstruction
+            AND its Build has already been created — see selectRoomBuildProgress's
+            comment for why that second condition can briefly be false). */}
+        {data.room !== null && data.buildProgress !== null && (
+          <tr data-testid="table-room-construction">
+            <th scope="row">Room</th>
+            <td>{roomLabel(data.room)}</td>
+            <td class="vg-state-offline">Under construction</td>
+            <td class="vg-mono" data-testid="room-build-progress">
+              {buildProgressLabel(data.buildProgress)}
+            </td>
+            <td />
+          </tr>
+        )}
         {data.rows.map(({ row, itDrawMW, breakerTripped, slots }) => (
           <Fragment key={row.id}>
             <tr data-testid={`table-row-${row.id}`}>

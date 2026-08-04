@@ -13,6 +13,7 @@
 // to target; only visible copy is graded here.
 import { describe, expect, it } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/preact';
+import { SITE_PDX_1 } from '@core/domains/__fixtures__/topology.realistic';
 import { gameStateMidgame } from '@core/fixtures/gameState.midgame';
 import type { GameState } from '@core/types';
 import { createStore } from './store/GameStore';
@@ -102,6 +103,26 @@ describe('no-machine-IDs gate', () => {
     fireEvent.click(screen.getByTestId('nav-asset-ledger'));
     fireEvent.click(screen.getByTestId('asset-ledger-view-refresh-queue'));
     expect(screen.getByTestId('asset-ledger-view-refresh-queue')).toBeTruthy(); // precondition: the tab rendered at all
+    expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
+  });
+
+  // task-B6.2-brief.md: the new RoomAcquisitionDialog — both the
+  // compare (Lease/Buy/Build) step and the Build-only crew-assignment step.
+  it('the room acquisition dialog (compare step) shows no machine ids', () => {
+    createStore(gameStateMidgame);
+    const { container } = render(<App />);
+    fireEvent.click(screen.getByTestId(`add-room-${SITE_PDX_1}`));
+    expect(screen.getByRole('dialog', { name: 'Acquire a room' })).toBeTruthy();
+    expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
+  });
+
+  it('the room acquisition dialog (crew-assignment step, after Build) shows no machine ids', () => {
+    createStore(gameStateMidgame);
+    const { container } = render(<App />);
+    fireEvent.click(screen.getByTestId(`add-room-${SITE_PDX_1}`));
+    fireEvent.click(screen.getByTestId('acquire-option-build'));
+    fireEvent.click(screen.getByTestId('acquire-confirm'));
+    expect(screen.getByRole('dialog', { name: 'Assign construction crew' })).toBeTruthy();
     expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
   });
 });

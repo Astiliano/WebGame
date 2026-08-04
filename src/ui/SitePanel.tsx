@@ -6,6 +6,7 @@
 // room. Clicking a destination link swaps App's center-stage content away
 // from Scene/Table entirely (I3 — these were dead `aria-disabled` links
 // through task T6.7, since App had nowhere to route them to yet).
+import { useState } from 'preact/hooks';
 import type { RoomId, SiteId } from '@core/ids';
 import type { Room } from '@core/domains/topology';
 import { selectAllSiteIds } from '@core/selectors/topology';
@@ -13,6 +14,7 @@ import type { GameState } from '@core/types';
 import { playUiClick } from '@audio/sfx';
 import { roomLabel } from './format';
 import { onActivateKey } from './keyboardActivation';
+import { RoomAcquisitionDialog } from './RoomAcquisitionDialog';
 import { useGameSelector } from './store/GameStore';
 import type { CenterDestination } from './App';
 
@@ -48,6 +50,11 @@ export function SitePanel({
   const siteIds = useGameSelector(selectAllSiteIds);
   const sites = useGameSelector(selectSites);
   const rooms = useGameSelector(selectRooms);
+  // The room-acquisition dialog (task-B6.2-brief.md) — which site it's open
+  // for, or null when closed. Local to SitePanel rather than lifted to App:
+  // it's the one component that already owns the site list this dialog's
+  // entry point lives against, and no other component needs to know it's open.
+  const [acquiringSiteId, setAcquiringSiteId] = useState<SiteId | null>(null);
 
   const selectSite = (siteId: SiteId) => () => {
     playUiClick();
@@ -60,6 +67,13 @@ export function SitePanel({
   const selectDestination = (destination: CenterDestination) => () => {
     playUiClick();
     onSelectDestination(destination);
+  };
+  const openAddRoom = (siteId: SiteId) => () => {
+    playUiClick();
+    setAcquiringSiteId(siteId);
+  };
+  const closeAddRoom = (): void => {
+    setAcquiringSiteId(null);
   };
 
   return (
@@ -80,6 +94,15 @@ export function SitePanel({
                 onKeyDown={onActivateKey(selectSite(siteId))}
               >
                 {site.name}
+              </button>
+              <button
+                type="button"
+                class="vg-btn"
+                data-testid={`add-room-${siteId}`}
+                onClick={openAddRoom(siteId)}
+                onKeyDown={onActivateKey(openAddRoom(siteId))}
+              >
+                Add Room
               </button>
               <ul class="vg-room-tree">
                 {roomsForSite(rooms, siteId).map((room) => (
@@ -129,6 +152,7 @@ export function SitePanel({
           Settings
         </button>
       </div>
+      {acquiringSiteId !== null && <RoomAcquisitionDialog siteId={acquiringSiteId} onClose={closeAddRoom} />}
     </nav>
   );
 }

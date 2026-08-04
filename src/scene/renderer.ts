@@ -51,8 +51,41 @@ function byId<T extends { id: string }>(a: T, b: T): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
+// task-B6.2-brief.md: an underConstruction room has no rows/slots yet
+// (row.leaseOpen requires an 'active' room, topology.ts) — this single
+// placeholder entity is what buildScene emits instead, sized to roughly one
+// row's footprint, carrying its live build progress (selectBuildProgress)
+// so the generic progress-bar draw (drawProgressBar, below) renders it the
+// same way a repair/install work order's progress would, if one ever
+// populated `progress` on a rack/slot entity. selectBuildForTarget can
+// legitimately return null for a tick or two right after room.build (Build
+// creation is itself a next-tick poll, construction.ts) — no entity is
+// emitted for that brief window rather than fabricating a 0% one with no
+// real Build behind it.
+function buildConstructionEntity(s: GameState, targetRoomId: RoomId, bag: SelectorBag): SceneEntity | null {
+  const build = bag.construction.selectBuildForTarget(s, targetRoomId);
+  if (!build) return null;
+  return {
+    id: String(targetRoomId),
+    kind: 'construction',
+    x: 0,
+    y: 0,
+    w: COOLING_LANE_WIDTH + BALANCE.rowSlots * (SLOT_SIZE + SLOT_GAP),
+    h: ROW_HEIGHT,
+    state: 'ok',
+    progress: bag.construction.selectBuildProgress(s, build.id),
+  };
+}
+
 export function buildScene(s: GameState, roomId: RoomId, bag: SelectorBag): SceneEntity[] {
   const entities: SceneEntity[] = [];
+
+  const room = s.topology.rooms[roomId];
+  if (room?.status === 'underConstruction') {
+    const constructionEntity = buildConstructionEntity(s, roomId, bag);
+    if (constructionEntity) entities.push(constructionEntity);
+    return entities; // no rows/slots/cooling units can exist yet — nothing else to build
+  }
 
   const coolingUnits = Object.values(s.assets.coolingUnits)
     .filter((unit) => unit.roomId === roomId)
@@ -136,6 +169,7 @@ function drawEntity(ctx: CanvasRenderingContext2D, entity: SceneEntity): void {
     case 'rack':
     case 'slot':
     case 'row':
+    case 'construction':
       drawRackSlot(ctx, entity);
       break;
   }

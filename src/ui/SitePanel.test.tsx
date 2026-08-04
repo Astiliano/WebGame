@@ -80,4 +80,29 @@ describe('SitePanel', () => {
     expect(screen.getByTestId('nav-budget-panel').getAttribute('aria-current')).toBe('true');
     expect(screen.getByTestId('nav-asset-ledger').getAttribute('aria-current')).toBeNull();
   });
+
+  // task-B6.2-brief.md: SitePanel's add-room entry point opens the
+  // RoomAcquisitionDialog for that site.
+  describe('add-room entry point (task-B6.2-brief.md)', () => {
+    it('opens the RoomAcquisitionDialog for the clicked site, closed by default', () => {
+      createStore(buildTestState({ topology: realisticTopologyFixture }));
+      renderSitePanel({ activeSiteId: SITE_PDX_1 });
+
+      expect(screen.queryByRole('dialog')).toBeNull();
+
+      fireEvent.click(screen.getByTestId(`add-room-${SITE_PDX_1}`));
+      expect(screen.getByRole('dialog', { name: 'Acquire a room' })).toBeTruthy();
+    });
+
+    it('closes the dialog via its own Cancel control', () => {
+      createStore(buildTestState({ topology: realisticTopologyFixture }));
+      renderSitePanel({ activeSiteId: SITE_PDX_1 });
+
+      fireEvent.click(screen.getByTestId(`add-room-${SITE_PDX_1}`));
+      expect(screen.getByRole('dialog')).toBeTruthy();
+
+      fireEvent.click(screen.getByTestId('acquire-cancel'));
+      expect(screen.queryByRole('dialog')).toBeNull();
+    });
+  });
 });

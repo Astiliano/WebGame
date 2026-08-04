@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/preact';
+import { jobId, roomId } from '@core/ids';
+import type { WorkOrder } from '@core/domains/workforce';
 import {
   FIXTURE_JOB_INSTALL_ID,
   FIXTURE_JOB_MAINTENANCE_ID,
@@ -60,5 +62,29 @@ describe('WorkOrderPanel', () => {
     createStore(buildTestState());
     expect(() => render(<WorkOrderPanel siteId={FIXTURE_SITE_ID} />)).not.toThrow();
     expect(screen.queryAllByTestId(/^work-order-/)).toHaveLength(0);
+  });
+
+  // task-B6.2-brief.md: "construction orders visible in WorkOrderPanel" —
+  // verify only, per the brief (selectQueueForSite/workOrderKindLabel
+  // already handle 'construction'-kind orders like any other WorkOrder
+  // payload kind; no WorkOrderPanel.tsx code change was needed for this).
+  it('shows a construction work order like any other, labeled "Construction"', () => {
+    const constructionOrder: WorkOrder = {
+      id: jobId('job-construction-visibility-test'),
+      siteId: FIXTURE_SITE_ID,
+      payload: { kind: 'construction', targetKind: 'room', targetId: roomId('room-under-construction') },
+      priorityBand: 1,
+      claimedBy: null,
+      progressTicks: 0,
+      requiredTicks: 0,
+      spendAuth: 'notRequired',
+      dueAtTick: null,
+      spendRequestedAtTick: null,
+    };
+    createStore(buildTestState({ workforce: { ...workforceRealisticFixture, queue: [constructionOrder] } }));
+    render(<WorkOrderPanel siteId={FIXTURE_SITE_ID} />);
+
+    expect(screen.getByTestId(`work-order-${constructionOrder.id}`).textContent).toContain('Construction');
+    expect(screen.getByTestId(`work-order-spendauth-${constructionOrder.id}`).textContent).toBe('No authorization needed');
   });
 });

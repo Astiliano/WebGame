@@ -23,7 +23,7 @@ import type { Room, Row } from '@core/domains/topology';
 import type { WorkOrder, WorkOrderPayload } from '@core/domains/workforce';
 import type { ContractId, CoolingUnitId, RackId, RoomId, RowId, SlotId } from '@core/ids';
 import { selectSlotsForRow } from '@core/selectors/topology';
-import { TICKS_PER_DAY, TICKS_PER_HOUR } from '@core/sim-time';
+import { TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MINUTE } from '@core/sim-time';
 import type { GameState } from '@core/types';
 
 // --- Money / duration -------------------------------------------------
@@ -103,7 +103,10 @@ export function coolingUnitLabel(state: GameState, id: CoolingUnitId): string {
 // view's hover label and every DOM panel read the identical copy for the
 // same entity (design §6.2: "the same rack must read the same color/
 // label in both views").
-export function sceneEntityLabel(state: GameState, entity: { kind: 'rack' | 'coolingUnit' | 'row' | 'slot' | 'staff'; id: string }): string {
+export function sceneEntityLabel(
+  state: GameState,
+  entity: { kind: 'rack' | 'coolingUnit' | 'row' | 'slot' | 'staff' | 'construction'; id: string },
+): string {
   switch (entity.kind) {
     case 'rack':
       return rackLabel(state, entity.id as RackId);
@@ -117,6 +120,14 @@ export function sceneEntityLabel(state: GameState, entity: { kind: 'rack' | 'coo
     }
     case 'staff':
       return 'Staff';
+    // task-B6.2-brief.md: buildScene's single per-room placeholder entity
+    // for an underConstruction room — entity.id is the room's own id here
+    // (not a Build id), so this resolves the SAME way roomLabel/roomName do
+    // everywhere else, never leaking the raw id.
+    case 'construction': {
+      const room = state.topology.rooms[entity.id as RoomId];
+      return room ? roomName(room) : 'A room';
+    }
   }
 }
 
@@ -264,6 +275,59 @@ export function spendAuthLabel(spendAuth: WorkOrder['spendAuth']): string {
 
 export function workOrderCopy(order: Pick<WorkOrder, 'payload' | 'spendAuth'>): string {
   return `${workOrderKindLabel(order.payload.kind)} — ${spendAuthLabel(order.spendAuth)}`;
+}
+
+// --- Room acquisition / construction (task-B6.2-brief.md) ------------------
+
+// "42% built" — the underConstruction room's build-progress caption, shared
+// by RoomTable's table row and the Scene view's hover label (both read the
+// same selectBuildProgress() 0..1 value, format.ts is the one place it
+// becomes copy). Clamped defensively — selectBuildProgress already clamps
+// to [0, 1], but a raw float here would be as much a display bug as the
+// rack-condition float-noise issue rowLabel/RoomTable already guards
+// against (see RoomTable.tsx's own condition.toFixed(1) comment).
+export function buildProgressLabel(progress: number): string {
+  const clamped = Math.max(0, Math.min(1, progress));
+  return `${String(Math.round(clamped * 100))}% built`;
+}
+
+// "2h 38m" — a construction build's projected duration, given in TICKS (1
+// tick = 1 sim second, sim-time.ts). Hours/minutes only (never days): every
+// reachable crew-scaling outcome for BALANCE.roomBuildBaselineTicks (1-4
+// crew, exponent 0.6, floor 0.25) stays well under 24h, so a day component
+// would only ever read as a stray "0d" prefix — durationFmt's own
+// day-inclusive format is for the much longer offer/contract timescales it
+// was built for, not this.
+export function roomBuildDurationLabel(ticks: number): string {
+  if (!Number.isFinite(ticks) || ticks <= 0) return '0h 0m';
+  const totalMinutes = Math.round(ticks / TICKS_PER_MINUTE);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${String(hours)}h ${String(minutes)}m`;
+}
+
+// "2 crew — ~2h 38m" — one row of the crew-assignment prompt (design
+// decision recorded in task-B6.2-brief.md: 1-4 crew, projected duration a
+// pure function of the same §4.5 curve construction.ts's own
+// computeRequiredEffectiveTicks implements). The leading `~` marks this as
+// a projection, not a guarantee — the SAME caveat MonitoringPanel's trial
+// countdown and every other projected-duration readout in this app carries,
+// since a build's actual crew can still change tick-to-tick after assignment
+// (crew reassigned/released elsewhere).
+export function crewOptionLabel(crewCount: number, requiredEffectiveTicks: number): string {
+  return `${String(crewCount)} crew — ~${roomBuildDurationLabel(requiredEffectiveTicks)}`;
+}
+
+// "Buys back in ~180 leased days" — the lease-vs-buy payback comparison
+// (design §5.2): how many days of the lease's ongoing rent the purchase
+// price is equivalent to. Pure arithmetic over already-resolved cents
+// values (no BALANCE import here — format.ts's other money/duration
+// functions are likewise unit-agnostic about their callers' source of
+// truth), so it stays correct even if the two BALANCE constants it's
+// compared against are re-tuned later (I6 balance pass).
+export function roomPaybackCopy(purchaseCents: number, leasePerDayCents: number): string {
+  const days = Math.round(purchaseCents / leasePerDayCents);
+  return `Buys back in ~${String(days)} leased days`;
 }
 
 // --- Budget envelopes --------------------------------------------------

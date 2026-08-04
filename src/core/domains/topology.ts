@@ -164,7 +164,21 @@ export const topologyRealModule: DomainModule<TopologyState> = {
           status: 'active',
           openedAtTick: ctx.tick,
         });
-        return { state: { ...state, rooms: { ...state.rooms, [id]: room } }, events: [] };
+        // task-B6.2 fix (UI-reachability flip surfaced the gap): unlike
+        // room.lease (no upfront cost, only ongoing leasePerDayCents rent,
+        // already tallied by economy's daily upkeep pass), a purchase is a
+        // real one-time capex spend that was never wired to actually charge
+        // anything — nothing dispatched room.purchase in alpha (UI-
+        // unreachable, arch §6), so the gap was inert until now. Same
+        // precedent as verdigris.ts's own purchaseTier fix (task-I7-brief.md):
+        // the owning domain's applyAction emits economy.spendRequested
+        // itself, since GameStore.dispatch only ever applies ONE action per
+        // call — there is no second dispatch surface the UI could use to
+        // charge this separately.
+        return {
+          state: { ...state, rooms: { ...state.rooms, [id]: room } },
+          events: [{ kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.roomPurchaseCents, refId: id }],
+        };
       }
 
       case 'room.build': {
@@ -177,7 +191,15 @@ export const topologyRealModule: DomainModule<TopologyState> = {
           status: 'underConstruction',
           openedAtTick: ctx.tick,
         });
-        return { state: { ...state, rooms: { ...state.rooms, [id]: room } }, events: [] };
+        // task-B6.2 fix — same gap/fix as room.purchase above: a build's
+        // $16k (BALANCE.roomBuildCents) is a one-time capex spend charged at
+        // the moment the room breaks ground, distinct from the labor cost
+        // (construction crew salaries, already covered by workforce's own
+        // daily salary tally — no separate capex line for labor).
+        return {
+          state: { ...state, rooms: { ...state.rooms, [id]: room } },
+          events: [{ kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.roomBuildCents, refId: id }],
+        };
       }
 
       case 'room.abandon':
