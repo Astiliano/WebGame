@@ -26,7 +26,7 @@ import type { Offer } from '@core/domains/contracts';
 import type { WorkOrder } from '@core/domains/workforce';
 import type { GameState } from '@core/types';
 import { onActivateKey } from './keyboardActivation';
-import { useGameSelector } from './store/GameStore';
+import { useGameSelector, useGameStore } from './store/GameStore';
 
 const SNOOZE_TICKS = TICKS_PER_HOUR; // design §6.1: "every item type supports snooze (1 hour, or until next session)"
 const EXPIRING_SOON_TICKS = TICKS_PER_HOUR; // NowPanel's own "<1h" threshold (task-T6.6-brief.md)
@@ -56,10 +56,11 @@ function selectNowPanelData(s: GameState, siteId: SiteId): NowPanelData {
 
 export function NowPanel({ siteId }: { siteId: SiteId }) {
   const data = useGameSelector(useCallback((s: GameState) => selectNowPanelData(s, siteId), [siteId]));
-  // Incidents themselves (for snooze/acknowledge placeholders) — separate
-  // selector call since selectActiveIncidents needs "now" (design §6.1's
-  // ack-model applies per incident, not to the aggregate count above).
+  // Incidents themselves (for snooze/acknowledge) — separate selector call
+  // since selectActiveIncidents needs "now" (design §6.1's ack-model
+  // applies per incident, not to the aggregate count above).
   const incidents = useGameSelector(useCallback((s: GameState) => selectActiveIncidents(s, s.meta.tick), []));
+  const store = useGameStore();
   const [snoozedUntil, setSnoozedUntil] = useState<Partial<Record<string, number>>>({});
 
   const isSnoozed = (key: string): boolean => {
@@ -133,36 +134,40 @@ export function NowPanel({ siteId }: { siteId: SiteId }) {
           {data.unacknowledgedCount}
         </span>
         <ul>
-          {incidents.map((incident, index) => {
-            // Incident is still F6/F9's placeholder shape — read
-            // defensively via unknown (same pattern as core/catchup.ts's
-            // isBreachSeverity), forward-compatible once T4.4 lands real
-            // fields.
-            const typed = incident as unknown as { id?: string; incidentKind?: string };
-            const id = typed.id ?? `incident-${String(index)}`;
-            // Placeholder handlers (task-T6.5-brief.md's established
-            // pattern): incidents.ts's IncidentsAction is still `never`
-            // (T4.4 hasn't landed) — no real Action exists yet to dispatch
-            // snooze/acknowledge against. Real dispatch wiring lands at
-            // CP2/I3 alongside incidents.
-            const acknowledgePlaceholder = (): void => undefined;
-            const snoozeIncidentPlaceholder = (): void => undefined;
+          {incidents.map((incident) => {
+            // I3: incidents.ts's IncidentsAction is real now (T4.4 landed) —
+            // dispatch the real incident.acknowledge/incident.snooze
+            // actions (was a placeholder no-op, task-T6.5/T6.6-brief.md).
+            // No local isSnoozed()/snoozedUntil bookkeeping needed here the
+            // way the sections above use it: selectActiveIncidents(s, tick)
+            // already excludes snoozed incidents at the selector level
+            // (core/selectors/incidents.ts), so a real incident.snooze
+            // dispatch makes the row disappear on its own via the next
+            // render — snoozedUntil's local map exists only for the
+            // sections above, which have no domain-level snooze action of
+            // their own to dispatch against.
+            const acknowledge = (): void => {
+              store.dispatch({ kind: 'incident.acknowledge', incidentId: incident.id });
+            };
+            const snoozeIncident = (): void => {
+              store.dispatch({ kind: 'incident.snooze', incidentId: incident.id, until: 'hour' });
+            };
             return (
-              <li key={id} data-testid={`incident-${id}`}>
-                <span>{typed.incidentKind ?? 'incident'}</span>
+              <li key={incident.id} data-testid={`incident-${incident.id}`}>
+                <span>{incident.kind}</span>
                 <button
                   type="button"
-                  data-testid={`snooze-incident-${id}`}
-                  onClick={snoozeIncidentPlaceholder}
-                  onKeyDown={onActivateKey(snoozeIncidentPlaceholder)}
+                  data-testid={`snooze-incident-${incident.id}`}
+                  onClick={snoozeIncident}
+                  onKeyDown={onActivateKey(snoozeIncident)}
                 >
                   Snooze
                 </button>
                 <button
                   type="button"
-                  data-testid={`acknowledge-incident-${id}`}
-                  onClick={acknowledgePlaceholder}
-                  onKeyDown={onActivateKey(acknowledgePlaceholder)}
+                  data-testid={`acknowledge-incident-${incident.id}`}
+                  onClick={acknowledge}
+                  onKeyDown={onActivateKey(acknowledge)}
                 >
                   Acknowledge
                 </button>

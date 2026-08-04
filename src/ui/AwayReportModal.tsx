@@ -55,12 +55,11 @@ function formatDurationTicks(ticks: number): string {
   return `${String(days)}d ${String(hours)}h`;
 }
 
-// Incident is still F6/F9's placeholder shape ({ __pending?: never }) —
-// read defensively via unknown, same pattern as core/catchup.ts's own
-// isBreachSeverity, forward-compatible once T4.4 lands real fields.
+// I3: incidents.ts's real Incident shape landed (T4.4) — read its real
+// `kind`/`atTick` fields directly (was a defensive `as unknown` read
+// against F6/F9's placeholder shape, task-T6.6-brief.md).
 function readIncidentFields(incident: AwayReport['incidents'][number]): { kind: string; atTick: string } {
-  const typed = incident as unknown as { incidentKind?: string; atTick?: number };
-  return { kind: typed.incidentKind ?? 'incident', atTick: typed.atTick !== undefined ? String(typed.atTick) : '—' };
+  return { kind: incident.kind, atTick: String(incident.atTick) };
 }
 
 export function AwayReportModal({ report, onClose }: { report: AwayReport; onClose: () => void }) {

@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/preact';
 import { contractsRealisticState } from '@core/domains/__fixtures__/contracts.realistic';
+import { FIXTURE_NOW_TICK, INCIDENT_RACK_FAILED_ACTIVE, incidentsRealisticFixture } from '@core/domains/__fixtures__/incidents.realistic';
 import { jobId, offerId, rackId, siteId } from '@core/ids';
 import type { WorkOrder } from '@core/domains/workforce';
 import type { GameState } from '@core/types';
@@ -109,7 +110,49 @@ describe('NowPanel', () => {
     expect(screen.getByTestId('blocked-job-job-blocked-1')).toBeTruthy();
   });
 
-  it('renders keyboard-reachable snooze/acknowledge placeholders for unacknowledged incidents without throwing (IncidentsAction is still `never` — real dispatch lands T4.4/CP2)', () => {
+  it('acknowledge dispatches the real incident.acknowledge action end-to-end — the store state actually changes (I3 — was a placeholder no-op)', () => {
+    const state: GameState = {
+      ...buildTestState({ incidents: incidentsRealisticFixture }),
+      meta: { ...buildTestState().meta, tick: FIXTURE_NOW_TICK },
+    };
+    const store = createStore(state);
+    render(<NowPanel siteId={SITE} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    const row = screen.getByTestId(`incident-${INCIDENT_RACK_FAILED_ACTIVE}`);
+    expect(row.textContent).toContain('rack.failed');
+
+    const findIncident = () => store.getState().incidents.feed.find((i) => i.id === INCIDENT_RACK_FAILED_ACTIVE);
+    expect(findIncident()?.status).toBe('active'); // precondition, from incidentsRealisticFixture
+
+    fireEvent.click(screen.getByTestId(`acknowledge-incident-${INCIDENT_RACK_FAILED_ACTIVE}`));
+
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'incident.acknowledge', incidentId: INCIDENT_RACK_FAILED_ACTIVE });
+    // The real reducer ran (vi.spyOn wraps, doesn't replace) — this is the
+    // actual post-dispatch STORE STATE, not just a recorded call shape.
+    expect(findIncident()?.status).toBe('acknowledged');
+  });
+
+  it('snooze dispatches the real incident.snooze action end-to-end — the incident drops out of the active list once snoozed', () => {
+    const state: GameState = {
+      ...buildTestState({ incidents: incidentsRealisticFixture }),
+      meta: { ...buildTestState().meta, tick: FIXTURE_NOW_TICK },
+    };
+    const store = createStore(state);
+    render(<NowPanel siteId={SITE} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    fireEvent.click(screen.getByTestId(`snooze-incident-${INCIDENT_RACK_FAILED_ACTIVE}`));
+
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'incident.snooze', incidentId: INCIDENT_RACK_FAILED_ACTIVE, until: 'hour' });
+    const updated = store.getState().incidents.feed.find((i) => i.id === INCIDENT_RACK_FAILED_ACTIVE);
+    expect(updated?.snoozedUntil).toEqual({ kind: 'tick', tick: FIXTURE_NOW_TICK + 3_600 });
+    // selectActiveIncidents (which this component reactively reads) now
+    // excludes it — real state change, visible in the re-rendered DOM.
+    expect(screen.queryByTestId(`incident-${INCIDENT_RACK_FAILED_ACTIVE}`)).toBeNull();
+  });
+
+  it('renders keyboard-reachable snooze/acknowledge controls for unacknowledged incidents without throwing against an empty (stubOnly) state', () => {
     createStore(buildTestState());
     expect(() => render(<NowPanel siteId={SITE} />)).not.toThrow();
   });

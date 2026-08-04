@@ -5,11 +5,25 @@ import { createStore } from './store/GameStore';
 import { buildTestState } from './testFixtures';
 import { SitePanel } from './SitePanel';
 
+function renderSitePanel(overrides: Partial<Parameters<typeof SitePanel>[0]> = {}) {
+  const props = {
+    activeSiteId: null,
+    onSelectSite: vi.fn(),
+    activeRoomId: null,
+    onSelectRoom: vi.fn(),
+    activeDestination: 'stage' as const,
+    onSelectDestination: vi.fn(),
+    ...overrides,
+  };
+  render(<SitePanel {...props} />);
+  return props;
+}
+
 describe('SitePanel', () => {
   it('renders a site -> room tree from a real topology fixture', () => {
     createStore(buildTestState({ topology: realisticTopologyFixture }));
 
-    render(<SitePanel activeSiteId={SITE_PDX_1} onSelectSite={vi.fn()} />);
+    renderSitePanel({ activeSiteId: SITE_PDX_1 });
 
     expect(screen.getByText('PDX-1')).toBeTruthy();
     expect(screen.getByTestId(`room-${ROOM_PDX_1_STARTER}`)).toBeTruthy();
@@ -17,9 +31,7 @@ describe('SitePanel', () => {
 
   it('marks the active site and calls onSelectSite when a (different) site is clicked', () => {
     createStore(buildTestState({ topology: realisticTopologyFixture }));
-    const onSelectSite = vi.fn();
-
-    render(<SitePanel activeSiteId={SITE_PDX_1} onSelectSite={onSelectSite} />);
+    const { onSelectSite } = renderSitePanel({ activeSiteId: SITE_PDX_1 });
 
     const siteButton = screen.getByTestId(`site-${SITE_PDX_1}`);
     expect(siteButton.getAttribute('aria-current')).toBe('true');
@@ -28,19 +40,44 @@ describe('SitePanel', () => {
     expect(onSelectSite).toHaveBeenCalledWith(SITE_PDX_1);
   });
 
+  it('marks the active room and calls onSelectRoom when a room is clicked', () => {
+    createStore(buildTestState({ topology: realisticTopologyFixture }));
+    const { onSelectRoom } = renderSitePanel({ activeSiteId: SITE_PDX_1, activeRoomId: ROOM_PDX_1_STARTER });
+
+    const roomButton = screen.getByTestId(`room-${ROOM_PDX_1_STARTER}`);
+    expect(roomButton.tagName).toBe('BUTTON');
+    expect(roomButton.getAttribute('aria-current')).toBe('true');
+
+    fireEvent.click(roomButton);
+    expect(onSelectRoom).toHaveBeenCalledWith(ROOM_PDX_1_STARTER);
+  });
+
   it('renders no site tree entries against an empty (stubOnly) topology, without crashing', () => {
     createStore(buildTestState());
 
-    expect(() => render(<SitePanel activeSiteId={null} onSelectSite={vi.fn()} />)).not.toThrow();
+    expect(() => renderSitePanel()).not.toThrow();
     expect(screen.getByTestId('site-tree').children.length).toBe(0);
   });
 
-  it('renders dead-link nav entries for BudgetPanel and AssetLedger', () => {
+  it('routes to BudgetPanel/AssetLedger/Settings via onSelectDestination — real navigation (I3), not dead links', () => {
     createStore(buildTestState());
+    const { onSelectDestination } = renderSitePanel();
 
-    render(<SitePanel activeSiteId={null} onSelectSite={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('nav-budget-panel'));
+    expect(onSelectDestination).toHaveBeenCalledWith('budget');
 
-    expect(screen.getByTestId('nav-budget-panel')).toBeTruthy();
-    expect(screen.getByTestId('nav-asset-ledger')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('nav-asset-ledger'));
+    expect(onSelectDestination).toHaveBeenCalledWith('assets');
+
+    fireEvent.click(screen.getByTestId('nav-settings-panel'));
+    expect(onSelectDestination).toHaveBeenCalledWith('settings');
+  });
+
+  it('marks the active destination nav entry', () => {
+    createStore(buildTestState());
+    renderSitePanel({ activeDestination: 'budget' });
+
+    expect(screen.getByTestId('nav-budget-panel').getAttribute('aria-current')).toBe('true');
+    expect(screen.getByTestId('nav-asset-ledger').getAttribute('aria-current')).toBeNull();
   });
 });

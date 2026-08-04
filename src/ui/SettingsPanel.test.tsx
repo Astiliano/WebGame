@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/preact';
 import { exportSave } from '@core/save';
+import * as sfx from '@audio/sfx';
 import { createStore } from './store/GameStore';
 import { buildTestState } from './testFixtures';
 import { SettingsPanel } from './SettingsPanel';
@@ -73,6 +74,21 @@ describe('SettingsPanel', () => {
 
     await vi.waitFor(() => {
       expect(screen.getByTestId('import-error')).toBeTruthy();
+    });
+  });
+
+  it('plays the error SFX cue on a rejected import (I3 SFX wiring)', async () => {
+    const playErrorSpy = vi.spyOn(sfx, 'playError');
+    createStore(buildTestState());
+    render(<SettingsPanel />);
+
+    const file = new File(['not valid json{{{'], 'save.json', { type: 'application/json' });
+    const input = screen.getByTestId<HTMLInputElement>('import-save-input');
+    Object.defineProperty(input, 'files', { value: [file] });
+    fireEvent.change(input);
+
+    await vi.waitFor(() => {
+      expect(playErrorSpy).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -48,13 +48,16 @@ function selectActiveAlertConditions(s: GameState): AlertCondition[] {
   for (const row of Object.values(s.topology.rows)) {
     if (selectBreakerTripped(s, row.id)) conditions.push({ kind: 'power.breakerTripped', refId: row.id });
   }
-  // Incident is still F6/F9's placeholder shape ({ __pending?: never })
-  // until T4.4 lands real fields — read defensively via unknown, same
-  // pattern as core/catchup.ts's isBreachSeverity, so this composes
-  // correctly the moment real incidents start flowing without an edit here.
+  // I3: incidents.ts's real Incident shape landed (T4.4) — read its real
+  // `kind`/`refId` fields directly (was a defensive `as unknown` read
+  // against F6/F9's placeholder shape, task-T6.6-brief.md). `refId` (the
+  // AFFECTED ENTITY — a rack/row/etc id), not `id` (the incident record's
+  // own identity, which bakes in atTick — using that here would defeat
+  // this file's whole flapping/debounce mechanism above, since every
+  // re-trigger of the same underlying condition mints a brand new
+  // incident id).
   for (const incident of selectActiveIncidents(s, s.meta.tick)) {
-    const typed = incident as unknown as { id?: string; incidentKind?: string };
-    conditions.push({ kind: typed.incidentKind ?? 'incident', refId: typed.id ?? 'unknown' });
+    conditions.push({ kind: incident.kind, refId: incident.refId });
   }
 
   return conditions.sort((a, b) => (conditionKey(a) < conditionKey(b) ? -1 : conditionKey(a) > conditionKey(b) ? 1 : 0));

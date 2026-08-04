@@ -2,18 +2,12 @@
 // a GameState by replaying a recorded action sequence from a fresh
 // initial state seeded identically to the original run — deterministic
 // because every roll in core/ is `hash(seed, entityId, purpose,
-// timeIndex)` (global-constraints.md), never Math.random().
-//
-// "Fresh initial state from seed": core has no `initialGameState(seed)`
-// yet — that's I3's new-game boot sequence, not landed on this branch.
-// Interim: gameState.stubOnly with its seed overridden to the bundle's —
-// every domain's `initial()` is the same function the real modules use
-// (confirmed via progression/topology/etc.'s own stub->real swaps
-// throughout this build), so this is a coherent, valid starting state,
-// not a special-cased shortcut. Once I3 lands a real
-// `initialGameState(seed)`, this should switch to calling that instead.
+// timeIndex)` (global-constraints.md), never Math.random(). The fresh
+// state is the real `initialGameState(seed)` (task-I3-brief.md) — T6.7
+// used `gameState.stubOnly` with an overridden seed as an interim,
+// documented placeholder pending this task's boot sequence landing.
 import { apply } from '@core/reducer';
-import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
+import { initialGameState } from '@core/new-game';
 import type { Action, GameState } from '@core/types';
 
 export interface ReplayBundle {
@@ -29,7 +23,7 @@ export interface ReplayBundle {
 }
 
 export function importReplay(bundle: ReplayBundle): GameState {
-  let state: GameState = { ...stubOnlyState, meta: { ...stubOnlyState.meta, seed: bundle.seed } };
+  let state: GameState = initialGameState(bundle.seed);
   for (const action of bundle.actions) {
     state = apply(state, action);
   }

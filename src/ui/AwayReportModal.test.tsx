@@ -5,11 +5,26 @@ import type { Incident } from '@core/domains/incidents';
 import { assetsRealisticFixture, RACK_AC1_1, rackAc1_1 } from '@core/domains/__fixtures__/assets.realistic';
 import { powerRealisticFixture } from '@core/domains/__fixtures__/power.realistic';
 import { realisticTopologyFixture, ROW_PDX_1_2, SITE_PDX_1 } from '@core/domains/__fixtures__/topology.realistic';
-import { rackId } from '@core/ids';
+import { incidentId, rackId } from '@core/ids';
 import type { GameState } from '@core/types';
 import { createStore } from './store/GameStore';
 import { buildTestState } from './testFixtures';
 import { AwayReportModal } from './AwayReportModal';
+
+function fakeIncident(overrides: Partial<Incident>): Incident {
+  return {
+    id: incidentId('incident-fake-1'),
+    kind: 'rack.failed',
+    siteId: SITE_PDX_1,
+    refId: 'rack-fake-1',
+    severity: 'breach',
+    atTick: 0,
+    status: 'active',
+    snoozedUntil: null,
+    resolvedAtTick: null,
+    ...overrides,
+  };
+}
 
 const cleanReport: AwayReport = {
   awaySeconds: 3_600,
@@ -29,9 +44,9 @@ const worstReport: AwayReport = {
   contractsCompleted: 2,
   contractsExpired: 3,
   incidents: [
-    { incidentKind: 'rack.failed', severity: 'breach', atTick: 500 },
-    { incidentKind: 'power.brownout', severity: 'warn', atTick: 1_500 },
-  ] as unknown as Incident[],
+    fakeIncident({ id: incidentId('incident-fake-rack-failed'), kind: 'rack.failed', severity: 'breach', atTick: 500 }),
+    fakeIncident({ id: incidentId('incident-fake-brownout'), kind: 'power.brownout', severity: 'warn', atTick: 1_500, refId: 'site-fake-1' }),
+  ],
   savesAndMisses: [
     { rackId: rackId('rack-saved-1'), outcome: 'saved', responder: 'Founder' },
     { rackId: rackId('rack-missed-1'), outcome: 'missed', responder: 'Founder' },
@@ -89,7 +104,7 @@ describe('AwayReportModal', () => {
     expect(screen.getByTestId('contracts-expired').textContent).toBe('3');
   });
 
-  it('lists incidents with timestamps, read defensively off the still-placeholder Incident shape', () => {
+  it('lists incidents with timestamps, from the real Incident shape (I3)', () => {
     createStore(buildTestState());
     render(<AwayReportModal report={worstReport} onClose={vi.fn()} />);
     const rows = screen.getAllByTestId(/^away-incident-/);

@@ -10,10 +10,12 @@ import { Fragment } from 'preact';
 import { useCallback } from 'preact/hooks';
 import { BALANCE } from '@core/balance';
 import type { CoolingUnit, Rack } from '@core/domains/assets';
+import type { Incident } from '@core/domains/incidents';
 import type { Row, Slot } from '@core/domains/topology';
 import type { WorkOrder } from '@core/domains/workforce';
-import type { RoomId, SiteId } from '@core/ids';
+import type { IncidentId, RoomId, SiteId } from '@core/ids';
 import { selectRack } from '@core/selectors/assets';
+import { selectActiveIncidents } from '@core/selectors/incidents';
 import { selectBreakerTripped, selectRowITDraw } from '@core/selectors/power';
 import { selectRowsInRoom, selectSiteForRoom, selectSlotsForRow } from '@core/selectors/topology';
 import { selectWarningsEnabled } from '@core/selectors/verdigris';
@@ -43,6 +45,7 @@ interface RoomTableData {
   storageRacks: Rack[];
   workOrders: WorkOrder[];
   signalsEnabled: boolean;
+  activeIncidents: Incident[];
 }
 
 function byId<T extends { id: string }>(a: T, b: T): number {
@@ -75,23 +78,29 @@ function selectRoomTableData(s: GameState, roomId: RoomId): RoomTableData {
 
   const workOrders = siteId === null ? [] : selectQueueForSite(s, siteId);
   const signalsEnabled = siteId === null ? false : selectWarningsEnabled(s, siteId);
+  const activeIncidents = selectActiveIncidents(s, s.meta.tick);
 
-  return { siteId, rows, coolingUnits, storageRacks, workOrders, signalsEnabled };
+  return { siteId, rows, coolingUnits, storageRacks, workOrders, signalsEnabled, activeIncidents };
 }
 
 function isHazardous(state: ReturnType<typeof assetVisualState>): boolean {
   return state === 'warn' || state === 'alert';
 }
 
-// Placeholder (task-T6.5-brief.md, flagged to orchestrator): incidents.ts's
-// IncidentsAction is still `never` (T4.4 hasn't landed) — there is no
-// action object to construct for "acknowledge" yet, unlike the other 7
-// SCENE_ACTIONS which are all real Action *types* today even where their
-// owning reducer is still a stub body. Keeps the control keyboard-
-// reachable (accessibility floor, arch §1.4) ahead of the backend;
-// wiring the real dispatch is T4.4's job.
-function handleAcknowledgePlaceholder(): void {
-  // Intentionally empty — see comment above.
+// I3: incidents.ts's IncidentsAction is real now (T4.4 landed) — a
+// hazardous rack/cooling unit's Acknowledge button (was a keyboard-
+// reachable no-op placeholder, task-T6.5-brief.md, flagged for CP2/I3)
+// now looks up the matching ACTIVE incident by (kind, refId — the asset's
+// own id) and dispatches incident.acknowledge against its real id. Note:
+// `isHazardous` (condition/hazard-derived, assetVisualState) can be true
+// before a matching incident exists — assets.ts only emits
+// incident.recorded for a rack/cooling unit at its `warnAtTick`, and only
+// when Signals (tier >= 2) is active on the site (design: "silent without
+// Signals, warned with it") — so a hazardous asset with no Signals yet
+// correctly has nothing to acknowledge; returns null rather than
+// fabricating a dispatch target.
+function findActiveIncidentId(incidents: readonly Incident[], kind: Incident['kind'], refId: string): IncidentId | null {
+  return incidents.find((incident) => incident.kind === kind && incident.refId === refId)?.id ?? null;
 }
 
 export function RoomTable({ roomId }: { roomId: RoomId }) {
@@ -125,6 +134,16 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
 
   const handleResetBreaker = (rowId: Row['id']) => () => {
     store.dispatch({ kind: 'breaker.reset', rowId });
+  };
+
+  // Acknowledges the matching active incident for a hazardous rack/cooling
+  // unit, if one exists (see findActiveIncidentId's comment above for why
+  // it might not) — a no-op when there's nothing to acknowledge yet,
+  // rather than throwing or fabricating an incidentId.
+  const handleAcknowledge = (kind: Incident['kind'], refId: string) => () => {
+    const incidentId = findActiveIncidentId(data.activeIncidents, kind, refId);
+    if (incidentId === null) return;
+    store.dispatch({ kind: 'incident.acknowledge', incidentId });
   };
 
   return (
@@ -211,8 +230,8 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
                         type="button"
                         data-scene-action="acknowledge"
                         data-testid={`acknowledge-${rack.id}`}
-                        onClick={handleAcknowledgePlaceholder}
-                        onKeyDown={onActivateKey(handleAcknowledgePlaceholder)}
+                        onClick={handleAcknowledge('rack.failed', rack.id)}
+                        onKeyDown={onActivateKey(handleAcknowledge('rack.failed', rack.id))}
                       >
                         Acknowledge
                       </button>
@@ -267,8 +286,8 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
                   type="button"
                   data-scene-action="acknowledge"
                   data-testid={`acknowledge-${unit.id}`}
-                  onClick={handleAcknowledgePlaceholder}
-                  onKeyDown={onActivateKey(handleAcknowledgePlaceholder)}
+                  onClick={handleAcknowledge('cooling.failed', unit.id)}
+                  onKeyDown={onActivateKey(handleAcknowledge('cooling.failed', unit.id))}
                 >
                   Acknowledge
                 </button>

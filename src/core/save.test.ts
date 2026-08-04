@@ -33,6 +33,8 @@ import {
   importSave,
   loadFromStorage,
   migrate,
+  readLastSeenMs,
+  recordLastSeen,
   saveToStorage,
   serialize,
 } from '@core/save';
@@ -386,5 +388,77 @@ describe('localStorage adapter (the only impure code in core/)', () => {
     });
 
     expect(loadFromStorage()).toBeNull();
+  });
+
+  describe('recordLastSeen / readLastSeenMs (task-I3-brief.md, offline-delta boot glue)', () => {
+    test('round-trips a timestamp through the sibling storage key', () => {
+      vi.stubGlobal('localStorage', fakeStorage());
+
+      recordLastSeen(1_700_000_000_000);
+
+      expect(readLastSeenMs()).toBe(1_700_000_000_000);
+    });
+
+    test('readLastSeenMs returns null when nothing has ever been recorded', () => {
+      vi.stubGlobal('localStorage', fakeStorage());
+
+      expect(readLastSeenMs()).toBeNull();
+    });
+
+    test('readLastSeenMs returns null for a corrupt (non-numeric) stored value', () => {
+      vi.stubGlobal('localStorage', fakeStorage());
+      globalThis.localStorage.setItem('hyperscale.lastSeen', 'not-a-number');
+
+      expect(readLastSeenMs()).toBeNull();
+    });
+
+    test('a later recordLastSeen call overwrites the earlier one', () => {
+      vi.stubGlobal('localStorage', fakeStorage());
+
+      recordLastSeen(1_000);
+      recordLastSeen(2_000);
+
+      expect(readLastSeenMs()).toBe(2_000);
+    });
+
+    test('recordLastSeen catches a storage failure, logs WARN, and never throws', () => {
+      const warnSpy = vi.spyOn(logger, 'warn');
+      vi.stubGlobal('localStorage', {
+        getItem: () => null,
+        setItem: () => {
+          throw new DOMException('quota exceeded', 'QuotaExceededError');
+        },
+      });
+
+      expect(() => {
+        recordLastSeen(1_000);
+      }).not.toThrow();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[0]).toBe('save');
+    });
+
+    test('readLastSeenMs catches a storage-access throw and returns null, never throws', () => {
+      const warnSpy = vi.spyOn(logger, 'warn');
+      vi.stubGlobal('localStorage', {
+        getItem: () => {
+          throw new Error('storage unavailable in this context');
+        },
+        setItem: () => undefined,
+      });
+
+      expect(readLastSeenMs()).toBeNull();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    });
+
+    test('is independent of the save key — clearStorage (reset-game) does not clear it', () => {
+      vi.stubGlobal('localStorage', fakeStorage());
+      saveToStorage(stubOnlyState);
+      recordLastSeen(5_000);
+
+      clearStorage();
+
+      expect(loadFromStorage()).toBeNull();
+      expect(readLastSeenMs()).toBe(5_000);
+    });
   });
 });
