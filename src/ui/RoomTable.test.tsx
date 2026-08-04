@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/preact';
+import { BALANCE } from '@core/balance';
 import {
   assetsRealisticFixture,
   COOLING_UNIT_2,
@@ -10,12 +11,15 @@ import {
 import { contractsRealisticState } from '@core/domains/__fixtures__/contracts.realistic';
 import { powerRealisticFixture } from '@core/domains/__fixtures__/power.realistic';
 import { realisticTopologyFixture, ROOM_PDX_1_STARTER, ROW_PDX_1_1, ROW_PDX_1_2, SITE_PDX_1 } from '@core/domains/__fixtures__/topology.realistic';
-import { contractId, incidentId, offerId, rackId, slotId } from '@core/ids';
+import { buildId, contractId, incidentId, jobId, offerId, rackId, roomId, slotId, staffId } from '@core/ids';
 import type { Action, GameState } from '@core/types';
 import type { ActiveContract } from '@core/domains/contracts';
+import type { Build } from '@core/domains/construction';
 import type { Rack } from '@core/domains/assets';
+import type { Room } from '@core/domains/topology';
 import type { Incident } from '@core/domains/incidents';
 import { initialIncidentsState } from '@core/domains/incidents';
+import type { StaffMember, WorkOrder } from '@core/domains/workforce';
 import { ContractBoard } from './ContractBoard';
 import { createStore, useGameStore } from './store/GameStore';
 import { buildTestState } from './testFixtures';
@@ -272,6 +276,92 @@ describe('RoomTable', () => {
     expect(screen.getByTestId(`table-rack-${RACK_AC1_1}`).textContent).toContain('100.0%');
     expect(screen.getByTestId(`table-rack-${RACK_AC1_1}`).textContent).not.toContain('99.99999061018525');
     expect(screen.getByTestId(`table-cooling-${COOLING_UNIT_2}`).textContent).toContain('84.3%');
+  });
+});
+
+// task-B6.2-brief.md: the room-level build-progress row, the Table view's
+// equivalent of Scene view's single 'construction' SceneEntity.
+describe('RoomTable — underConstruction room build progress (task-B6.2-brief.md)', () => {
+  const UNDER_CONSTRUCTION_ROOM = roomId('room-under-construction-table-test');
+  const CONSTRUCTION_BUILD = buildId(`build-${UNDER_CONSTRUCTION_ROOM}`);
+  const CREW_STAFF_ID = staffId('staff-table-construction-crew');
+
+  function underConstructionRoom(): Room {
+    return {
+      id: UNDER_CONSTRUCTION_ROOM,
+      siteId: SITE_PDX_1,
+      acquisition: 'built',
+      leasePerDayCents: 0,
+      floorPositions: 10,
+      status: 'underConstruction',
+      openedAtTick: 0,
+      isStarterRoom: false,
+      facilityFeedCapacityMW: 6,
+    };
+  }
+
+  function stateWithBuild(laborTicksContributed: number): GameState {
+    const build: Build = {
+      id: CONSTRUCTION_BUILD,
+      targetKind: 'room',
+      targetId: UNDER_CONSTRUCTION_ROOM,
+      laborTicksContributed,
+      baselineTicks: BALANCE.roomBuildBaselineTicks,
+      startedAtTick: 0,
+      status: 'inProgress',
+      dueAtTick: null,
+    };
+    const crewMember: StaffMember = {
+      id: CREW_STAFF_ID,
+      name: 'Technician',
+      role: 'technician',
+      skill: 1,
+      siteId: SITE_PDX_1,
+      salaryPerDayCents: 40_000,
+    };
+    const order: WorkOrder = {
+      id: jobId('job-table-construction-crew'),
+      siteId: SITE_PDX_1,
+      payload: { kind: 'construction', targetKind: 'room', targetId: UNDER_CONSTRUCTION_ROOM },
+      priorityBand: 1,
+      claimedBy: CREW_STAFF_ID,
+      progressTicks: 0,
+      requiredTicks: 0,
+      spendAuth: 'notRequired',
+      dueAtTick: null,
+      spendRequestedAtTick: null,
+    };
+    return buildTestState({
+      topology: { ...realisticTopologyFixture, rooms: { ...realisticTopologyFixture.rooms, [UNDER_CONSTRUCTION_ROOM]: underConstructionRoom() } },
+      construction: { builds: { [CONSTRUCTION_BUILD]: build } },
+      workforce: { staff: { [CREW_STAFF_ID]: crewMember }, queue: [order], history: {}, blueprints: [] },
+    });
+  }
+
+  it('shows a room-level "Under construction" row with a rounded build-progress percentage', () => {
+    // crew=1 -> requiredEffectiveTicks == baselineTicks exactly (1^0.6 == 1);
+    // a quarter of baselineTicks contributed -> 25% built.
+    createStore(stateWithBuild(BALANCE.roomBuildBaselineTicks / 4));
+    render(<RoomTable roomId={UNDER_CONSTRUCTION_ROOM} />);
+
+    expect(screen.getByTestId('table-room-construction').textContent).toContain('Under construction');
+    expect(screen.getByTestId('room-build-progress').textContent).toBe('25% built');
+  });
+
+  it('shows no build-progress row for an active room', () => {
+    createStore(buildTestState({ topology: realisticTopologyFixture }));
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    expect(screen.queryByTestId('table-room-construction')).toBeNull();
+  });
+
+  it('shows no build-progress row for an underConstruction room whose Build has not been created yet', () => {
+    createStore(
+      buildTestState({
+        topology: { ...realisticTopologyFixture, rooms: { ...realisticTopologyFixture.rooms, [UNDER_CONSTRUCTION_ROOM]: underConstructionRoom() } },
+      }),
+    );
+    render(<RoomTable roomId={UNDER_CONSTRUCTION_ROOM} />);
+    expect(screen.queryByTestId('table-room-construction')).toBeNull();
   });
 });
 

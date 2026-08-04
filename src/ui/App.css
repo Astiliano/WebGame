@@ -475,3 +475,41 @@
   white-space: nowrap;
   transform: translateY(-100%);
 }
+
+/* Room acquisition dialog (task-B6.2-brief.md) — same "one-div modal"
+   technique as .vg-away-report-modal above (position:fixed, centered,
+   oversized box-shadow standing in for a full-viewport backdrop). */
+.vg-room-acquisition-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1000;
+  width: calc(100% - var(--vg-space-8));
+  max-width: 28rem;
+  max-height: calc(100vh - var(--vg-space-8));
+  overflow-y: auto;
+  background: var(--vg-surface-1);
+  border-radius: var(--vg-radius);
+  padding: var(--vg-space-6);
+  box-shadow: 0 0 0 100vmax rgba(9, 9, 11, 0.7);
+}
+
+.vg-room-acquisition-options,
+.vg-crew-options {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vg-space-2);
+  margin: var(--vg-space-3) 0;
+}
+
+.vg-room-acquisition-options button[aria-pressed='true'],
+.vg-crew-options button[aria-pressed='true'] {
+  border-color: var(--vg-teal);
+  color: var(--vg-teal);
+}
+
+.vg-room-acquisition-actions {
+  display: flex;
+  gap: var(--vg-space-2);
+}

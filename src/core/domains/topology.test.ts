@@ -93,6 +93,21 @@ describe('applyAction room.purchase (design §3.3)', () => {
     expect(added.leasePerDayCents).toBe(0);
     expect(added.status).toBe('active');
   });
+
+  // task-B6.2 fix: room.purchase is a real one-time $27k capex spend
+  // (BALANCE.roomPurchaseCents) — never wired until now, since nothing
+  // dispatched this action in alpha (UI-unreachable). Same
+  // economy.spendRequested precedent as verdigris.ts's purchaseTier fix
+  // (task-I7-brief.md) and assets.ts's rack.purchase.
+  test('emits economy.spendRequested for BALANCE.roomPurchaseCents, refId the new room', () => {
+    const { state: next, events } = topologyRealModule.applyAction(
+      FIXTURE_STATE,
+      { kind: 'room.purchase', siteId: SITE_PDX_1 },
+      makeCtx(0),
+    );
+    const added = expectDefined(Object.values(next.rooms).find((room) => !(room.id in FIXTURE_STATE.rooms)));
+    expect(events).toEqual([{ kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.roomPurchaseCents, refId: added.id }]);
+  });
 });
 
 describe('applyAction room.build (design §3.3)', () => {
@@ -106,6 +121,19 @@ describe('applyAction room.build (design §3.3)', () => {
     expect(added.acquisition).toBe('built');
     expect(added.leasePerDayCents).toBe(0);
     expect(added.status).toBe('underConstruction');
+  });
+
+  // task-B6.2 fix: room.build is a real one-time $16k capex spend
+  // (BALANCE.roomBuildCents), distinct from the labor cost (construction
+  // crew salaries, tallied separately by workforce's own daily salary pass).
+  test('emits economy.spendRequested for BALANCE.roomBuildCents, refId the new room', () => {
+    const { state: next, events } = topologyRealModule.applyAction(
+      FIXTURE_STATE,
+      { kind: 'room.build', siteId: SITE_PDX_1 },
+      makeCtx(0),
+    );
+    const added = expectDefined(Object.values(next.rooms).find((room) => !(room.id in FIXTURE_STATE.rooms)));
+    expect(events).toEqual([{ kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.roomBuildCents, refId: added.id }]);
   });
 
   test('flips active only on applyEvent(construction.completed), never on its own', () => {

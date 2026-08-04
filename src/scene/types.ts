@@ -6,7 +6,12 @@
 // frozen interface.
 export interface SceneEntity {
   id: string;
-  kind: 'rack' | 'coolingUnit' | 'row' | 'slot' | 'staff';
+  // 'construction' (task-B6.2-brief.md): the single placeholder entity
+  // buildScene emits for a room whose status is 'underConstruction' — there
+  // are no racks/rows/slots to draw yet (row.leaseOpen requires an 'active'
+  // room), so without it an under-construction room would render as a
+  // totally blank canvas.
+  kind: 'rack' | 'coolingUnit' | 'row' | 'slot' | 'staff' | 'construction';
   x: number;
   y: number;
   w: number;

@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest';
-import { roomId } from '@core/ids';
+import { BALANCE } from '@core/balance';
+import { buildId, jobId, roomId, staffId } from '@core/ids';
 import { selectorBag } from '@core/selectors';
 import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
 import type { GameState } from '@core/types';
+import type { Build } from '@core/domains/construction';
 import type { Rack } from '@core/domains/assets';
+import type { Room } from '@core/domains/topology';
+import type { StaffMember, WorkOrder } from '@core/domains/workforce';
 import {
   assetsRealisticFixture,
   COOLING_UNIT_1,
@@ -15,7 +19,7 @@ import {
   RACK_G1_2,
   rackAc1_1,
 } from '@core/domains/__fixtures__/assets.realistic';
-import { realisticTopologyFixture, ROOM_PDX_1_STARTER } from '@core/domains/__fixtures__/topology.realistic';
+import { realisticTopologyFixture, ROOM_PDX_1_STARTER, SITE_PDX_1 } from '@core/domains/__fixtures__/topology.realistic';
 import { buildScene, COOLING_LANE_WIDTH, render, ROW_HEIGHT, SLOT_GAP, SLOT_SIZE } from './renderer';
 import type { SceneEntity } from './types';
 
@@ -91,6 +95,99 @@ describe('buildScene', () => {
   it('returns no entities for a room with no rows/slots/cooling units (e.g. stubOnly)', () => {
     const entities = buildScene(stubOnlyState, roomId('nonexistent-room'), selectorBag);
     expect(entities).toEqual([]);
+  });
+});
+
+// task-B6.2-brief.md: an underConstruction room has no rows/slots yet
+// (row.leaseOpen requires an 'active' room) — buildScene emits a single
+// placeholder 'construction' entity instead, carrying selectBuildProgress's
+// live value as entity.progress.
+describe('buildScene — underConstruction room (task-B6.2-brief.md)', () => {
+  const UNDER_CONSTRUCTION_ROOM = roomId('room-under-construction');
+  const CONSTRUCTION_BUILD = buildId(`build-${UNDER_CONSTRUCTION_ROOM}`);
+  const CREW_STAFF_ID = staffId('staff-construction-crew-1');
+
+  function underConstructionRoom(): Room {
+    return {
+      id: UNDER_CONSTRUCTION_ROOM,
+      siteId: SITE_PDX_1,
+      acquisition: 'built',
+      leasePerDayCents: 0,
+      floorPositions: 10,
+      status: 'underConstruction',
+      openedAtTick: 0,
+      isStarterRoom: false,
+      facilityFeedCapacityMW: 6,
+    };
+  }
+
+  function stateWithRoomOnly(): GameState {
+    const base = realisticState();
+    return {
+      ...base,
+      topology: { ...base.topology, rooms: { ...base.topology.rooms, [UNDER_CONSTRUCTION_ROOM]: underConstructionRoom() } },
+    };
+  }
+
+  function stateWithBuild(laborTicksContributed: number): GameState {
+    const build: Build = {
+      id: CONSTRUCTION_BUILD,
+      targetKind: 'room',
+      targetId: UNDER_CONSTRUCTION_ROOM,
+      laborTicksContributed,
+      baselineTicks: BALANCE.roomBuildBaselineTicks,
+      startedAtTick: 0,
+      status: 'inProgress',
+      dueAtTick: null,
+    };
+    return { ...stateWithRoomOnly(), construction: { builds: { [CONSTRUCTION_BUILD]: build } } };
+  }
+
+  it('emits no entity at all when the Build has not been created yet (next-tick poll not yet run)', () => {
+    const entities = buildScene(stateWithRoomOnly(), UNDER_CONSTRUCTION_ROOM, selectorBag);
+    expect(entities).toEqual([]);
+  });
+
+  it('emits exactly one construction-progress entity once the Build exists, with no rack/slot/cooling entities', () => {
+    const entities = buildScene(stateWithBuild(7_200), UNDER_CONSTRUCTION_ROOM, selectorBag);
+    expect(entities).toHaveLength(1);
+    expect(entities[0]).toMatchObject({ id: UNDER_CONSTRUCTION_ROOM, kind: 'construction' });
+  });
+
+  it('progress is 0 with no crew claimed (computeRequiredEffectiveTicks(_, 0) === Infinity)', () => {
+    const entities = buildScene(stateWithBuild(7_200), UNDER_CONSTRUCTION_ROOM, selectorBag);
+    expect(entities[0]?.progress).toBe(0);
+  });
+
+  it("carries selectBuildProgress's live, crew-adjusted value once a crew is claimed", () => {
+    const crewMember: StaffMember = {
+      id: CREW_STAFF_ID,
+      name: 'Technician',
+      role: 'technician',
+      skill: 1,
+      siteId: SITE_PDX_1,
+      salaryPerDayCents: 40_000,
+    };
+    const order: WorkOrder = {
+      id: jobId('job-does-not-matter'),
+      siteId: SITE_PDX_1,
+      payload: { kind: 'construction', targetKind: 'room', targetId: UNDER_CONSTRUCTION_ROOM },
+      priorityBand: 1,
+      claimedBy: CREW_STAFF_ID,
+      progressTicks: 0,
+      requiredTicks: 0,
+      spendAuth: 'notRequired',
+      dueAtTick: null,
+      spendRequestedAtTick: null,
+    };
+    const base = stateWithBuild(BALANCE.roomBuildBaselineTicks / 4); // crew=1 -> requiredEffectiveTicks == baselineTicks (exponent leaves 1^x == 1)
+    const state: GameState = {
+      ...base,
+      workforce: { ...base.workforce, staff: { [CREW_STAFF_ID]: crewMember }, queue: [order] },
+    };
+
+    const entities = buildScene(state, UNDER_CONSTRUCTION_ROOM, selectorBag);
+    expect(entities[0]?.progress).toBeCloseTo(0.25, 5);
   });
 });
 

@@ -10,15 +10,19 @@ import { gameStateMidgame } from '@core/fixtures/gameState.midgame';
 import type { GameState } from '@core/types';
 import {
   alertSubjectLabel,
+  buildProgressLabel,
   coolingUnitLabel,
   contractLabel,
+  crewOptionLabel,
   durationFmt,
   eventCopy,
   incidentCopy,
   moneyFmt,
   offerLabel,
   rackLabel,
+  roomBuildDurationLabel,
   roomLabel,
+  roomPaybackCopy,
   slotLabel,
   spendAuthLabel,
   unacknowledgedIncidentsCopy,
@@ -96,6 +100,49 @@ describe('roomLabel', () => {
 
   it('names a leased non-starter room by acquisition', () => {
     expect(roomLabel({ isStarterRoom: false, acquisition: 'leased', status: 'active' })).toBe('Leased Room — Active');
+  });
+});
+
+describe('buildProgressLabel', () => {
+  it('renders a rounded percentage', () => {
+    expect(buildProgressLabel(0)).toBe('0% built');
+    expect(buildProgressLabel(0.42)).toBe('42% built');
+    expect(buildProgressLabel(1)).toBe('100% built');
+  });
+
+  it('clamps out-of-range progress rather than rendering a negative/over-100 value', () => {
+    expect(buildProgressLabel(-0.5)).toBe('0% built');
+    expect(buildProgressLabel(1.5)).toBe('100% built');
+  });
+});
+
+describe('roomBuildDurationLabel', () => {
+  it('renders hours and minutes from ticks (1 tick = 1 sim second)', () => {
+    expect(roomBuildDurationLabel(3600)).toBe('1h 0m');
+    expect(roomBuildDurationLabel(9000)).toBe('2h 30m');
+  });
+
+  it('renders 0h 0m for zero/negative/non-finite ticks, never throwing', () => {
+    expect(roomBuildDurationLabel(0)).toBe('0h 0m');
+    expect(roomBuildDurationLabel(-100)).toBe('0h 0m');
+    expect(roomBuildDurationLabel(Infinity)).toBe('0h 0m');
+  });
+});
+
+describe('crewOptionLabel', () => {
+  it('combines crew count and projected duration', () => {
+    expect(crewOptionLabel(2, 9000)).toBe('2 crew — ~2h 30m');
+    expect(crewOptionLabel(1, 3600)).toBe('1 crew — ~1h 0m');
+  });
+});
+
+describe('roomPaybackCopy', () => {
+  it('renders the rounded lease-day breakeven', () => {
+    expect(roomPaybackCopy(2_700_000, 15_000)).toBe('Buys back in ~180 leased days');
+  });
+
+  it('rounds a non-exact ratio', () => {
+    expect(roomPaybackCopy(100_000, 3_000)).toBe('Buys back in ~33 leased days');
   });
 });
 
