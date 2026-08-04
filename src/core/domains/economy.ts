@@ -23,16 +23,21 @@
 // 2. `depreciationCents` has no computable source yet — no domain exposes a
 //    depreciation-rate selector (assets.ts only exposes point-in-time book
 //    value via `selectBookValueCents`, task-T1.3-brief.md) — it stays 0.
-// 3. Room enumeration gap: `selectors/topology.ts`'s frozen selector list
-//    (task-T1.1-brief.md) has no "list all rooms"/"list leased rooms at a
-//    site" selector, only `selectStarterRoom(s): Room | null` (global, not
-//    per-site). Daily lease postings and forced-abandonment therefore only
-//    ever reach the starter room — correct for alpha's actual reachable
-//    state (design §9.1: "1 site, lease-only rooms", and the fixture this
-//    task ships only ever has that one room) but a real limitation once a
-//    player leases a second room via `room.lease` (real, UI-reachable in
-//    alpha per task-T1.1-brief.md). Flagged in task-T4.3-report.md as a
-//    follow-up for whichever task next extends topology's selector surface.
+// 3. Room enumeration gap (RESOLVED — T4.3 FOLLOW-UP ROUND, contract-
+//    deltas.md): `selectors/topology.ts` originally exposed only
+//    `selectStarterRoom(s): Room | null` (global, not per-site), so daily
+//    lease postings and forced-abandonment only ever reached the starter
+//    room — a real bug once a player leases a second room via `room.lease`
+//    (real, UI-reachable in alpha per task-T1.1-brief.md): that second
+//    room's lease cost silently never got charged, and it could never be
+//    forced-abandoned no matter how deep the cash crisis. Fixed by
+//    consuming the additive `selectLeasedRooms(s): Room[]` selector
+//    (topology.ts, added for exactly this fix) — fleet-wide, every room
+//    with `acquisition === 'leased' && status === 'active'` — in both
+//    `dailyLeaseCents` and `applyNegativeCashTracking` below. Only the
+//    STARTER room keeps its named 21-day forced-abandonment exemption
+//    (design §5.3 names that exemption for the starter room specifically);
+//    every other leased room has no such grace period.
 // 4. §3.2's offline accrual curve ("full rate first 24h, 50% 24-72h,
 //    nothing beyond") is read as applying uniformly to every continuous
 //    cash flow this domain accrues (revenue, power cost, lease, salary) —
@@ -40,6 +45,28 @@
 //    quantities (cash, wear) between events"), not carved out per line
 //    item, and `ctx.offlineRateMultiplier` is already exactly this curve's
 //    value at any given tick (online: 1.0 by construction, `makeTickContext`).
+// 5. Catch-up boundary off-by-ones (RESOLVED — T4.3 FOLLOW-UP ROUND):
+//    catchup.ts's event-jump loop calls the discrete `tick()` with
+//    `ctx.tick = toTick − 1` (it advances continuously to `toTick − 1`,
+//    THEN calls `tick()`, which reads `ctx.tick` from `state.meta.tick`
+//    BEFORE incrementing it to `toTick` — same contract contracts.ts's and
+//    workforce.ts's own `nextScheduledEventTick` comments document). Both of
+//    this domain's `nextScheduledEventTick` candidates were returned
+//    verbatim (`plHistory.length * TICKS_PER_MONTH`,
+//    `negativeCashSinceTick + BALANCE.abandonment.negativeCashSeconds`),
+//    one tick short of the strict-equality checks (`ctx.tick %
+//    TICKS_PER_MONTH === 0`, `elapsed !== negativeCashSeconds`) that
+//    actually gate the transitions in `tick()` — so an event-jump landed
+//    tick() exactly ONE TICK BEFORE the condition, the strict check missed,
+//    nothing fired, and — because the (unfired, unchanged) candidate was
+//    now `<= from` on the very next loop iteration — catchup.ts's `t > from
+//    ? t : Infinity` filter discards it as stale forever. REAL BUG: an
+//    offline 24h-continuous-negative-cash stretch (and, in principle, a
+//    month boundary, though TICKS_PER_MONTH's 30-day span exceeds the 72h
+//    catch-up cap in practice) could be silently skipped rather than fired,
+//    with no error, no retry, and no way to detect it happened short of
+//    reading raw state. Fixed by returning both candidates `+ 1` (same
+//    convention as contracts.ts/workforce.ts's own due-tick fields).
 import { BALANCE } from '../balance';
 import type { EnvelopeCategory } from '../domain-types';
 import type { DomainModule, TickContext } from '../domain-module';
@@ -214,11 +241,14 @@ function tickPowerCostCents(ctx: TickContext): number {
   return (tickPowerCostMW(ctx) * BALANCE.powerRateCentsPerMWh) / 3600;
 }
 
-// Note 3 (file header): only the starter room is reachable.
+// Note 3 (file header, RESOLVED): every active leased room, fleet-wide —
+// not just the starter room.
 function dailyLeaseCents(ctx: TickContext): number {
-  const starterRoom = ctx.selectors.topology.selectStarterRoom(ctx.prevState);
-  if (starterRoom?.acquisition !== 'leased' || starterRoom.status !== 'active') return 0;
-  return starterRoom.leasePerDayCents;
+  let total = 0;
+  for (const room of ctx.selectors.topology.selectLeasedRooms(ctx.prevState)) {
+    total += room.leasePerDayCents;
+  }
+  return total;
 }
 
 // Alpha: founder-only labor (global-constraints.md), and the founder's own
@@ -285,29 +315,30 @@ function applyNegativeCashTracking(state: EconomyState, ctx: TickContext): { sta
     return { state: next, events: [] };
   }
 
+  // Note 3 (file header, RESOLVED): forced abandonment hits every active
+  // leased room fleet-wide, not just the starter room — only the starter
+  // room keeps its named 21-day exemption.
   const events: DomainEvent[] = [];
-  const starterRoom = ctx.selectors.topology.selectStarterRoom(ctx.prevState);
-  if (starterRoom?.acquisition === 'leased' && starterRoom.status === 'active') {
+  for (const room of ctx.selectors.topology.selectLeasedRooms(ctx.prevState)) {
     // §5.3: the starter room is exempt from forced abandonment for the
     // first 21 in-game days — absolute game age (ctx.tick from game start),
-    // not the streak's own age.
-    const exempt = ctx.tick < BALANCE.abandonment.starterRoomExemptDays * TICKS_PER_DAY;
-    if (!exempt) {
-      events.push({ kind: 'topology.roomAbandonForced', roomId: starterRoom.id });
-      // No dedicated IncidentKind exists for forced abandonment
-      // (domain-types.ts's IncidentKind is a Foundation-owned, non-additive
-      // enum outside this task's file list) — 'budget.breach' is the
-      // closest real match (abandonment is fundamentally a sustained
-      // budget/cash crisis outcome); flagged in task-T4.3-report.md.
-      events.push({
-        kind: 'incident.recorded',
-        siteId: starterRoom.siteId,
-        incidentKind: 'budget.breach',
-        severity: 'breach',
-        refId: starterRoom.id,
-        atTick: ctx.tick,
-      });
-    }
+    // not the streak's own age. No other leased room has this exemption.
+    if (room.isStarterRoom && ctx.tick < BALANCE.abandonment.starterRoomExemptDays * TICKS_PER_DAY) continue;
+
+    events.push({ kind: 'topology.roomAbandonForced', roomId: room.id });
+    // No dedicated IncidentKind exists for forced abandonment
+    // (domain-types.ts's IncidentKind is a Foundation-owned, non-additive
+    // enum outside this task's file list) — 'budget.breach' is the
+    // closest real match (abandonment is fundamentally a sustained
+    // budget/cash crisis outcome); flagged in task-T4.3-report.md.
+    events.push({
+      kind: 'incident.recorded',
+      siteId: room.siteId,
+      incidentKind: 'budget.breach',
+      severity: 'breach',
+      refId: room.id,
+      atTick: ctx.tick,
+    });
   }
 
   return { state: next, events };
@@ -506,19 +537,45 @@ export const economyRealModule: DomainModule<EconomyState> = {
   // per-tick during live/fine-resolution play; only a *dedicated*
   // wake-up-exactly-at-each-day-boundary stop is unavailable pending a
   // stored anchor field — flagged in task-T4.3-report.md.
+  // Note 5 (file header, RESOLVED): both candidates are the tick BEFORE the
+  // one tick() actually gets called at during an event-jump (catchup.ts
+  // calls tick() with ctx.tick = toTick − 1) — returned + 1 so toTick − 1
+  // lands exactly on the strict-equality condition tick() checks, matching
+  // contracts.ts's/workforce.ts's own due-tick convention for the identical
+  // reason.
   nextScheduledEventTick(state) {
-    const candidates: number[] = [state.plHistory.length * TICKS_PER_MONTH];
+    const candidates: number[] = [state.plHistory.length * TICKS_PER_MONTH + 1];
     if (state.negativeCashSinceTick !== null) {
-      candidates.push(state.negativeCashSinceTick + BALANCE.abandonment.negativeCashSeconds);
+      candidates.push(state.negativeCashSinceTick + BALANCE.abandonment.negativeCashSeconds + 1);
     }
     return Math.min(...candidates);
   },
 };
 
+// exactRevenueCentsOverRange's shared cycle length (T4.3 FOLLOW-UP ROUND,
+// contract-deltas.md): was hardcoded `60` — correct today only because both
+// of BALANCE's archetype pattern arrays (selectors/contracts.ts's
+// patternFor: inference, batch) happen to share that length, silently
+// fragile the moment they don't. Derived from patterns.inference instead,
+// with a loud dev-time assertion that patterns.batch really does match it —
+// this only ever runs once at module load (a balance.ts content edit, not a
+// runtime user path), so throwing here is safe and correct: it fails fast
+// in CI/dev rather than silently miscomputing revenue for a mixed-archetype
+// fleet in production.
+const PATTERN_CYCLE_LENGTH = BALANCE.patterns.inference.length;
+if (BALANCE.patterns.batch.length !== PATTERN_CYCLE_LENGTH) {
+  throw new Error(
+    `economy.ts: BALANCE.patterns.batch.length (${String(BALANCE.patterns.batch.length)}) !== ` +
+      `BALANCE.patterns.inference.length (${String(PATTERN_CYCLE_LENGTH)}) — exactRevenueCentsOverRange's ` +
+      'shared-cycle-length assumption is broken; every archetype pattern array must be the same length ' +
+      "for this domain's per-cycle math to stay exact across a mixed-archetype fleet",
+  );
+}
+
 // Exact per-placement revenue over [fromTick, toTick), using the pattern's
-// 60-tick periodicity: one representative cycle (60 selector calls) gives
-// the exact per-cycle total, then `fullCycles × cycleTotal + remainder` is
-// exact for any range length — never averaged (design §3.2).
+// PATTERN_CYCLE_LENGTH-tick periodicity: one representative cycle gives the
+// exact per-cycle total, then `fullCycles × cycleTotal + remainder` is exact
+// for any range length — never averaged (design §3.2).
 function exactRevenueCentsOverRange(ctx: TickContext, fromTick: number, toTick: number): number {
   let total = 0;
   for (const placement of ctx.selectors.contracts.selectActivePlacements(ctx.prevState)) {
@@ -527,13 +584,13 @@ function exactRevenueCentsOverRange(ctx: TickContext, fromTick: number, toTick: 
     const rateFactor = (BALANCE.powerRateCentsPerMWh * multiplier) / 3600;
 
     let cycleTotalMW = 0;
-    for (let i = 0; i < 60; i++) {
+    for (let i = 0; i < PATTERN_CYCLE_LENGTH; i++) {
       cycleTotalMW += ctx.selectors.contracts.selectPlacementDrawMW(ctx.prevState, placement.id, fromTick + i);
     }
 
     const span = toTick - fromTick;
-    const fullCycles = Math.floor(span / 60);
-    const remainder = span % 60;
+    const fullCycles = Math.floor(span / PATTERN_CYCLE_LENGTH);
+    const remainder = span % PATTERN_CYCLE_LENGTH;
     let remainderMW = 0;
     for (let i = 0; i < remainder; i++) {
       remainderMW += ctx.selectors.contracts.selectPlacementDrawMW(ctx.prevState, placement.id, fromTick + i);
