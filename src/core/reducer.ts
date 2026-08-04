@@ -22,7 +22,7 @@ import type { DomainEvent } from './domain-events';
 import { BALANCE } from './balance';
 import { makeRng } from './prng';
 import { tickToSeconds } from './sim-time';
-import type { SelectorBag } from './selectors';
+import { selectorBag } from './selectors';
 import type { Action, DomainKey, GameState } from './types';
 
 // arch §2.5 — the fixed domain evaluation order for a tick's apply/settle pass.
@@ -147,7 +147,7 @@ export function makeTickContext(prev: GameState, opts: { offlineRateMultiplier?:
     rng: makeRng(prev.meta.seed, prev.meta.tick),
     balance: BALANCE,
     prevState: prev,
-    selectors: {} satisfies SelectorBag,
+    selectors: selectorBag,
     offlineRateMultiplier: opts.offlineRateMultiplier ?? 1.0,
     isCatchUp: opts.isCatchUp ?? false,
   };

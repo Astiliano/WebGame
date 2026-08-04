@@ -19,6 +19,11 @@ export type EnvelopeCategory = 'repairs' | 'maintenance' | 'freight' | 'contract
 // same depth-1 companion-event + paired-resolution mechanics as 'rack.failed'.
 export type IncidentKind = 'rack.failed' | 'cooling.failed' | 'breaker.tripped' | 'contract.slaBreached' | 'budget.breach' | 'link.cut';
 
+// Trivial and final (task-F9-brief.md contract-deltas.md exception) — not a
+// placeholder. Track 1's verdigris reducer is the source of truth for what
+// each tier unlocks; the tier numbering itself is fixed by design.
+export type VerdigrisTier = 0 | 1 | 2 | 3;
+
 export type MilestoneKind =
   | 'firstContractRevenue'
   | 'firstRackPost'

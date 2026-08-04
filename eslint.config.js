@@ -30,6 +30,10 @@ export default tseslint.config(
     rules: {
       '@typescript-eslint/no-explicit-any': 'error',
       '@typescript-eslint/no-non-null-assertion': 'error',
+      // Underscore-prefixed convention for intentionally-unused parameters
+      // (e.g. trivial stub bodies, task-F9-brief.md) — matches tsc's own
+      // noUnusedParameters exemption, which this rule doesn't inherit.
+      '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_', varsIgnorePattern: '^_' }],
     },
   },
   {

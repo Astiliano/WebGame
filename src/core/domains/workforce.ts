@@ -16,3 +16,16 @@ export function initialWorkforceState(): WorkforceState {
 // No day-1 action kinds in F6 — Track 3 appends real variants (e.g. 'staff.hire',
 // 'job.claim', arch §2.4) alongside its real reducer.
 export type WorkforceAction = never;
+
+// Placeholder shapes (task-F9-brief.md) — src/core/selectors/workforce.ts's
+// frozen signatures need concrete named types without inventing the real
+// shape ahead of Track 3's reducer. Track 3 replaces (additive) these with
+// the plan's real interfaces; the selector signatures that reference them
+// do not change.
+export interface WorkOrder {
+  readonly __pending?: never;
+}
+
+export interface StaffMember {
+  readonly __pending?: never;
+}
