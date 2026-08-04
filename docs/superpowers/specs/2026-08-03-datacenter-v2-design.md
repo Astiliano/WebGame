@@ -1,7 +1,7 @@
-# Data Center Operations — "Hyperscale" — Design Spec (Revision 4)
+# Data Center Operations — "Hyperscale" — Design Spec (Revision 5)
 
 Date: 2026-08-03
-Status: Revision 4. Single coherent spec incorporating round 1, round 2, and round 3 adversarial review resolutions inline. Supersedes all prior drafts (including the original file's own §9 addendum layer) and v1 (single-file `index.html`, 5-minute timed demo).
+Status: Revision 5. Single coherent spec incorporating round 1, round 2, round 3, and round 4 adversarial review resolutions inline. Supersedes all prior drafts (including the original file's own §9 addendum layer) and v1 (single-file `index.html`, 5-minute timed demo).
 
 ## 1. Vision & Pillars
 
@@ -45,13 +45,13 @@ Time-of-day power pricing, demand-response events, and a light event system (hea
 | First contract revenue | 5 min | Day 0 |
 | Trial EV2 granted | 15 min | Day 0 |
 | First component failure | 35 min | Day 1 |
-| Starter row filled | 50 min | Day 1–2 |
-| Signals purchased | 70 min | Day 2 |
+| 3 active racks (starter + 2 purchased) | 50 min | Day 2–3 |
+| Signals purchased | 70 min | Day 3–4 |
 | First hire | ~100 min | Day 3–4 |
 | G1 tier unlocked | ~2.2 hr | Day 5–6 |
 | Second row | ~3.5 hr | Day 7–9 |
 | Room build started | ~4.5 hr | Day 9–11 |
-| G2 tier unlocked | ~6 hr | Day 12–14 |
+| G2 tier unlocked | ~6 hr | Day 12–15 (pending bot-sim confirmation) |
 | Orchestration purchased | ~7.5 hr | Day 14–17 |
 | L1 tier unlocked | ~9 hr | Day 16–19 |
 | Second site | ~11 hr | Day 18–21 |
@@ -122,7 +122,7 @@ Cooling is purchased, physically installed equipment (CRAC/CRAH units, chillers)
 
 | Tier | Name | Cost | Compute slots | Idle draw | Max draw | Heat ratio | Notes |
 |---|---|---|---|---|---|---|---|
-| 1 | AC1 "Air CPU" | $8k | 4 | 0.2 MW | 1.0 MW | ~1:1 | starter; CPU workloads only (CPU-inference, CPU-batch, research) |
+| 1 | AC1 "Air CPU" | $8k | 4 | 0.2 MW | 1.0 MW | ~1:1 | starter; CPU workloads only (CPU-inference, CPU-batch, Research-CPU) |
 | 2 | G1 "GPU Gen1" | $21k | 4 | 0.4 MW | 2.5 MW | 1:1 | unlocks GPU contracts; ~2.6× the AC1 price, bridgeable in 5–7 days from 2 AC1 racks' margin |
 | 3 | G2 "GPU Gen2" | $90k | 6 | 0.5 MW | 4.0 MW | 1:1 | better $/slot; wants row ≥20MW total to be worth it |
 | 4 | L1 "Liquid GPU" | $220k | 8 | 0.6 MW | 6.0 MW | 0.6:1 | liquid-cooled: 40% less room-cooling load per §3.5 |
@@ -188,7 +188,7 @@ Staff roles:
 
 Staff have skill levels 1–3 that grow with completed jobs; named staff with light personality. Salaries are opex.
 
-**The founder is a worker**: a special staff unit, always available, a decent generalist. Early game the player does their own rack-and-stack and troubleshooting. Hands-on tasks are decision-shaped (what to check/swap, in what order), never twitch minigames. **The founder is also staff-of-one in the §4.7 offline dispatch queue**: while the player is away, the founder auto-executes queued work orders at reduced effectiveness — the same skill/tools/travel-derived scaling that applies to any other responder, plus a founder-fatigue modifier — so the very first idle gaps (before any hire exists) still make progress rather than stalling the queue. Troubleshooting depth scales with monitoring tier:
+**The founder is a worker**: a special staff unit, always available, a decent generalist. Early game the player does their own rack-and-stack and troubleshooting. Hands-on tasks are decision-shaped (what to check/swap, in what order), never twitch minigames. **The founder is also staff-of-one in the §4.7 offline dispatch queue**: while the player is away, the founder auto-executes queued work orders at reduced effectiveness — the same skill/tools/travel-derived scaling that applies to any other responder, plus a founder-fatigue modifier seeded at **0.5× effectiveness** (balance.ts) — so the very first idle gaps (before any hire exists) still make progress rather than stalling the queue. Troubleshooting depth scales with monitoring tier:
 - Tier 0 — trial-and-error part swaps.
 - EV2 — power signature narrows the subsystem.
 - Signals — fault pinpointed.
@@ -237,13 +237,13 @@ While the player is away, staff — including the founder as staff-of-one (§4.1
 
 | Archetype / tier | Multiplier |
 |---|---|
-| Research / Batch @ AC1 | 1.8× |
+| All CPU-class archetypes @ AC1 (CPU-inference, CPU-batch, Research-CPU) | 1.8× |
 | Batch / Inference @ G1 | 2.0× |
 | @ G2 | 2.2× |
 | @ L1 | 2.4× |
 | Training | +10–15% over Inference at the same tier |
 
-**Starting price list** (tunable in `balance.ts`; these seed the pacing curve of §2): starting cash **$25k**; EV2 **$6k/site**; Signals **$18k/site**; Orchestration **$45k/site**; row fit-out **$4k**; row breaker **12 MW**; room lease **$150/day** (starter class); hire cost **$2k** + salary **$400/day** (technician baseline); site build **$150k**; fiber link **$25k** + fit-out work order.
+**Starting price list** (tunable in `balance.ts`; these seed the pacing curve of §2): starting cash **$40k**; EV2 **$6k/site**; Signals **$18k/site**; Orchestration **$45k/site**; row fit-out **$4k**; row breaker **12 MW**; room lease **$150/day** (starter class); room purchase **$27k** (starter class, anchoring the 180-leased-days rule of §5.2 at $150/day); room build **$16k** (60% of purchase, §5.2) + construction timer; hire cost **$2k** + salary **$400/day** (technician baseline); site build **$150k**; fiber link **$25k** + fit-out work order.
 
 ### 5.2 Lease vs. buy vs. build
 
@@ -258,6 +258,8 @@ No loans/debt in v2.0. Bankruptcy is impossible by construction: opex for an idl
 ### 5.4 Budget envelopes — teeth, not just alerts
 
 The player sets budget envelopes per spend category, defined as **shares of trailing 30-day revenue** (percentages the player allocates, not absolute numbers), recomputed monthly with a re-allocation prompt. Category shares sum to 100%, so raising one is a real tradeoff against the others — and because the pool itself is trailing revenue, fleet growth mechanically forces periodic re-allocation rather than a set-and-forget slider. **Online, they alert** — decision support, a forecast-vs-envelope warning. **For all automated or offline spending** (Orchestration actions, auto-maintenance, contractor auto-escalation) **they are hard ceilings** — spend simply cannot cross them, regardless of urgency. This is what bounds offline cash exposure and makes the budget system load-bearing gameplay rather than a readout. Budget breaches are logged to the away-report incident list (§2).
+
+**Absolute floors** (balance.ts): early game, share-of-trailing-30-day-revenue caps round to near-zero and would block founder offline repairs before revenue ramps. Each category's effective cap is `max(share × trailing30dRevenue, categoryFloor)` — floors seeded at **$2k for repairs/maintenance**, **$1k for all other categories**. Floors make the early-game bootstrap explicit; shares dominate once revenue ramps and the floor stops binding.
 
 A monthly P&L (revenue, power, leases, salaries, maintenance, depreciation, freight, contractor fees), capex/opex breakdown, and cash-flow forecast make this the CFO layer that keeps scaling legible as the fleet grows — one of the active decision surfaces that keeps late game from becoming an automation vacuum (§7.1).
 
@@ -275,12 +277,14 @@ Three-column shell: left rail = fleet nav (sites/rooms), named finance destinati
 
 - **Scene view**: a top-down, schematic/vector "digital twin" — the default, high-fidelity view (§6.2).
 - **Table view**: a dense data table of the same entities and actions, including work orders as a first-class entity type. This is the **accessibility floor** — a hard requirement, not a fallback: every action available in Scene view must be achievable in Table view via keyboard/AT.
-- **MapView** (center-stage state, multi-site unlock): geography, travel times, and inter-site links (§3.9, §4.2). Fleet nav in the left rail stays a tree; the map is specifically for geography/travel/links, not a nav replacement.
+- **MapView** (center-stage state, multi-site unlock): geography, travel times, and inter-site links (§3.9, §4.2). Fleet nav in the left rail stays a tree; the map is specifically for geography/travel/links, not a nav replacement. MapView is **interactive at 1.0** (fiber builds, staff reassignment) and is explicitly bound to the **accessibility floor** defined for Table view above: every map-initiated action must also be achievable from a keyboard-accessible list/table surface.
 - **FleetCommandPanel** (center-stage state, 1.0 unlock): the cross-site dashboard of §7.2.
 
 A persistent alert strip is visible in every view, regardless of which stage is active.
 
 **Now Panel** (top of right rail, always visible from alpha) is the glanceable check-in surface for pillar #1 (§1): blocked/idle work orders, envelope re-allocation prompts, refresh-queue candidate count (§3.6), expiring board offers, and unacknowledged incidents. The intended 2-minute check-in reads the Now Panel plus the alert strip and acts directly from there, rather than hunting across panels.
+
+**Acknowledge model**: items auto-clear when their underlying condition resolves — acknowledging is never required to make an item disappear. Incident items are acknowledgeable, which moves them to alert history rather than resolving them. Every item type supports snooze (1 hour, or until next session). Acknowledging is read-state only: it never resolves the underlying issue, it just gets the item out of the way. The refresh-queue candidate-count item obeys progressive disclosure (§6.6): it appears only once hardware generations unlock (Beta) — before that, the source is vacuous and the item is absent, not zeroed.
 
 ### 6.2 Scene rendering
 
@@ -404,7 +408,7 @@ src/
 
 - Staff hiring + tools + contractor fallback; spare parts (§4.4).
 - Buy/build rooms + construction.
-- G2/L1 tiers; training/research contracts.
+- G2/L1 tiers; training/Research-CPU contracts.
 - Orchestration; full-scope rack moves.
 - Hardware generations + refresh queue.
 - Time-of-day power pricing; demand response.
