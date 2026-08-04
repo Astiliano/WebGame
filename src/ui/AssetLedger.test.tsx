@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/preact';
-import { assetsRealisticFixture, RACK_AC1_1, RACK_G1_1 } from '@core/domains/__fixtures__/assets.realistic';
+import {
+  assetsRealisticFixture,
+  COOLING_UNIT_1,
+  RACK_AC1_1,
+  RACK_G1_1,
+  TOOL_DIAGNOSTIC_KIT,
+} from '@core/domains/__fixtures__/assets.realistic';
 import { realisticTopologyFixture, SITE_PDX_1 } from '@core/domains/__fixtures__/topology.realistic';
 import { rackId, siteId } from '@core/ids';
 import type { GameState } from '@core/types';
@@ -143,5 +149,90 @@ describe('AssetLedger saved views', () => {
 
     expect(screen.getByTestId('asset-ledger-view-all')).toBeTruthy();
     expect(screen.queryByTestId('asset-ledger-view-refresh-queue')).toBeNull();
+  });
+});
+
+// T6.7-review-fix-1 (alpha scope correction): design §5.5/arch §6 scope
+// racks + cooling units + tools, not racks alone.
+describe('AssetLedger asset scope (racks + cooling + tools)', () => {
+  it('renders a Type-labeled row for a cooling unit and a tool alongside racks', () => {
+    createStore(buildTestState({ topology: realisticTopologyFixture, assets: assetsRealisticFixture }));
+    render(<AssetLedger viewportHeightPx={480} />);
+
+    expect(screen.getByTestId(`asset-type-${RACK_AC1_1}`).textContent).toBe('Rack');
+    expect(screen.getByTestId(`asset-type-${COOLING_UNIT_1}`).textContent).toBe('Cooling');
+    expect(screen.getByTestId(`asset-type-${TOOL_DIAGNOSTIC_KIT}`).textContent).toBe('Tool');
+  });
+
+  it('shows a cooling unit\'s rating and condition, with no age/book-value (rendered as "—")', () => {
+    createStore(buildTestState({ topology: realisticTopologyFixture, assets: assetsRealisticFixture }));
+    render(<AssetLedger viewportHeightPx={480} />);
+
+    const row = screen.getByTestId(`asset-row-${COOLING_UNIT_1}`);
+    expect(row.textContent).toContain('8MW');
+    expect(screen.getByTestId(`asset-condition-${COOLING_UNIT_1}`).textContent).toBe('90%');
+    expect(screen.getByTestId(`asset-age-${COOLING_UNIT_1}`).textContent).toBe('—');
+    expect(screen.getByTestId(`asset-book-value-${COOLING_UNIT_1}`).textContent).toBe('—');
+  });
+
+  it('shows a tool\'s speed multiplier, display-only — no condition/age/book-value, no select checkbox', () => {
+    createStore(buildTestState({ topology: realisticTopologyFixture, assets: assetsRealisticFixture }));
+    render(<AssetLedger viewportHeightPx={480} />);
+
+    const row = screen.getByTestId(`asset-row-${TOOL_DIAGNOSTIC_KIT}`);
+    expect(row.textContent).toContain('1.25x');
+    expect(screen.getByTestId(`asset-condition-${TOOL_DIAGNOSTIC_KIT}`).textContent).toBe('—');
+    expect(screen.getByTestId(`asset-age-${TOOL_DIAGNOSTIC_KIT}`).textContent).toBe('—');
+    expect(screen.getByTestId(`asset-book-value-${TOOL_DIAGNOSTIC_KIT}`).textContent).toBe('—');
+    expect(screen.queryByTestId(`select-${TOOL_DIAGNOSTIC_KIT}`)).toBeNull();
+  });
+
+  it('the type filter narrows rows to the selected kind (All/Racks/Cooling/Tools)', () => {
+    createStore(buildTestState({ topology: realisticTopologyFixture, assets: assetsRealisticFixture }));
+    render(<AssetLedger viewportHeightPx={480} />);
+
+    fireEvent.change(screen.getByTestId('asset-ledger-type-filter'), { target: { value: 'cooling' } });
+
+    expect(screen.getByTestId(`asset-row-${COOLING_UNIT_1}`)).toBeTruthy();
+    expect(screen.queryByTestId(`asset-row-${RACK_AC1_1}`)).toBeNull();
+    expect(screen.queryByTestId(`asset-row-${TOOL_DIAGNOSTIC_KIT}`)).toBeNull();
+
+    fireEvent.change(screen.getByTestId('asset-ledger-type-filter'), { target: { value: 'tool' } });
+
+    expect(screen.getByTestId(`asset-row-${TOOL_DIAGNOSTIC_KIT}`)).toBeTruthy();
+    expect(screen.queryByTestId(`asset-row-${COOLING_UNIT_1}`)).toBeNull();
+
+    fireEvent.change(screen.getByTestId('asset-ledger-type-filter'), { target: { value: 'all' } });
+
+    expect(screen.getByTestId(`asset-row-${RACK_AC1_1}`)).toBeTruthy();
+    expect(screen.getByTestId(`asset-row-${COOLING_UNIT_1}`)).toBeTruthy();
+    expect(screen.getByTestId(`asset-row-${TOOL_DIAGNOSTIC_KIT}`)).toBeTruthy();
+  });
+
+  it('bulk Maintain dispatches for a selected cooling unit too, resolving its site via the room', () => {
+    const store = createStore(buildTestState({ topology: realisticTopologyFixture, assets: assetsRealisticFixture }));
+    render(<AssetLedger viewportHeightPx={480} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    fireEvent.click(screen.getByTestId(`select-${COOLING_UNIT_1}`));
+    fireEvent.click(screen.getByTestId('bulk-maintain'));
+
+    expect(dispatchSpy).toHaveBeenCalledWith({
+      kind: 'job.enqueue',
+      siteId: SITE_PDX_1,
+      payload: { kind: 'maintenance', targetAssetId: COOLING_UNIT_1 },
+    });
+  });
+
+  it('bulk Repair/Resell silently skip a selected cooling unit — rack-only bulk actions', () => {
+    const store = createStore(buildTestState({ topology: realisticTopologyFixture, assets: assetsRealisticFixture }));
+    render(<AssetLedger viewportHeightPx={480} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    fireEvent.click(screen.getByTestId(`select-${COOLING_UNIT_1}`));
+    fireEvent.click(screen.getByTestId('bulk-repair'));
+    fireEvent.click(screen.getByTestId('bulk-resell'));
+
+    expect(dispatchSpy).not.toHaveBeenCalled();
   });
 });

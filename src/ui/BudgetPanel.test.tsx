@@ -32,6 +32,34 @@ describe('BudgetPanel envelope editor', () => {
     expect(screen.getByTestId('apply-envelopes').hasAttribute('disabled')).toBe(false);
   });
 
+  it('accepts a fraction-scale drift of 1e-10 (comfortably within economy.ts\'s own 1e-9 tolerance)', () => {
+    createStore(stateWithEconomy());
+    render(<BudgetPanel />);
+
+    // economy.realistic's percents sum to exactly 100 (15+10+5+10+35+25).
+    // A percent-scale nudge of 1e-8 is a fraction-scale drift of 1e-10 —
+    // the same margin economy.test.ts itself uses for its "within 1e-9"
+    // case (avoids asserting exactly at the float-precision-sensitive
+    // 1e-9 edge, same rationale as that test).
+    fireEvent.input(screen.getByTestId('share-input-repairs'), { target: { value: String(15 + 1e-8) } });
+
+    expect(screen.getByTestId('apply-envelopes').hasAttribute('disabled')).toBe(false);
+  });
+
+  it('rejects a fraction-scale drift of 1e-8 — regression guard for the tolerance-scale bug (T6.7-review-fix-1)', () => {
+    createStore(stateWithEconomy());
+    render(<BudgetPanel />);
+
+    // A percent-scale nudge of 1e-6 is a fraction-scale drift of 1e-8:
+    // ABOVE economy.ts's real 1e-9 tolerance (must be rejected), but
+    // BELOW the bugged `SUM_TOLERANCE * 100` (1e-7) this component used
+    // to compare against — a diff this size would have wrongly passed
+    // Apply before the fix.
+    fireEvent.input(screen.getByTestId('share-input-repairs'), { target: { value: String(15 + 1e-6) } });
+
+    expect(screen.getByTestId('apply-envelopes').hasAttribute('disabled')).toBe(true);
+  });
+
   it('dispatches budget.setEnvelope with fractional shares on Apply', () => {
     const store = createStore(stateWithEconomy());
     render(<BudgetPanel />);

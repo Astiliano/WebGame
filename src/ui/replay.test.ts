@@ -22,7 +22,7 @@ describe('importReplay', () => {
       finalOriginal = apply(finalOriginal, action);
     }
 
-    const bundle: ReplayBundle = { seed, actions };
+    const bundle: ReplayBundle = { seed, actions, droppedCount: 0 };
     const replayed = importReplay(bundle);
 
     expect(hashGameState(replayed)).toBe(hashGameState(finalOriginal));
@@ -30,7 +30,7 @@ describe('importReplay', () => {
   });
 
   it('replaying an empty action list reproduces the fresh (seeded) initial state', () => {
-    const bundle: ReplayBundle = { seed: 'replay-seed-empty', actions: [] };
+    const bundle: ReplayBundle = { seed: 'replay-seed-empty', actions: [], droppedCount: 0 };
     const replayed = importReplay(bundle);
 
     expect(replayed.meta.seed).toBe('replay-seed-empty');

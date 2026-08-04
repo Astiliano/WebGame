@@ -19,6 +19,13 @@ import type { Action, GameState } from '@core/types';
 export interface ReplayBundle {
   seed: string;
   actions: Action[];
+  // How many actions the store's ring-buffer action log had already
+  // dropped (oldest-first) by the time this bundle was captured
+  // (T6.7-review-fix-1: GameStore's action log is capped at
+  // ACTION_LOG_CAP, not unbounded) — a bundle with droppedCount > 0 is
+  // honestly a partial replay, missing its earliest actions; 0 means the
+  // full session was captured.
+  droppedCount: number;
 }
 
 export function importReplay(bundle: ReplayBundle): GameState {

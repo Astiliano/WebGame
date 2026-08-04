@@ -17,7 +17,9 @@ function makeStoreDouble(): { store: GameStore; tickOnce: ReturnType<typeof vi.f
     subscribe: unused,
     replaceState: unused,
     enableActionLog: unused,
+    disableActionLog: unused,
     getActionLog: unused,
+    getDroppedActionCount: unused,
   };
   return { store, tickOnce };
 }

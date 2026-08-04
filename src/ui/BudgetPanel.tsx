@@ -62,7 +62,13 @@ export function BudgetPanel() {
   const showReallocationPrompt = data.monthCount > acknowledgedMonthCount;
 
   const sum = CATEGORIES.reduce((total, c) => total + percents[c], 0);
-  const isValid = Math.abs(sum / 100 - 1.0) <= SUM_TOLERANCE * 100;
+  // T6.7-review-fix-1: this was `<= SUM_TOLERANCE * 100`, which — since
+  // `sum / 100` already converts the percent-scale sum back to the
+  // fraction scale economy.ts validates against — left the *effective*
+  // tolerance at 1e-7 (100x looser than economy.ts's own `1e-9`), not
+  // matching it as the comment above claimed. Comparing directly against
+  // SUM_TOLERANCE (no `* 100`) makes this exact.
+  const isValid = Math.abs(sum / 100 - 1.0) <= SUM_TOLERANCE;
 
   const setPercent = (category: EnvelopeCategory) => (event: Event) => {
     const value = Number((event.currentTarget as HTMLInputElement).value);

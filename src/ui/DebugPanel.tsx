@@ -19,10 +19,22 @@ export function DebugPanel() {
   const state = useGameSelector((s) => s);
   const [levelFilter, setLevelFilter] = useState<LogLevel | 'ALL'>('ALL');
 
-  // Enabling is idempotent (GameStore.ts) — safe to call on every render;
-  // only ever reached because this component only mounts under ?debug=1.
+  // T6.7-review-fix-1: hooks always run regardless of what the component
+  // returns, so the old code called store.enableActionLog() on EVERY
+  // mount — including a mount without ?debug=1, since the gating
+  // `if (!isDebugEnabled()) return null;` below only skips the render
+  // output, not the hooks above it. That silently enabled action logging
+  // forever, with no way to turn it back off. Fixed by moving the
+  // isDebugEnabled() check inside the effect (so an ungated mount is a
+  // no-op) and disabling on cleanup (unmount, or a future re-render
+  // where debug flips off) via the new disableActionLog(), symmetric
+  // with enableActionLog().
   useEffect(() => {
+    if (!isDebugEnabled()) return;
     store.enableActionLog();
+    return () => {
+      store.disableActionLog();
+    };
   }, [store]);
 
   if (!isDebugEnabled()) return null;
@@ -30,7 +42,7 @@ export function DebugPanel() {
   const entries = logger.query(levelFilter === 'ALL' ? {} : { level: levelFilter });
 
   const downloadReplayBundle = (): void => {
-    const bundle: ReplayBundle = { seed: state.meta.seed, actions: [...store.getActionLog()] };
+    const bundle: ReplayBundle = { seed: state.meta.seed, actions: [...store.getActionLog()], droppedCount: store.getDroppedActionCount() };
     const blob = new Blob([JSON.stringify(bundle)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');

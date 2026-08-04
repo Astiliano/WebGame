@@ -1,15 +1,20 @@
-// Asset ledger (design §6.1, task-T6.7-brief.md): the fleet-wide rack
-// registry. Hand-rolled virtualization — fixed row height + a scroll-
-// offset slice, no dependency (windowing libraries weigh more than the
-// 200KB total bundle budget affords, same rationale as the hand-rolled
-// canvas renderer, design §6.2) — so a 2000-rack fleet renders only the
-// rows actually in view (+ overscan), never all 2000 DOM rows at once.
-import { useCallback, useState } from 'preact/hooks';
+// Asset ledger (design §6.1/§5.5, arch §6, task-T6.7-brief.md +
+// T6.7-review-fix-1 (alpha scope correction)): the fleet-wide asset
+// registry. Alpha scope is racks + cooling units + tools (arch §6), not
+// racks alone — the Type column/filter distinguishes them, since the
+// three kinds don't share a row shape (cooling has no tier/age, tools
+// have neither condition nor age nor a book value; see LedgerRow below).
+// Hand-rolled virtualization — fixed row height + a scroll-offset slice,
+// no dependency (windowing libraries weigh more than the 200KB total
+// bundle budget affords, same rationale as the hand-rolled canvas
+// renderer, design §6.2) — so a large fleet renders only the rows
+// actually in view (+ overscan), never all rows as DOM at once.
+import { useState } from 'preact/hooks';
 import { BALANCE } from '@core/balance';
 import type { Rack } from '@core/domains/assets';
-import type { RackId } from '@core/ids';
+import type { CoolingUnitId, RackId, ToolId } from '@core/ids';
 import { selectBookValueCents } from '@core/selectors/assets';
-import { selectSiteOfRack } from '@core/selectors/topology';
+import { selectSiteForRoom, selectSiteOfRack } from '@core/selectors/topology';
 import type { GameState } from '@core/types';
 import { assetVisualState } from '@scene/renderer';
 import { onActivateKey } from './keyboardActivation';
@@ -18,70 +23,155 @@ import { useGameSelector, useGameStore } from './store/GameStore';
 export const ROW_HEIGHT_PX = 32;
 const OVERSCAN_ROWS = 5;
 
-function byId(a: Rack, b: Rack): number {
+type LedgerRowType = 'rack' | 'cooling' | 'tool';
+type LedgerAssetId = RackId | CoolingUnitId | ToolId;
+// Only racks/cooling are selectable for bulk actions — tools are
+// display-only (no maintenance/repair/resell lifecycle exists for them
+// in core/, per @core/domains/assets.ts's Tool shape: no condition, no
+// age, no scheduledFailure).
+type SelectableAssetId = RackId | CoolingUnitId;
+
+interface LedgerRow {
+  id: LedgerAssetId;
+  type: LedgerRowType;
+  // Tier for racks, rating for cooling, speed multiplier for tools — the
+  // one "capability" fact each asset kind actually has, shown in the
+  // same column since no row has more than one of these.
+  label: string;
+  condition: number | null; // racks/cooling only
+  ageTicks: number | null; // racks only
+  location: string;
+  bookValueCents: number | null; // racks only — cooling/tools have no
+  // purchaseCents on the instance (only a flat BALANCE price), so a book
+  // value can't be derived the same way without fabricating one; shown
+  // as "—" rather than a made-up number.
+  visualState: ReturnType<typeof assetVisualState> | null; // tools have no online/condition/scheduledFailure shape
+}
+
+function byId(a: LedgerRow, b: LedgerRow): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-function selectAllRacks(s: GameState): Rack[] {
-  return Object.values(s.assets.racks).sort(byId);
+function rackLocationText(location: Rack['location']): string {
+  return location.kind === 'slot' ? location.slotId : `storage (${location.siteId})`;
 }
 
-function locationText(rack: Rack): string {
-  return rack.location.kind === 'slot' ? rack.location.slotId : `storage (${rack.location.siteId})`;
+function selectAllRows(s: GameState): LedgerRow[] {
+  const rackRows: LedgerRow[] = Object.values(s.assets.racks).map((rack) => ({
+    id: rack.id,
+    type: 'rack',
+    label: rack.tier,
+    condition: rack.condition,
+    ageTicks: rack.ageTicks,
+    location: rackLocationText(rack.location),
+    bookValueCents: selectBookValueCents(s, rack.id),
+    visualState: assetVisualState(rack),
+  }));
+  const coolingRows: LedgerRow[] = Object.values(s.assets.coolingUnits).map((unit) => ({
+    id: unit.id,
+    type: 'cooling',
+    label: `${String(unit.ratingMW)}MW`,
+    condition: unit.condition,
+    ageTicks: null,
+    location: `room ${unit.roomId}`,
+    bookValueCents: null,
+    visualState: assetVisualState(unit),
+  }));
+  const toolRows: LedgerRow[] = Object.values(s.assets.tools).map((tool) => ({
+    id: tool.id,
+    type: 'tool',
+    label: `${String(tool.speedMultiplier)}x`,
+    condition: null,
+    ageTicks: null,
+    location: tool.siteId,
+    bookValueCents: null,
+    visualState: null,
+  }));
+  return [...rackRows, ...coolingRows, ...toolRows].sort(byId);
 }
+
+const TYPE_LABEL: Record<LedgerRowType, string> = { rack: 'Rack', cooling: 'Cooling', tool: 'Tool' };
+
+const TYPE_FILTER_OPTIONS = [
+  { value: 'all', label: 'All' },
+  { value: 'rack', label: 'Racks' },
+  { value: 'cooling', label: 'Cooling' },
+  { value: 'tool', label: 'Tools' },
+] as const satisfies readonly { value: 'all' | LedgerRowType; label: string }[];
+type TypeFilter = (typeof TYPE_FILTER_OPTIONS)[number]['value'];
 
 export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: number }) {
-  const racks = useGameSelector(useCallback((s: GameState) => selectAllRacks(s), []));
-  const bookValueByRack = useGameSelector(
-    useCallback((s: GameState) => Object.fromEntries(racks.map((r) => [r.id, selectBookValueCents(s, r.id)])), [racks]),
-  );
+  const rows = useGameSelector(selectAllRows);
   const store = useGameStore();
 
   const [scrollTop, setScrollTop] = useState(0);
-  const [selected, setSelected] = useState<Set<RackId>>(new Set());
+  const [selected, setSelected] = useState<Set<SelectableAssetId>>(new Set());
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
 
-  const totalHeightPx = racks.length * ROW_HEIGHT_PX;
+  const filteredRows = typeFilter === 'all' ? rows : rows.filter((row) => row.type === typeFilter);
+
+  const totalHeightPx = filteredRows.length * ROW_HEIGHT_PX;
   const firstIndex = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT_PX) - OVERSCAN_ROWS);
   const visibleRowCount = Math.ceil(viewportHeightPx / ROW_HEIGHT_PX) + OVERSCAN_ROWS * 2;
-  const lastIndex = Math.min(racks.length, firstIndex + visibleRowCount);
-  const visibleRacks = racks.slice(firstIndex, lastIndex);
+  const lastIndex = Math.min(filteredRows.length, firstIndex + visibleRowCount);
+  const visibleRows = filteredRows.slice(firstIndex, lastIndex);
 
-  const toggleSelected = (rackId: RackId) => () => {
+  const toggleSelected = (assetId: SelectableAssetId) => () => {
     setSelected((prev) => {
       const next = new Set(prev);
-      if (next.has(rackId)) next.delete(rackId);
-      else next.add(rackId);
+      if (next.has(assetId)) next.delete(assetId);
+      else next.add(assetId);
       return next;
     });
   };
 
+  // Maintain applies to both racks and cooling units (design §5.5/arch
+  // §6) — site resolution differs per kind (a rack's site comes from its
+  // slot's row/room; a cooling unit's comes directly from its room), so
+  // each selected id is looked up against both maps at click time (not
+  // the reactively-selected `rows`, to avoid stale-closure risk across a
+  // bulk-dispatch loop — same rationale as T6.7's original bulk actions).
   const bulkMaintain = (): void => {
     const state = store.getState();
-    for (const rackId of selected) {
-      const siteId = selectSiteOfRack(state, rackId);
-      if (siteId === null) continue;
-      store.dispatch({ kind: 'job.enqueue', siteId, payload: { kind: 'maintenance', targetAssetId: rackId } });
+    for (const assetId of selected) {
+      const rack = state.assets.racks[assetId as RackId];
+      if (rack) {
+        const siteId = selectSiteOfRack(state, rack.id);
+        if (siteId !== null) store.dispatch({ kind: 'job.enqueue', siteId, payload: { kind: 'maintenance', targetAssetId: rack.id } });
+        continue;
+      }
+      const unit = state.assets.coolingUnits[assetId as CoolingUnitId];
+      if (!unit) continue;
+      const siteId = selectSiteForRoom(state, unit.roomId);
+      if (siteId !== null) store.dispatch({ kind: 'job.enqueue', siteId, payload: { kind: 'maintenance', targetAssetId: unit.id } });
     }
   };
 
+  // Repair/Resell are rack-only bulk actions (design §5.5/arch §6:
+  // "cooling rows get Maintain bulk action only") — a cooling id in the
+  // selection is silently skipped rather than erroring, since selection
+  // is shared across both selectable row types.
   const bulkRepair = (): void => {
     const state = store.getState();
-    for (const rackId of selected) {
-      const siteId = selectSiteOfRack(state, rackId);
-      if (siteId === null) continue;
-      const rack = state.assets.racks[rackId];
+    for (const assetId of selected) {
+      const rack = state.assets.racks[assetId as RackId];
       if (!rack) continue;
+      const siteId = selectSiteOfRack(state, rack.id);
+      if (siteId === null) continue;
       store.dispatch({
         kind: 'job.enqueue',
         siteId,
-        payload: { kind: 'repair', targetAssetId: rackId, costCents: BALANCE.tiers[rack.tier].repairCostCents },
+        payload: { kind: 'repair', targetAssetId: rack.id, costCents: BALANCE.tiers[rack.tier].repairCostCents },
       });
     }
   };
 
   const bulkResell = (): void => {
-    for (const rackId of selected) {
-      store.dispatch({ kind: 'rack.resell', rackId });
+    const state = store.getState();
+    for (const assetId of selected) {
+      const rack = state.assets.racks[assetId as RackId];
+      if (!rack) continue;
+      store.dispatch({ kind: 'rack.resell', rackId: rack.id });
     }
   };
 
@@ -97,6 +187,23 @@ export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: num
           All assets
         </button>
       </div>
+
+      <label class="vg-asset-ledger-type-filter">
+        Type
+        <select
+          data-testid="asset-ledger-type-filter"
+          value={typeFilter}
+          onChange={(event) => {
+            setTypeFilter(event.currentTarget.value as TypeFilter);
+          }}
+        >
+          {TYPE_FILTER_OPTIONS.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      </label>
 
       <div class="vg-asset-ledger-bulk-actions">
         <button type="button" data-testid="bulk-maintain" disabled={selected.size === 0} onClick={bulkMaintain} onKeyDown={onActivateKey(bulkMaintain)}>
@@ -121,33 +228,35 @@ export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: num
         <div style={{ height: `${String(totalHeightPx)}px`, position: 'relative' }}>
           <table style={{ position: 'absolute', top: `${String(firstIndex * ROW_HEIGHT_PX)}px`, left: 0, right: 0 }}>
             <tbody>
-              {visibleRacks.map((rack) => {
-                const state = assetVisualState(rack);
-                return (
-                  <tr key={rack.id} data-testid={`asset-row-${rack.id}`} style={{ height: `${String(ROW_HEIGHT_PX)}px` }}>
-                    <td>
+              {visibleRows.map((row) => (
+                <tr key={row.id} data-testid={`asset-row-${row.id}`} style={{ height: `${String(ROW_HEIGHT_PX)}px` }}>
+                  <td>
+                    {/* Tools are display-only — no checkbox, since no bulk
+                        action (Maintain/Repair/Resell) applies to them. */}
+                    {row.type !== 'tool' && (
                       <input
                         type="checkbox"
-                        data-testid={`select-${rack.id}`}
-                        checked={selected.has(rack.id)}
-                        onChange={toggleSelected(rack.id)}
+                        data-testid={`select-${row.id}`}
+                        checked={selected.has(row.id as SelectableAssetId)}
+                        onChange={toggleSelected(row.id as SelectableAssetId)}
                       />
-                    </td>
-                    <td>{rack.id}</td>
-                    <td>{rack.tier}</td>
-                    <td class={`vg-state-${state}`} data-testid={`asset-condition-${rack.id}`}>
-                      {rack.condition}%
-                    </td>
-                    <td class="vg-mono" data-testid={`asset-age-${rack.id}`}>
-                      {rack.ageTicks}
-                    </td>
-                    <td data-testid={`asset-location-${rack.id}`}>{locationText(rack)}</td>
-                    <td class="vg-mono" data-testid={`asset-book-value-${rack.id}`}>
-                      ${((bookValueByRack[rack.id] ?? 0) / 100).toFixed(2)}
-                    </td>
-                  </tr>
-                );
-              })}
+                    )}
+                  </td>
+                  <td data-testid={`asset-type-${row.id}`}>{TYPE_LABEL[row.type]}</td>
+                  <td>{row.id}</td>
+                  <td>{row.label}</td>
+                  <td class={row.visualState ? `vg-state-${row.visualState}` : undefined} data-testid={`asset-condition-${row.id}`}>
+                    {row.condition === null ? '—' : `${String(row.condition)}%`}
+                  </td>
+                  <td class="vg-mono" data-testid={`asset-age-${row.id}`}>
+                    {row.ageTicks ?? '—'}
+                  </td>
+                  <td data-testid={`asset-location-${row.id}`}>{row.location}</td>
+                  <td class="vg-mono" data-testid={`asset-book-value-${row.id}`}>
+                    {row.bookValueCents === null ? '—' : `$${(row.bookValueCents / 100).toFixed(2)}`}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
