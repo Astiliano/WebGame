@@ -172,6 +172,7 @@ describe('selectRoomsForSite / selectLeasedRooms (T1.4 review round 1 addendum)'
         status: 'active',
         openedAtTick: 0,
         isStarterRoom: true,
+        facilityFeedCapacityMW: 6,
       },
       [roomLeasedActiveA2]: {
         id: roomLeasedActiveA2,
@@ -182,6 +183,7 @@ describe('selectRoomsForSite / selectLeasedRooms (T1.4 review round 1 addendum)'
         status: 'active',
         openedAtTick: 100,
         isStarterRoom: false,
+        facilityFeedCapacityMW: 6,
       },
       [roomPurchasedA]: {
         id: roomPurchasedA,
@@ -192,6 +194,7 @@ describe('selectRoomsForSite / selectLeasedRooms (T1.4 review round 1 addendum)'
         status: 'active',
         openedAtTick: 200,
         isStarterRoom: false,
+        facilityFeedCapacityMW: 6,
       },
       [roomLeasedAbandonedA]: {
         id: roomLeasedAbandonedA,
@@ -202,6 +205,7 @@ describe('selectRoomsForSite / selectLeasedRooms (T1.4 review round 1 addendum)'
         status: 'abandoned',
         openedAtTick: 300,
         isStarterRoom: false,
+        facilityFeedCapacityMW: 6,
       },
       [roomLeasedActiveB]: {
         id: roomLeasedActiveB,
@@ -212,6 +216,7 @@ describe('selectRoomsForSite / selectLeasedRooms (T1.4 review round 1 addendum)'
         status: 'active',
         openedAtTick: 0,
         isStarterRoom: true,
+        facilityFeedCapacityMW: 6,
       },
     },
     rows: {},
