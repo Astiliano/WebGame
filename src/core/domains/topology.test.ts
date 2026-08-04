@@ -6,7 +6,7 @@ import { describe, expect, expectTypeOf, test } from 'vitest';
 import { BALANCE } from '../balance';
 import type { TickContext } from '../domain-module';
 import { stubOnlyState } from '../fixtures/gameState.stubOnly';
-import { rackId, roomId, rowId, siteId, slotId } from '../ids';
+import { buildId, rackId, roomId, rowId, siteId, slotId } from '../ids';
 import { makeRng } from '../prng';
 import { selectorBag } from '../selectors';
 import { tickToSeconds } from '../sim-time';
@@ -119,7 +119,7 @@ describe('applyAction room.build (design §3.3)', () => {
 
     const { state: afterCompletion, events } = topologyRealModule.applyEvent(
       afterBuild,
-      { kind: 'construction.completed', buildId: 'build-1' as never, targetKind: 'room', targetId: builtRoom.id },
+      { kind: 'construction.completed', buildId: buildId('build-1'), targetKind: 'room', targetId: builtRoom.id },
       makeCtx(0),
     );
     expect(afterCompletion.rooms[builtRoom.id]?.status).toBe('active');
@@ -479,7 +479,7 @@ describe('applyEvent construction.completed', () => {
   test('is a no-op for targetKind: site (no topology-owned pending record in alpha)', () => {
     const { state: next } = topologyRealModule.applyEvent(
       FIXTURE_STATE,
-      { kind: 'construction.completed', buildId: 'build-2' as never, targetKind: 'site', targetId: SITE_PDX_1 },
+      { kind: 'construction.completed', buildId: buildId('build-2'), targetKind: 'site', targetId: SITE_PDX_1 },
       makeCtx(0),
     );
     expect(next).toBe(FIXTURE_STATE);
@@ -488,7 +488,7 @@ describe('applyEvent construction.completed', () => {
   test('is a no-op when the targeted room does not exist', () => {
     const { state: next } = topologyRealModule.applyEvent(
       FIXTURE_STATE,
-      { kind: 'construction.completed', buildId: 'build-3' as never, targetKind: 'room', targetId: roomId('room-does-not-exist') },
+      { kind: 'construction.completed', buildId: buildId('build-3'), targetKind: 'room', targetId: roomId('room-does-not-exist') },
       makeCtx(0),
     );
     expect(next).toBe(FIXTURE_STATE);
@@ -498,7 +498,7 @@ describe('applyEvent construction.completed', () => {
     // ROOM_PDX_1_STARTER is already 'active'.
     const { state: next } = topologyRealModule.applyEvent(
       FIXTURE_STATE,
-      { kind: 'construction.completed', buildId: 'build-4' as never, targetKind: 'room', targetId: ROOM_PDX_1_STARTER },
+      { kind: 'construction.completed', buildId: buildId('build-4'), targetKind: 'room', targetId: ROOM_PDX_1_STARTER },
       makeCtx(0),
     );
     expect(next).toBe(FIXTURE_STATE);
