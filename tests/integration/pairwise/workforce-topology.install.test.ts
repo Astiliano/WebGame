@@ -26,6 +26,7 @@ function almostDoneOrder(overrides: Partial<WorkOrder> & Pick<WorkOrder, 'id' | 
     spendAuth: 'notRequired',
     dueAtTick: null,
     spendRequestedAtTick: null,
+    contractor: false,
     ...overrides,
   };
 }

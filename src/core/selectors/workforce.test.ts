@@ -17,6 +17,7 @@ import type { GameState } from '../types';
 import {
   selectActiveJobForStaff,
   selectBlockedJobs,
+  selectContractorPolicy,
   selectFounder,
   selectPmBonusForSite,
   selectQueueForSite,
@@ -66,6 +67,7 @@ describe('selectQueueForSite', () => {
           spendAuth: 'notRequired',
           dueAtTick: null,
           spendRequestedAtTick: null,
+          contractor: false,
         },
         {
           id: jobId('job-a'),
@@ -78,6 +80,7 @@ describe('selectQueueForSite', () => {
           spendAuth: 'notRequired',
           dueAtTick: null,
           spendRequestedAtTick: null,
+          contractor: false,
         },
         {
           id: jobId('job-b'),
@@ -90,10 +93,12 @@ describe('selectQueueForSite', () => {
           spendAuth: 'notRequired',
           dueAtTick: null,
           spendRequestedAtTick: null,
+          contractor: false,
         },
       ],
       history: {},
       blueprints: [],
+      contractorAutoEscalate: { repairs: false, maintenance: false, freight: false, contractors: false, capex: false, salaries: false },
     };
     const state: GameState = { ...stubOnlyState, workforce: tieState };
 
@@ -199,6 +204,23 @@ describe('selectPmBonusForSite (task-B3.2-brief.md, §4.1 — construction.ts\'s
   });
 });
 
+describe('selectContractorPolicy (task-B3.3-brief.md)', () => {
+  test('returns false for every category on a fresh fixture (default off)', () => {
+    expect(selectContractorPolicy(fixtureState, 'repairs')).toBe(false);
+    expect(selectContractorPolicy(fixtureState, 'maintenance')).toBe(false);
+    expect(selectContractorPolicy(fixtureState, 'contractors')).toBe(false);
+  });
+
+  test('reflects an enabled category', () => {
+    const state: GameState = {
+      ...fixtureState,
+      workforce: { ...workforceRealisticFixture, contractorAutoEscalate: { ...workforceRealisticFixture.contractorAutoEscalate, repairs: true } },
+    };
+    expect(selectContractorPolicy(state, 'repairs')).toBe(true);
+    expect(selectContractorPolicy(state, 'maintenance')).toBe(false); // untouched categories stay false
+  });
+});
+
 describe('selectors never mutate state (freeze test)', () => {
   test('every workforce selector runs clean against a deep-frozen GameState', () => {
     const frozenState = deepFreeze({ ...stubOnlyState, workforce: structuredClone(workforceRealisticFixture) });
@@ -210,6 +232,7 @@ describe('selectors never mutate state (freeze test)', () => {
       selectFounder(frozenState);
       selectStaffBySite(frozenState, FIXTURE_SITE_ID);
       selectPmBonusForSite(frozenState, FIXTURE_SITE_ID);
+      selectContractorPolicy(frozenState, 'repairs');
     }).not.toThrow();
 
     // And the frozen source data itself is provably untouched.

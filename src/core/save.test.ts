@@ -135,6 +135,17 @@ describe('save-v1-minimal.json fixture (task-B0.2-brief.md Step 2 — NEVER chan
     // Beta B4.2: same loud-failure canary for contracts' own migrations[1] —
     // the fixture's raw JSON has no anchorOfferState field at all.
     expect(state.contracts.anchorOfferState).toEqual({});
+    // Beta B3.3: same loud-failure canary for workforce's EXTENDED
+    // migrations[1] — the fixture's raw JSON has no contractorAutoEscalate
+    // field at all (predates contractor fallback entirely).
+    expect(state.workforce.contractorAutoEscalate).toEqual({
+      repairs: false,
+      maintenance: false,
+      freight: false,
+      contractors: false,
+      capex: false,
+      salaries: false,
+    });
   });
 });
 
@@ -145,6 +156,7 @@ describe('retention pruning on deserialize', () => {
       staff: {},
       queue: [],
       blueprints: [],
+      contractorAutoEscalate: { repairs: false, maintenance: false, freight: false, contractors: false, capex: false, salaries: false },
       history: {
         [SITE]: Array.from({ length: 260 }, (_, i) => ({
           jobId: jobId(`job-${String(i)}`),

@@ -135,6 +135,7 @@ export function initialGameState(seed: string): GameState {
     queue: [],
     history: {},
     blueprints: [],
+    contractorAutoEscalate: { repairs: false, maintenance: false, freight: false, contractors: false, capex: false, salaries: false },
   };
 
   const starterOffer = buildStarterOffer();

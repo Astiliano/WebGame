@@ -7,10 +7,12 @@
 // inject a registry with one or more domains swapped for spy/fake
 // DomainModules, the same seam reducer.ts's tick()/apply() use (T5.1).
 import { describe, expect, test } from 'vitest';
+import { BALANCE } from '@core/balance';
 import type { DomainModule, TickContext } from '@core/domain-module';
+import type { WorkOrder } from '@core/domains/workforce';
 import { hashRoll } from '@core/prng';
 import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
-import { staffId } from '@core/ids';
+import { jobId, rackId, siteId, staffId } from '@core/ids';
 import { DOMAIN_ORDER, modules, tick } from '@core/reducer';
 import type { SelectorBag } from '@core/selectors';
 import { offlineRateFor, TICKS_PER_HOUR } from '@core/sim-time';
@@ -131,6 +133,88 @@ describe('catchUp() — event-jump loop (arch §2.6 step 2, round-2 stale-fromTi
     // that brings meta.tick from dueTick-1 to dueTick is where the due
     // event's discrete transition fires, arch §2.6).
     expect(fired).toEqual([4999, 19999, 44999]);
+  });
+});
+
+describe('catchUp() x workforce — contractor auto-escalation fires DURING offline catch-up, not just on the next live tick (task-B3.3-brief.md fix round 1, HIGH)', () => {
+  const SITE = siteId('site-catchup-escalate');
+
+  // An unclaimed, pending repair job with its 'repairs' category's
+  // auto-escalate toggle enabled — the age anchor (spendRequestedAtTick) is
+  // the departure tick (0), so BALANCE.contractorAutoEscalateAfterTicks
+  // (7200) ticks later is exactly the escalation boundary. Every other
+  // domain in `stubOnlyState` is genuinely empty (no rooms/racks/contracts),
+  // so nothing else contributes a competing nextScheduledEventTick inside
+  // this window — the real regression this test guards against is
+  // nextScheduledEventTickImpl never surfacing this job's deadline at all,
+  // which would let catchUp()'s event-jump loop sail straight past 7200s
+  // (its fine-resolution window is only 3600s) with no reason to stop, so
+  // the fix round 1 escalation would only ever fire on the FIRST LIVE
+  // tick() call after catch-up ends — defeating the entire offline point.
+  function pendingRepairState(costCents: number): GameState {
+    const order: WorkOrder = {
+      id: jobId('job-escalate'),
+      siteId: SITE,
+      payload: { kind: 'repair', targetAssetId: rackId('rack-escalate'), costCents },
+      priorityBand: 1,
+      claimedBy: null,
+      progressTicks: 0,
+      requiredTicks: BALANCE.laborHours.repair * TICKS_PER_HOUR,
+      spendAuth: 'pending',
+      dueAtTick: null,
+      spendRequestedAtTick: 0,
+      contractor: false,
+    };
+    return {
+      ...stubOnlyState,
+      workforce: {
+        staff: {},
+        queue: [order],
+        history: {},
+        blueprints: [],
+        contractorAutoEscalate: { repairs: true, maintenance: false, freight: false, contractors: false, capex: false, salaries: false },
+      },
+    };
+  }
+
+  test('authorized variant: a contractor cost under the fleet-wide contractors floor converts AND authorizes during catch-up', () => {
+    // base 40_000 x BALANCE.contractor.costMultiplier (2.0) = 80_000, under
+    // the 'contractors' category's floor (BALANCE.envelopes.floorCents =
+    // 100_000; trailing30dRevenueCents is 0 on a fresh economy, so the floor
+    // IS the effective cap) — not a breach, authorized even under the
+    // offline hard-cap rule.
+    const state = pendingRepairState(40_000);
+    const { state: next } = catchUp(state, 8_000); // spans well past the 7200-tick threshold
+
+    const job = next.workforce.queue[0];
+    expect(job?.contractor).toBe(true);
+    expect(job?.spendAuth).toBe('authorized');
+    expect(next.economy.cashCents).toBe(BALANCE.startingCashCents - 80_000);
+  });
+
+  test('rejected variant: a contractor cost over the floor converts but is REJECTED — the offline hard-cap path', () => {
+    // base 80_000 x 2.0 = 160_000 > the 100_000 floor — a breach, and
+    // ctx.isCatchUp is true for every tick() call inside catchUp(), so
+    // design §5.4's offline hard-cap rejects it outright (online, the same
+    // breach would still authorize — this is what proves the offline path
+    // specifically, not just "any breach").
+    const state = pendingRepairState(80_000);
+    const { state: next } = catchUp(state, 8_000);
+
+    const job = next.workforce.queue[0];
+    expect(job?.contractor).toBe(true);
+    expect(job?.spendAuth).toBe('rejected');
+    expect(next.economy.cashCents).toBe(BALANCE.startingCashCents); // unchanged — rejected, no deduction
+  });
+
+  test('never fires before the boundary: with the toggle disabled, the job never converts across the same span', () => {
+    const state = pendingRepairState(40_000);
+    const disabled: GameState = {
+      ...state,
+      workforce: { ...state.workforce, contractorAutoEscalate: { ...state.workforce.contractorAutoEscalate, repairs: false } },
+    };
+    const { state: next } = catchUp(disabled, 8_000);
+    expect(next.workforce.queue[0]?.contractor).toBe(false);
   });
 });
 

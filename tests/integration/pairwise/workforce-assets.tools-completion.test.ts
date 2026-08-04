@@ -46,6 +46,7 @@ function almostDoneOrder(overrides: Partial<WorkOrder> & Pick<WorkOrder, 'id' | 
     spendAuth: 'notRequired', // pre-authorized/free for this test — the spend handshake itself is economy-workforce.spend.test.ts's job
     dueAtTick: null,
     spendRequestedAtTick: null,
+    contractor: false,
     ...overrides,
   };
 }

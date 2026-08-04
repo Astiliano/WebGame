@@ -309,12 +309,14 @@ describe('ACTION_OWNER (arch §2.4)', () => {
     expect(ACTION_OWNER['verdigris.purchaseTier']).toBe('verdigris');
   });
 
-  test('workforce region routes all 5 real kinds to workforce (T3.1)', () => {
+  test('workforce region routes all 7 real kinds to workforce (T3.1 + Beta B3.3)', () => {
     expect(ACTION_OWNER['job.enqueue']).toBe('workforce');
     expect(ACTION_OWNER['job.cancel']).toBe('workforce');
     expect(ACTION_OWNER['staff.hire']).toBe('workforce');
     expect(ACTION_OWNER['blueprint.save']).toBe('workforce');
     expect(ACTION_OWNER['blueprint.stamp']).toBe('workforce');
+    expect(ACTION_OWNER['job.assignContractor']).toBe('workforce');
+    expect(ACTION_OWNER['contractor.setAutoEscalate']).toBe('workforce');
   });
 
   test('contracts region routes all 5 real kinds to contracts (T4.1)', () => {
@@ -346,8 +348,8 @@ describe('ACTION_OWNER (arch §2.4)', () => {
     expect(ACTION_OWNER['incident.snooze']).toBe('incidents');
   });
 
-  test('has exactly 27 entries (7 topology + 1 verdigris + 5 assets + 5 workforce + 5 contracts + 1 power + 1 economy + 2 incidents)', () => {
-    expect(Object.keys(ACTION_OWNER)).toHaveLength(27);
+  test('has exactly 29 entries (7 topology + 1 verdigris + 5 assets + 7 workforce + 5 contracts + 1 power + 1 economy + 2 incidents)', () => {
+    expect(Object.keys(ACTION_OWNER)).toHaveLength(29);
   });
 });
 

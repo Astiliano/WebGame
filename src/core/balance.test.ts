@@ -316,6 +316,10 @@ describe('Beta B0.2 balance constants', () => {
     });
   });
 
+  test('contractorAutoEscalateAfterTicks (task-B3.3-brief.md deterministic threshold)', () => {
+    expect(BALANCE.contractorAutoEscalateAfterTicks).toBe(7200);
+  });
+
   test('tools catalog', () => {
     expect(BALANCE.tools).toEqual({
       serverLift: { costCents: 350_000, multiplier: 1.25, appliesTo: ['install', 'move'] },

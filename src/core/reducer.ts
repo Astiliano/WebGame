@@ -103,6 +103,8 @@ export const ACTION_OWNER: Record<Action['kind'], DomainKey> = {
   'staff.hire': 'workforce',
   'blueprint.save': 'workforce',
   'blueprint.stamp': 'workforce',
+  'job.assignContractor': 'workforce',
+  'contractor.setAutoEscalate': 'workforce',
   // === construction region — append-only ===
   // === contracts region — append-only ===
   'contract.accept': 'contracts',

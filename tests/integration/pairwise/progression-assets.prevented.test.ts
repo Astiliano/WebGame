@@ -34,6 +34,7 @@ function stateWithRepairAboutToComplete(): GameState {
     spendAuth: 'notRequired',
     dueAtTick: null,
     spendRequestedAtTick: null,
+    contractor: false,
   };
   return {
     ...gameStateMinimal,
