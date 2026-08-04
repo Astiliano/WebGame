@@ -3,7 +3,7 @@
 Three lenses re-verified architecture rev 2. All round-1 items (18 resolutions) substantively closed — fixes verified as real mechanisms, not prose. New findings, all resolved into one rev-3 patch:
 
 ## Coverage lens (6/7 orphans closed)
-1. **Blueprint stamping still orphaned** → workforce.ts owns template storage (`blueprints` in WorkforceState — saved layout recipes as pure data) AND blueprint.save/stamp actions; stamp expands into typed work orders; Orchestration-gated via verdigris selector; Beta-scoped (stubbed alpha).
+1. **Blueprint stamping still orphaned** → workforce.ts owns template storage (`blueprints` in WorkforceState — saved layout recipes as pure data) AND blueprint.save/stamp actions; stamp expands into existing work-order payload kinds (install/coolingInstall/electricalFitOut — no new cases downstream); Orchestration-gated via verdigris selector; **1.0-scoped per design §9.3** (stubbed through alpha AND Beta — designer-verified correction of this record's original "Beta" error).
 2. §5.3 21-day bootstrap exemption itemized as its own named test on economy.ts.
 
 ## Parallel lens (7/8 closed; 1 new bug)

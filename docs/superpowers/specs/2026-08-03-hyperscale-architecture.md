@@ -4,6 +4,8 @@ Date: 2026-08-03. Companion document to `2026-08-03-datacenter-v2-design.md` (Re
 
 **Revision 2** applies all 18 binding resolutions from `2026-08-03-arch-review-round1.md` (three-lens review: spec-coverage, parallel-buildability, contract-completeness). Headline changes: three coverage-orphaned systems promoted to first-class domains (`verdigris`, `incidents`, `progression`); a `ui/DebugPanel` module named explicitly; the "zero-conflict" claim corrected to describe `domain-events.ts`/`ACTION_OWNER`/`EVENT_OWNER` honestly as an append-only shared touchpoint rather than a fully partitioned file; selector-body ownership reassigned to match domain ownership; concrete `WorkforceState`/`EconomyState` sketches added; budget envelopes corrected to fleet-wide scope; and several parallel-buildability mechanics (day-1 real state types, the catch-up tick-boundary invariant, settle-depth cascade classification) tightened. Supersedes Revision 1 in full; resolution numbers below (R1–R18) refer to the review document's binding list.
 
+**Revision 2 coverage-fix (post-hoc)**: a follow-up coverage re-verify found one surviving orphan — Blueprint stamping (design spec §4.6) had zero mentions anywhere in Revision 2. Fixed by single-owner ruling: `workforce.ts` owns both the blueprint template state and the `blueprint.save`/`blueprint.stamp` actions (§2.9), stamping expands into existing work-order payload kinds rather than a new one, and the feature's phasing was verified against the design spec directly — it's 1.0-scope (§9.3), not Beta (§9.2), despite Orchestration itself (its prerequisite tier) being Beta-available. No module count change — this reuses `workforce.ts`, it doesn't add a file.
+
 Owner directive this document satisfies: build in pieces, connect later — easier troubleshooting, easier feature addition, parallel development instead of one massive system.
 
 **Headline numbers**: 50 modules across 5 buckets (7 foundation/leaf libraries, 13 sim-domain reducers, 4 engine/infrastructure modules, 25 presentation modules, 1 boot module), organized into 6 parallel build tracks after the sequential foundation layer.
@@ -311,14 +313,21 @@ export function catchUp(state: GameState, elapsedRealSeconds: number): { state: 
     if (nextEventTick === Infinity) break; // nothing left to jump to; drain remaining as continuous accrual only
 
     const toTick = Math.min(nextEventTick, s.meta.tick + remaining);
+    const fromTick = s.meta.tick; // BUGFIX (round-2 review, parallel-lens finding #3): must capture
+                                    // BEFORE the advance call. `s` is reassigned below, so reading
+                                    // `s.meta.tick` afterward (the original draft's bug) always yields
+                                    // toTick − 1 by the invariant itself — decrementing `remaining` by
+                                    // (toTick − 1) − (toTick − 1) = 0 every iteration, regardless of jump
+                                    // size, so the loop silently fast-forwards past the real elapsed
+                                    // offline time on any gap requiring more than one event jump.
     // INVARIANT (R16): advanceContinuousAll brings every domain's continuous quantities
     // (cash, wear, energy) up to toTick − 1 EXACTLY — it never fires the discrete event itself.
     // meta.tick after this call is toTick − 1, by construction, so the single tick() call below
     // is what performs both the final +1 increment AND fires the due event's discrete transition
     // through the normal DOMAIN_ORDER + settle pipeline — catch-up never has a separate
     // "apply the event" code path from live play.
-    s = advanceContinuousAll(s, s.meta.tick, toTick - 1);              // exact aggregates, §3.2
-    remaining -= (toTick - 1 - s.meta.tick);
+    s = advanceContinuousAll(s, fromTick, toTick - 1);                 // exact aggregates, §3.2
+    remaining -= (toTick - 1 - fromTick);
     s = tick(s, { offlineRateMultiplier: offlineRateFor(toTick, state.meta.tick) }); // meta.tick: toTick-1 → toTick, event fires here
     remaining -= 1;
   }
