@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/preact';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/preact';
 import { BALANCE } from '@core/balance';
 import { realisticTopologyFixture, SITE_PDX_1 } from '@core/domains/__fixtures__/topology.realistic';
 import { createStore } from './store/GameStore';
@@ -129,6 +129,69 @@ describe('RoomAcquisitionDialog — compare step', () => {
   });
 });
 
+// Review fix round 1 (Medium, ruled fix-now): confirm() had no re-entrancy
+// guard — two rapid clicks landing on the stale pre-dispatch closure could
+// double-dispatch room.purchase/room.build and double-charge real cash, now
+// that those actions emit economy.spendRequested (task-B6.2's own topology.ts
+// fix). `act()` from preact/test-utils (re-exported by
+// @testing-library/preact) defers Preact's re-render machinery until the
+// callback passed to it returns — firing both clicks INSIDE one `act()` call
+// reproduces the exact race deterministically: both invocations run against
+// the identical pre-render closure, with no render/effect flush between
+// them, unlike two separate (individually act-wrapped) `fireEvent.click`
+// calls.
+describe('RoomAcquisitionDialog — confirm() re-entrancy guard (review fix round 1)', () => {
+  it('two synchronous confirm() invocations (no re-render between) dispatch room.lease exactly once', async () => {
+    const store = createStore(buildTestState({ topology: realisticTopologyFixture }));
+    const onClose = renderDialog();
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    fireEvent.click(screen.getByTestId('acquire-option-lease'));
+    const confirmButton = screen.getByTestId('acquire-confirm');
+
+    await act(() => {
+      fireEvent.click(confirmButton);
+      fireEvent.click(confirmButton);
+    });
+
+    const leaseDispatches = dispatchSpy.mock.calls.filter((call) => call[0].kind === 'room.lease');
+    expect(leaseDispatches).toHaveLength(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('two synchronous confirm() invocations against Buy deduct BALANCE.roomPurchaseCents exactly once (real store, not just a recorded call shape)', async () => {
+    const store = createStore(buildTestState({ topology: realisticTopologyFixture }));
+    const cashBefore = store.getState().economy.cashCents;
+    renderDialog();
+
+    fireEvent.click(screen.getByTestId('acquire-option-buy'));
+    const confirmButton = screen.getByTestId('acquire-confirm');
+
+    await act(() => {
+      fireEvent.click(confirmButton);
+      fireEvent.click(confirmButton);
+    });
+
+    expect(store.getState().economy.cashCents).toBe(cashBefore - BALANCE.roomPurchaseCents);
+  });
+
+  it('two synchronous confirm() invocations against Build create exactly one underConstruction room (no double room.build)', async () => {
+    const store = createStore(buildTestState({ topology: realisticTopologyFixture }));
+    const roomCountBefore = Object.keys(store.getState().topology.rooms).length;
+    renderDialog();
+
+    fireEvent.click(screen.getByTestId('acquire-option-build'));
+    const confirmButton = screen.getByTestId('acquire-confirm');
+
+    await act(() => {
+      fireEvent.click(confirmButton);
+      fireEvent.click(confirmButton);
+    });
+
+    expect(Object.keys(store.getState().topology.rooms)).toHaveLength(roomCountBefore + 1);
+  });
+});
+
 describe('RoomAcquisitionDialog — Build flow: room.build then crew assignment', () => {
   it('selecting Build and confirming dispatches room.build, does NOT close, and shows the crew-assignment step', () => {
     const store = createStore(buildTestState({ topology: realisticTopologyFixture }));
@@ -212,5 +275,28 @@ describe('RoomAcquisitionDialog — Build flow: room.build then crew assignment'
 
     const constructionCalls = dispatchSpy.mock.calls.map((call) => call[0]).filter((action) => action.kind === 'job.enqueue');
     expect(constructionCalls).toHaveLength(2);
+  });
+
+  // Review fix round 1: the same re-entrancy guard applied to confirmCrew —
+  // a rapid double-click must not double-enqueue the crew.
+  it('two synchronous crew-assign-confirm invocations (no re-render between) enqueue exactly the chosen crew count once', async () => {
+    const store = createStore(buildTestState({ topology: realisticTopologyFixture }));
+    const onClose = renderDialog();
+
+    fireEvent.click(screen.getByTestId('acquire-option-build'));
+    fireEvent.click(screen.getByTestId('acquire-confirm'));
+    fireEvent.click(screen.getByTestId('crew-count-3'));
+
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+    const crewConfirmButton = screen.getByTestId('crew-assign-confirm');
+
+    await act(() => {
+      fireEvent.click(crewConfirmButton);
+      fireEvent.click(crewConfirmButton);
+    });
+
+    const constructionCalls = dispatchSpy.mock.calls.map((call) => call[0]).filter((action) => action.kind === 'job.enqueue');
+    expect(constructionCalls).toHaveLength(3);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

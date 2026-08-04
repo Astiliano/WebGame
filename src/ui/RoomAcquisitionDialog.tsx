@@ -21,7 +21,7 @@
 // Build are disabled outright (not just their Confirm click) whenever cash
 // is short. Lease has no upfront cost (only the ongoing per-day rent,
 // already tallied by economy's daily upkeep pass) — always selectable.
-import { useState } from 'preact/hooks';
+import { useRef, useState } from 'preact/hooks';
 import { BALANCE } from '@core/balance';
 import { computeRequiredEffectiveTicks } from '@core/domains/construction';
 import type { RoomId, SiteId } from '@core/ids';
@@ -53,6 +53,33 @@ export function RoomAcquisitionDialog({ siteId, onClose }: { siteId: SiteId; onC
   const [pendingRoomId, setPendingRoomId] = useState<RoomId | null>(null);
   const [crewCount, setCrewCount] = useState<CrewCount>(DEFAULT_CREW_COUNT);
 
+  // Re-entrancy guards (review fix round 1): `disabled`/state-driven UI
+  // changes only take effect on the NEXT render — two rapid clicks (or two
+  // synchronous invocations of the same handler, e.g. a double-fired
+  // pointerdown/click pair) both run against the SAME pre-render closure
+  // before Preact ever gets a chance to re-render and disable/replace
+  // anything. For confirm() specifically, that closure's dispatch is now a
+  // REAL room.purchase/room.build spend (task-B6.2's own topology.ts fix) —
+  // a second synchronous call would double-charge real cash. A `useRef` is
+  // the right primitive here (not `useState`): a ref mutation is visible to
+  // the very next synchronous read, even before any render/effect runs,
+  // which is exactly the window a state update cannot close.
+  //
+  // No reset logic is needed for either ref: hasConfirmedRef only ever
+  // gates the COMPARE step's own confirm button, which is structurally
+  // unreachable once this component moves on — Lease/Buy's confirm() calls
+  // onClose() (which always unmounts this component in every real caller,
+  // SitePanel's `{acquiringSiteId !== null && <RoomAcquisitionDialog/>}`),
+  // and Build's confirm() instead flips to the crew-assignment render
+  // branch below (`pendingRoomId !== null`), which never renders the
+  // compare step's Confirm button again for the lifetime of this instance.
+  // Symmetrically, hasConfirmedCrewRef gates Assign Crew, whose only exit
+  // is onClose() (unmount). Either way, a fresh mount always starts with a
+  // fresh ref at `false` — there is no reachable path that requires
+  // flipping either ref back within a single mounted instance.
+  const hasConfirmedRef = useRef(false);
+  const hasConfirmedCrewRef = useRef(false);
+
   const canAffordBuy = cashCents >= BALANCE.roomPurchaseCents;
   const canAffordBuild = cashCents >= BALANCE.roomBuildCents;
 
@@ -65,7 +92,9 @@ export function RoomAcquisitionDialog({ siteId, onClose }: { siteId: SiteId; onC
     selectedOption === 'lease' || (selectedOption === 'buy' && canAffordBuy) || (selectedOption === 'build' && canAffordBuild);
 
   const confirm = (): void => {
+    if (hasConfirmedRef.current) return; // already committed this attempt — a rapid second click is a no-op, not a second spend
     if (!canConfirm) return;
+    hasConfirmedRef.current = true;
     playUiClick();
     if (selectedOption === 'lease') {
       store.dispatch({ kind: 'room.lease', siteId });
@@ -97,7 +126,9 @@ export function RoomAcquisitionDialog({ siteId, onClose }: { siteId: SiteId; onC
   };
 
   const confirmCrew = (): void => {
+    if (hasConfirmedCrewRef.current) return; // same re-entrancy guard as confirm() above — a rapid second click must not double-enqueue crew
     if (pendingRoomId === null) return;
+    hasConfirmedCrewRef.current = true;
     playUiClick();
     // N separate job.enqueue calls (design decision, task-B6.2-brief.md) —
     // construction.ts's crew-scaling formula reads crew SIZE as the count of
