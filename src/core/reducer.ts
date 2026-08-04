@@ -15,7 +15,7 @@ import { powerStubModule } from './domains/power.stub';
 import { progressionStubModule } from './domains/progression.stub';
 import { thermalStubModule } from './domains/thermal.stub';
 import { topologyStubModule } from './domains/topology.stub';
-import { verdigrisStubModule } from './domains/verdigris.stub';
+import { verdigrisRealModule } from './domains/verdigris';
 import { workforceStubModule } from './domains/workforce.stub';
 import type { DomainModule, TickContext } from './domain-module';
 import type { DomainEvent } from './domain-events';
@@ -46,7 +46,7 @@ export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
   // === topology region — append-only ===
   topology: topologyStubModule,
   // === verdigris region — append-only ===
-  verdigris: verdigrisStubModule,
+  verdigris: verdigrisRealModule,
   // === assets region — append-only ===
   assets: assetsStubModule,
   // === power region — append-only ===
@@ -84,6 +84,7 @@ export const ACTION_OWNER: Record<Action['kind'], DomainKey> = {
   'room.build': 'topology',
   'room.abandon': 'topology',
   // === verdigris region — append-only ===
+  'verdigris.purchaseTier': 'verdigris',
   // === assets region — append-only ===
   // === power region — append-only ===
   // === thermal region — append-only ===
