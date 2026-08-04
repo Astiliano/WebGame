@@ -33,7 +33,13 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
+      // PW_CHANNEL=chrome runs against the installed Chrome instead of the
+      // bundled chromium_headless_shell — needed on this dev machine, where
+      // the shell binary crashes on Playwright's pipe CDP transport
+      // (exit 0xC000041D at launch; TCP DevTools works, so it's a
+      // transport/handle-inheritance quirk, not an app issue). CI keeps the
+      // default bundled chromium.
+      use: { ...devices['Desktop Chrome'], channel: process.env.PW_CHANNEL ?? undefined },
     },
   ],
 })
