@@ -502,7 +502,39 @@ export const powerRealModule: DomainModule<PowerState> = {
             // placement stops being a candidate at all (its rack goes
             // offline, or the underlying contract/placement is gone).
             const candidates = rowRestartCandidates(ctx, row);
-            const restoredIds = candidates.filter((id) => existingSurgeByPlacement.has(id));
+
+            // Fix round 1 (reviewer-caught bug): on the very tick a row
+            // NATURALLY trips, the plain per-placement loop below pushes a
+            // fresh/continuing SurgeWindow entry for EVERY one of its
+            // placements BEFORE `breakerTripped` is even computed — so on
+            // the very next tick (the first observation of `wasTripped`,
+            // right here), `existingSurgeByPlacement` still holds an entry
+            // for every candidate, none of which represents a genuine
+            // restart. Naively trusting presence-in-surges as "already
+            // restored" would count all of them at once, admit nothing
+            // further, and recommit the exact over-limit draw that just
+            // tripped the breaker — zero staggering, zero limit check, one
+            // tick after the trip.
+            //
+            // Detected without any new persisted state (no PowerState field,
+            // no migration): this branch's own admission gate guarantees a
+            // COMMITTED `instantaneousMW` is never > row.breakerLimitMW once
+            // recovery has taken any action at all on this trip episode
+            // (every admission below is checked against the limit before
+            // being committed) — so `state.rowDraw[row.id]` still holding an
+            // over-limit value is unambiguous proof recovery hasn't
+            // processed this episode yet, and every existing surge entry
+            // for this row's candidates must be a pre-trip leftover, not
+            // evidence of a genuine restart. (Considered instead not
+            // pushing the trip tick's own entries into nextSurges below —
+            // but that would change the trip tick's OWN surge-window
+            // behavior, which predates this task and has its own passing
+            // alpha test/comment ["the tripping tick itself still walked
+            // placements... so a surge window opens same as any other fresh
+            // start"] — this guard leaves that alone and only changes how
+            // THIS branch interprets what it finds.)
+            const recoveryAlreadyUnderway = (state.rowDraw[row.id]?.instantaneousMW ?? 0) <= row.breakerLimitMW;
+            const restoredIds = recoveryAlreadyUnderway ? candidates.filter((id) => existingSurgeByPlacement.has(id)) : [];
             const restoredSet = new Set(restoredIds);
             const pending = candidates.filter((id) => !restoredSet.has(id));
 

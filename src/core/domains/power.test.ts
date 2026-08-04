@@ -550,6 +550,74 @@ describe('powerRealModule.tick — Orchestration staggered breaker auto-restart 
     ]);
   });
 
+  test('fix round 1 (reviewer-caught bug): a NATURAL trip — tick()\'s own computation, not a hand-set fixture — on an already-tier-3 site still genuinely staggers the recovery, never jumping straight to "fully restored" off the trip tick\'s own stale surge entries', () => {
+    // breakerLimitMW = 6.7 sits strictly between the staggered worst-case
+    // peak (~6.341 MW: 2 non-surging + 1 fresh-surging placement, computed
+    // the same way the "restart begins the very next tick" test above
+    // derives its own 7 MW limit) and the simultaneous-restart sum (~6.950
+    // MW: all 3 placements fresh and surging together at tick 0) — small
+    // enough that tick()'s OWN computation trips the breaker naturally on
+    // the very first tick (no hand-set PowerState), large enough that the
+    // staggered recovery can still fully restore.
+    const { state: fixture, placementIds } = makeStaggerFixture({
+      breakerLimitMW: 6.7,
+      maxDrawMW: 2,
+      placementCount: 3,
+      // No power override: the row starts completely fresh/untripped, just
+      // like a brand-new placement set — tick() itself must discover the
+      // trip, not be handed one.
+    });
+
+    const { state: afterTrip, events: tripEvents } = powerRealModule.tick(fixture.power, makeCtx(fixture, 0));
+    expect(afterTrip.rowDraw[ROW]?.breakerTripped).toBe(true); // tick()'s own computation tripped it — nothing hand-set
+    expect(tripEvents).toEqual([
+      { kind: 'incident.recorded', siteId: SITE, incidentKind: 'breaker.tripped', severity: 'warn', refId: ROW, atTick: 0 },
+    ]);
+    // The exact precondition the bug needs: the trip tick's own plain
+    // per-placement loop (task-T2.2-brief.md's pre-existing behavior, see
+    // the "drops its placements' surge windows the tick AFTER it trips"
+    // test above) pushes a surge entry for every placement BEFORE
+    // breakerTripped is known — so all 3 are present here, none of them a
+    // genuine restart.
+    expect(afterTrip.surges.filter((w) => placementIds.includes(w.placementId))).toHaveLength(3);
+
+    let state = { ...fixture, power: afterTrip };
+    const restoredCountsByTick: number[] = [];
+    const resetEventTicks: number[] = [];
+
+    for (let t = 1; t <= 15; t++) {
+      const { state: next, events } = powerRealModule.tick(state.power, makeCtx(state, t));
+
+      // Property invariant, ticks 1-15: draw never re-exceeds the limit at
+      // any point of the recovery — the bug this test guards against would
+      // recommit the full ~6.950 MW trip draw on tick 1 alone, well over
+      // 6.7.
+      expect(next.rowDraw[ROW]?.instantaneousMW ?? 0).toBeLessThanOrEqual(6.7);
+
+      const restoredCount = next.surges.filter((w) => placementIds.includes(w.placementId)).length;
+      restoredCountsByTick.push(restoredCount);
+
+      if (events.some((e) => e.kind === 'power.breakerReset')) resetEventTicks.push(t);
+
+      expect(next.rowDraw[ROW]?.breakerTripped).toBe(restoredCount !== placementIds.length);
+
+      state = { ...state, power: next };
+    }
+
+    // Genuine staggering: exactly one new placement joins every 5th tick
+    // (1, 6, 11) — the bug would instead show [3, 3, 3, ...] from tick 1
+    // onward (all 3 stale entries misread as already restored).
+    expect(restoredCountsByTick).toEqual([
+      1, 1, 1, 1, 1, // ticks 1-5
+      2, 2, 2, 2, 2, // ticks 6-10
+      3, 3, 3, 3, 3, // ticks 11-15
+    ]);
+
+    // Resolve pair fires exactly once, on the tick full restore is reached
+    // (tick 11) — not on tick 1 (the bug) and not more than once.
+    expect(resetEventTicks).toEqual([11]);
+  });
+
   test('admission is checked against the UNSCALED draw, never the DR-curtailed draw — conservative so recovery can never overshoot once curtailment ends (recorded decision, task-B2.3-brief.md)', () => {
     const jitter = expectedJitter();
     const activeInterval: DrInterval = {
