@@ -78,6 +78,11 @@ export const modules: { [K in DomainKey]: DomainModule<GameState[K]> } = {
 // its first real action kind.
 export const ACTION_OWNER: Record<Action['kind'], DomainKey> = {
   // === topology region — append-only ===
+  'row.leaseOpen': 'topology',
+  'room.lease': 'topology',
+  'room.purchase': 'topology',
+  'room.build': 'topology',
+  'room.abandon': 'topology',
   // === verdigris region — append-only ===
   // === assets region — append-only ===
   // === power region — append-only ===
