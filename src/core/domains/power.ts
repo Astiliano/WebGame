@@ -8,6 +8,7 @@ import type { DomainEvent } from '../domain-events';
 import type { DomainModule, TickContext } from '../domain-module';
 import type { PlacementId, RoomId, RowId, SiteId } from '../ids';
 import { hashRoll } from '../prng';
+import { TICKS_PER_DAY, TICKS_PER_HOUR } from '../sim-time';
 
 export interface RowPower {
   instantaneousMW: number;
@@ -54,10 +55,76 @@ export type PowerAction = { kind: 'breaker.reset'; rowId: RowId };
 const SURGE_DURATION_TICKS = BALANCE.surge.durationTicks; // 5
 const SURGE_MULTIPLIER = BALANCE.surge.multiplier; // 1.15
 const BROWNOUT_DURATION_TICKS = BALANCE.brownoutDurationTicks; // 60
-// $/MWh -> cents per MW drawn for exactly 1 tick (1 tick = 1 sim second, arch §3.1).
-const CENTS_PER_MW_TICK = BALANCE.powerRateCentsPerMWh / 3600;
 // Both BALANCE.patterns.inference/batch are 60-element cycles.
 const PATTERN_CYCLE_TICKS = 60;
+
+// ============================================================================
+// Time-of-day pricing (task-B2.1-brief.md, §3.4)
+// ============================================================================
+//
+// rate(tick) = BALANCE.powerRateCentsPerMWh × todMultiplier(hourOfDay(tick)),
+// per BALANCE.tod's three bands (peak/off-peak/baseline). The band edges
+// (peakStartHour=14, peakEndHour=20, offPeakStartHour=0, offPeakEndHour=6)
+// are all whole-hour ticks (multiples of TICKS_PER_HOUR=3600), which is
+// itself a multiple of the 60-tick placement-pattern cycle — so every
+// interior hour-long segment below aligns exactly on a placement-cycle
+// boundary and only the FIRST and LAST segments of any [fromTick, toTick)
+// span can ever need the cycles+remainder treatment for a partial cycle.
+
+// Pure function of `tick` only — no GameState dependency, so it's computed
+// directly rather than routed through ctx.selectors (unlike the
+// cross-domain topology reads below, this needs no other domain's state).
+function todMultiplierForTick(tick: number): number {
+  const hourOfDay = Math.floor((tick % TICKS_PER_DAY) / TICKS_PER_HOUR);
+  const { peakStartHour, peakEndHour, peakMultiplier, offPeakStartHour, offPeakEndHour, offPeakMultiplier } = BALANCE.tod;
+  if (hourOfDay >= peakStartHour && hourOfDay < peakEndHour) return peakMultiplier;
+  if (hourOfDay >= offPeakStartHour && hourOfDay < offPeakEndHour) return offPeakMultiplier;
+  return 1.0;
+}
+
+// Base $/MWh × todMultiplierForTick(tick) — the actual per-MWh billing rate
+// for a given tick. Exported so selectors/power.ts's selectCurrentRateCentsPerMWh
+// (frozen-signature selector, `(s, tick)`) reuses this verbatim rather than
+// re-deriving the band math — same domain-exports-pure-fn / selector-reuses-it
+// pattern as economy.ts's computeEffectiveEnvelopeCapCents and contracts.ts's
+// tierMultiplier.
+export function currentRateCentsPerMWh(tick: number): number {
+  return BALANCE.powerRateCentsPerMWh * todMultiplierForTick(tick);
+}
+
+// $/MWh rate at this tick -> cents per MW drawn for exactly 1 tick (1 tick =
+// 1 sim second, arch §3.1). Replaces the old flat CENTS_PER_MW_TICK module
+// constant now that the rate varies by hour-of-day.
+function centsPerMWTickAt(tick: number): number {
+  return currentRateCentsPerMWh(tick) / 3600;
+}
+
+interface TodSegment {
+  readonly startTick: number;
+  readonly endTick: number; // exclusive
+  readonly multiplier: number;
+}
+
+// Splits [fromTick, toTick) into contiguous hour-aligned bands so
+// advanceContinuous can integrate each placement/facility's periodic draw
+// exactly per band, rather than averaging one rate across the whole jump
+// (task-B2.1-brief.md's load-bearing exactness requirement: "NEVER average
+// the rate"). O(hours spanned) — never O(ticks) — so a 72h catch-up jump
+// produces ~72 segments, not 259,200 iterations (the catchup-perf gate,
+// BALANCE.catchup.perfBudgetMsFor72h, depends on this).
+function todSegments(fromTick: number, toTick: number): TodSegment[] {
+  const segments: TodSegment[] = [];
+  let cursor = fromTick;
+  while (cursor < toTick) {
+    const dayStart = cursor - (cursor % TICKS_PER_DAY);
+    const hourIndex = Math.floor((cursor - dayStart) / TICKS_PER_HOUR);
+    const nextHourBoundary = dayStart + (hourIndex + 1) * TICKS_PER_HOUR;
+    const endTick = Math.min(toTick, nextHourBoundary);
+    segments.push({ startTick: cursor, endTick, multiplier: todMultiplierForTick(cursor) });
+    cursor = endTick;
+  }
+  return segments;
+}
 
 // Minimal shape read off ctx.selectors.topology's Row objects — deliberately
 // NOT topology.ts's own `Row` type: a domain reducer file may not import
@@ -140,6 +207,9 @@ export const powerRealModule: DomainModule<PowerState> = {
     const nextSiteBrownoutUntilTick: Record<SiteId, number> = { ...state.siteBrownoutUntilTick };
 
     let energyDeltaCents = 0;
+    // Same rate for every row/facility this pass — they all bill for the
+    // same single tick (task-B2.1-brief.md's rate(tick), §3.4).
+    const centsPerMWTick = centsPerMWTickAt(ctx.tick);
 
     for (const siteId of siteIds) {
       const feedCapacityMW = ctx.selectors.power.selectSiteFeedCapacityMW(ctx.prevState, siteId);
@@ -186,7 +256,7 @@ export const powerRealModule: DomainModule<PowerState> = {
           const breakerTripped = rowMW > row.breakerLimitMW;
           nextRowDraw[row.id] = { instantaneousMW: rowMW, breakerTripped };
           siteMW += rowMW;
-          energyDeltaCents += rowMW * CENTS_PER_MW_TICK;
+          energyDeltaCents += rowMW * centsPerMWTick;
 
           if (breakerTripped) events.push(breakerTrippedIncident(ctx, siteId, row.id));
         }
@@ -198,7 +268,7 @@ export const powerRealModule: DomainModule<PowerState> = {
         const facilityMW = ctx.selectors.assets.selectCoolingCapacityMW(ctx.prevState, roomId);
         nextFacilityDraw[roomId] = facilityMW;
         siteMW += facilityMW;
-        energyDeltaCents += facilityMW * CENTS_PER_MW_TICK;
+        energyDeltaCents += facilityMW * centsPerMWTick;
       }
 
       // A brownout, once started, runs its fixed 60-tick course untouched
@@ -331,7 +401,13 @@ export const powerRealModule: DomainModule<PowerState> = {
   },
 
   // Exact per-60-tick-cycle energy aggregate per placement × elapsed full
-  // cycles + a remainder-tick sum (task-T2.2-brief.md step 2) — scoped to
+  // cycles + a remainder-tick sum (task-T2.2-brief.md step 2), now layered
+  // with §3.4 time-of-day pricing (task-B2.1-brief.md): the 60-tick
+  // placement-pattern cycle and the 86400-tick day-rate cycle are both
+  // periodic, so [fromTick, toTick) is first split into hour-aligned
+  // `todSegments` (each a constant rate), and within each segment the
+  // existing cycles+remainder trick computes that segment's exact MW-tick
+  // total — never an averaged rate across the whole span. Still scoped to
   // ENERGY BILLING ONLY (the §3.2 coarse≡fine exactness guarantee this task
   // is tested against is specifically about energyBilledCents). Assumes
   // steady state for the whole [fromTick, toTick) jump: the placement/rack/
@@ -344,8 +420,12 @@ export const powerRealModule: DomainModule<PowerState> = {
   // immaterial to the billed total at cent precision.
   advanceContinuous(state, fromTick, toTick, ctx) {
     if (toTick <= fromTick) return state;
-    const totalTicks = toTick - fromTick;
     let energyDeltaCents = 0;
+
+    // O(hours spanned) segments, shared by every placement and every
+    // facility below — never O(ticks), so a 72h jump costs ~72 segments
+    // regardless of how many placements/rooms exist (catchup-perf gate).
+    const segments = todSegments(fromTick, toTick);
 
     for (const placement of ctx.selectors.contracts.selectActivePlacements(ctx.prevState)) {
       if (placement.suspended) continue;
@@ -355,25 +435,39 @@ export const powerRealModule: DomainModule<PowerState> = {
       if (!row) continue;
       if (state.rowDraw[row.id]?.breakerTripped) continue; // tripped for the whole jump — draws 0
 
+      // The placement's draw is 60-tick periodic (pattern × fixed jitter,
+      // never surging mid-jump) — any 60 consecutive ticks sum to the same
+      // total regardless of phase, so this one-cycle profile is computed
+      // once per placement, not once per segment.
       let oneCycleMW = 0;
       for (let i = 0; i < PATTERN_CYCLE_TICKS; i++) {
         oneCycleMW += placementDrawMW(ctx, placement.id, fromTick + i, false);
       }
-      const fullCycles = Math.floor(totalTicks / PATTERN_CYCLE_TICKS);
-      const remainderTicks = totalTicks % PATTERN_CYCLE_TICKS;
-      let remainderMW = 0;
-      for (let i = 0; i < remainderTicks; i++) {
-        remainderMW += placementDrawMW(ctx, placement.id, fromTick + i, false);
+
+      for (const segment of segments) {
+        const segmentTicks = segment.endTick - segment.startTick;
+        const fullCycles = Math.floor(segmentTicks / PATTERN_CYCLE_TICKS);
+        const remainderTicks = segmentTicks % PATTERN_CYCLE_TICKS;
+        let remainderMW = 0;
+        for (let i = 0; i < remainderTicks; i++) {
+          remainderMW += placementDrawMW(ctx, placement.id, segment.startTick + i, false);
+        }
+        const segmentMW = oneCycleMW * fullCycles + remainderMW;
+        energyDeltaCents += (segmentMW * BALANCE.powerRateCentsPerMWh * segment.multiplier) / 3600;
       }
-      energyDeltaCents += (oneCycleMW * fullCycles + remainderMW) * CENTS_PER_MW_TICK;
     }
 
     // Facility draw is constant for the whole jump (no cooling-unit online/
-    // offline transition modeled mid-jump) — exact, no cycle math needed.
+    // offline transition modeled mid-jump) — no cycle math needed, just the
+    // per-segment rate × segment length.
     for (const siteId of ctx.selectors.topology.selectAllSiteIds(ctx.prevState)) {
       for (const roomId of ctx.selectors.power.selectRoomIdsForSite(ctx.prevState, siteId)) {
         const facilityMW = ctx.selectors.assets.selectCoolingCapacityMW(ctx.prevState, roomId);
-        energyDeltaCents += facilityMW * CENTS_PER_MW_TICK * totalTicks;
+        if (facilityMW === 0) continue;
+        for (const segment of segments) {
+          const segmentTicks = segment.endTick - segment.startTick;
+          energyDeltaCents += (facilityMW * BALANCE.powerRateCentsPerMWh * segment.multiplier * segmentTicks) / 3600;
+        }
       }
     }
 

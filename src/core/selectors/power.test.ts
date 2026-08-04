@@ -16,6 +16,7 @@ import { stubOnlyState } from '../fixtures/gameState.stubOnly';
 import type { GameState } from '../types';
 import {
   selectBreakerTripped,
+  selectCurrentRateCentsPerMWh,
   selectDrIntervals,
   selectFacilityDraw,
   selectPUE,
@@ -186,6 +187,41 @@ describe('selectSiteBrownedOut', () => {
   });
 });
 
+describe('selectCurrentRateCentsPerMWh (task-B2.1-brief.md, §3.4 time-of-day pricing)', () => {
+  // Rate doesn't depend on GameState content, only `tick` + BALANCE.tod —
+  // any valid state works here.
+  const state = testState;
+
+  test('13:59:59 (tick 50399) -> baseline 1.0x = 8000 cents/MWh', () => {
+    expect(selectCurrentRateCentsPerMWh(state, 13 * 3600 + 3599)).toBe(8000);
+  });
+
+  test('14:00:00 (tick 50400) -> peak 1.35x = 10800 cents/MWh', () => {
+    expect(selectCurrentRateCentsPerMWh(state, 14 * 3600)).toBe(10800);
+  });
+
+  test('19:59:59 (tick 71999) -> still peak 1.35x = 10800 cents/MWh', () => {
+    expect(selectCurrentRateCentsPerMWh(state, 19 * 3600 + 3599)).toBe(10800);
+  });
+
+  test('20:00:00 (tick 72000) -> back to baseline 1.0x = 8000 cents/MWh', () => {
+    expect(selectCurrentRateCentsPerMWh(state, 20 * 3600)).toBe(8000);
+  });
+
+  test('midnight (tick 0) -> off-peak 0.8x = 6400 cents/MWh', () => {
+    expect(selectCurrentRateCentsPerMWh(state, 0)).toBe(6400);
+  });
+
+  test('05:59:59 (tick 21599), still off-peak; 06:00:00 (tick 21600), back to baseline', () => {
+    expect(selectCurrentRateCentsPerMWh(state, 5 * 3600 + 3599)).toBe(6400);
+    expect(selectCurrentRateCentsPerMWh(state, 6 * 3600)).toBe(8000);
+  });
+
+  test('rate repeats identically on day 2 (tick + 86400)', () => {
+    expect(selectCurrentRateCentsPerMWh(state, 14 * 3600 + 86_400)).toBe(10800);
+  });
+});
+
 describe('power fixture sanity (task-T2.1-brief.md)', () => {
   test('references the topology fixture\'s ids and carries a non-zero billed total plus one active surge', () => {
     expect(powerRealisticFixture.energyBilledCents).toBeGreaterThan(0);
@@ -197,7 +233,7 @@ describe('power fixture sanity (task-T2.1-brief.md)', () => {
 });
 
 describe('power selectors never mutate state (freeze test)', () => {
-  test('all 7 power selectors run clean against a deep-frozen GameState', () => {
+  test('all 8 power selectors run clean against a deep-frozen GameState', () => {
     const frozenState: GameState = deepFreeze({
       ...stubOnlyState,
       topology: structuredClone(realisticTopologyFixture),
@@ -213,6 +249,7 @@ describe('power selectors never mutate state (freeze test)', () => {
       selectBreakerTripped(frozenState, ROW_PDX_1_2);
       selectSiteBrownedOut(frozenState, SITE_PDX_1, 0);
       selectDrIntervals(frozenState);
+      selectCurrentRateCentsPerMWh(frozenState, 0);
     }).not.toThrow();
 
     expect(JSON.stringify(frozenState)).toBe(before);

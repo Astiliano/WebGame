@@ -16,7 +16,7 @@ import { stubOnlyState } from '../fixtures/gameState.stubOnly';
 import { contractId, offerId, placementId, rackId, roomId, rowId, siteId, slotId } from '../ids';
 import { hashRoll, makeRng } from '../prng';
 import { selectorBag } from '../selectors';
-import { tickToSeconds } from '../sim-time';
+import { TICKS_PER_DAY, tickToSeconds } from '../sim-time';
 import type { GameState } from '../types';
 import { initialPowerState, powerRealModule, type PowerState, type SurgeWindow } from './power';
 
@@ -521,6 +521,32 @@ describe('powerRealModule — exact-aggregate billing (task-T2.2-brief.md, §3.2
 
     const fromTick = 6;
     const totalTicks = 3600;
+    const baseline = warm;
+
+    let fine = baseline;
+    for (let t = fromTick; t < fromTick + totalTicks; t++) {
+      const { state: next } = powerRealModule.tick(fine.power, makeCtx(fine, t));
+      fine = { ...fine, power: next };
+    }
+
+    const advanced = powerRealModule.advanceContinuous(baseline.power, fromTick, fromTick + totalTicks, makeCtx(baseline, fromTick));
+
+    expect(advanced.energyBilledCents).toBeCloseTo(fine.power.energyBilledCents, 6);
+    expect(advanced.energyBilledCents).toBeGreaterThan(0); // sanity: not a vacuous 0 === 0 pass
+  });
+
+  test('86400 fine tick() calls ≡ one advanceContinuous(fromTick, fromTick + 86400) call, to the cent, crossing all three tod bands (task-B2.1-brief.md)', () => {
+    let warm = makeState({ feedCapacityMW: 1000, breakerLimitMW: 1000, archetype: 'batch', maxDrawMW: 1 });
+    // Same surge-burn-off warmup as the 3600-tick test above, so the
+    // steady-state window below has no surge transient in either method.
+    for (let t = 0; t <= 5; t++) {
+      const { state: next } = powerRealModule.tick(warm.power, makeCtx(warm, t));
+      warm = { ...warm, power: next };
+    }
+    expect(warm.power.surges).toEqual([{ placementId: PLACEMENT, startedAtTick: 0 }]);
+
+    const fromTick = 6;
+    const totalTicks = TICKS_PER_DAY; // one full day cycle — crosses off-peak (0-6), baseline (6-14), peak (14-20), baseline (20-24) at least once
     const baseline = warm;
 
     let fine = baseline;
