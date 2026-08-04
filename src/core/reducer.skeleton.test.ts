@@ -46,13 +46,13 @@ describe('modules registry', () => {
     }
   });
 
-  // verdigris (T1.5), topology (T1.2), and economy (T4.3) are real — their
-  // modules are no longer identity (each interprets its own real action
-  // kind(s); calling them with `undefined as never` the way this generic
-  // pass does for the remaining all-`never`/stub domains is not a valid
-  // exercise). Their real behavior is covered by their own domain test
+  // verdigris (T1.5), topology (T1.2), economy (T4.3), and workforce (T3.2)
+  // are real — their modules are no longer identity (each interprets its own
+  // real action kind(s); calling them with `undefined as never` the way this
+  // generic pass does for the remaining all-`never`/stub domains is not a
+  // valid exercise). Their real behavior is covered by their own domain test
   // files; this loop runs over the domains still on their F7 stub module.
-  const REAL_DOMAINS = new Set<DomainKey>(['verdigris', 'topology', 'economy']);
+  const REAL_DOMAINS = new Set<DomainKey>(['verdigris', 'topology', 'economy', 'workforce']);
   const STILL_STUB_DOMAIN_ORDER = DOMAIN_ORDER.filter((key) => !REAL_DOMAINS.has(key));
 
   test('every remaining stub module is identity: no state change, no events, no scheduled jumps', () => {
@@ -104,6 +104,7 @@ describe('modules registry', () => {
     expect(mod.advanceContinuous(stubOnlyState.verdigris, 0, 100, ctx)).toBe(stubOnlyState.verdigris);
   });
 
+<<<<<<< HEAD
   test('topology module is real: tick/advanceContinuous identity on an empty state, but not the same function as the stub', () => {
     const ctx = makeTickContext(stubOnlyState);
     const mod = modules.topology;
@@ -134,6 +135,23 @@ describe('modules registry', () => {
     const tickResult = mod.tick(stubOnlyState.economy, ctx);
     expect(tickResult.state).toBe(stubOnlyState.economy);
     expect(tickResult.events).toEqual([]);
+  });
+
+  test('workforce module is real: identity on an empty queue/staff, but not the same function as the stub', () => {
+    const ctx = makeTickContext(stubOnlyState);
+    const mod = modules.workforce;
+
+    // stubOnlyState.workforce is { staff: {}, queue: [], history: {}, blueprints: [] }
+    // (task-T3.1-brief.md) — with no staff and no jobs, tick() has nothing
+    // to claim/progress/complete and legitimately returns the same
+    // reference, same as the stub would have. The real behavior (claiming,
+    // progression, completion fan-out, blueprint stamp) is exercised
+    // against realistic fixtures in src/core/domains/workforce.test.ts.
+    const tickResult = mod.tick(stubOnlyState.workforce, ctx);
+    expect(tickResult.state).toBe(stubOnlyState.workforce);
+    expect(tickResult.events).toEqual([]);
+    expect(mod.nextScheduledEventTick(stubOnlyState.workforce)).toBeNull();
+    expect(mod.advanceContinuous(stubOnlyState.workforce, 0, 100, ctx)).toBe(stubOnlyState.workforce);
   });
 });
 

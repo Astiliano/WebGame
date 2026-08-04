@@ -38,6 +38,7 @@ export const workforceRealisticFixture: WorkforceState = {
       progressTicks: 0,
       requiredTicks: 5_400,
       spendAuth: 'notRequired',
+      dueAtTick: null,
     },
     {
       id: FIXTURE_JOB_REPAIR_PENDING_ID,
@@ -48,6 +49,7 @@ export const workforceRealisticFixture: WorkforceState = {
       progressTicks: 0,
       requiredTicks: 7_200,
       spendAuth: 'pending', // costed repair blocked on the T3.2 authorization handshake
+      dueAtTick: null,
     },
     {
       id: FIXTURE_JOB_REPAIR_ANCHOR_ID,
@@ -58,6 +60,10 @@ export const workforceRealisticFixture: WorkforceState = {
       progressTicks: 1_800,
       requiredTicks: 7_200,
       spendAuth: 'authorized',
+      // Claimed, in flight — 5_400 ticks remaining at the founder's skill-3
+      // rate (1.5x, non-catch-up): ceil(5_400 / 1.5) = 3_600 ticks from "now"
+      // (this fixture's implied tick 0, illustrative, not selector-asserted).
+      dueAtTick: 3_600,
     },
     {
       id: FIXTURE_JOB_MAINTENANCE_ID,
@@ -68,6 +74,7 @@ export const workforceRealisticFixture: WorkforceState = {
       progressTicks: 0,
       requiredTicks: 3_600,
       spendAuth: 'notRequired',
+      dueAtTick: null,
     },
   ],
   history: {
