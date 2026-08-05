@@ -2879,6 +2879,40 @@ describe('full-scope rack moves (task-B3.6-brief.md, §3.3) — scope differenti
       const base = Math.round((BALANCE.laborHours.move * TICKS_PER_HOUR) / BALANCE.skills.rateByLevel[1]);
       expect(claimed?.requiredTicks).toBe(base * BALANCE.move.crossSiteDurationMultiplier);
     });
+
+    // Fix round (coordinator review, B3.6): the test above uses skill-1
+    // (rate 1.0), where base/rate is already an integer — multiply-then-round
+    // and round-then-multiply land on the SAME value there, so it can't
+    // actually distinguish the two implementations. This test uses a
+    // non-1.0 tool multiplier (1.3) chosen so the two orders of operation
+    // provably diverge: Math.round(base*3/1.3) = 8308, but
+    // Math.round(base/1.3)*3 = 8307 — verified by direct computation before
+    // writing this assertion, not guessed. Pins the actual implementation
+    // choice (moveDurationMultiplier folded into the SAME Math.round call in
+    // computeRequiredTicks) rather than a mathematically-equivalent-looking
+    // alternative that would silently diverge on any non-exact rate/tool
+    // combination.
+    test('crossSite duration multiplier is folded into the SAME rounding step as skill/tool (multiply-then-round, not round-then-multiply) — non-1.0 tool multiplier proves it', () => {
+      const tech = makeStaff({ id: staffId('tech-precision') });
+      const order = makeOrder({
+        id: jobId('job-move-crosssite-precision'),
+        payload: { kind: 'move', rackId: RACK, fromSlotId: FROM_SLOT, toSlotId: TO_SLOT, scope: 'crossSite' },
+        spendAuth: 'authorized',
+        spendRequestedAtTick: 0,
+      });
+      const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
+      const selectors: SelectorBag = { ...selectorBag, assets: { ...selectorBag.assets, selectToolMultiplier: () => 1.3 } };
+      const { state: next } = workforceRealModule.tick(state, makeCtx({ selectors }));
+      const claimed = next.queue.find((o) => o.claimedBy === tech.id);
+
+      const base = BALANCE.laborHours.move * TICKS_PER_HOUR; // 3600, skill-1 rate 1.0
+      const multiplyThenRound = Math.round((base * BALANCE.move.crossSiteDurationMultiplier) / 1.3);
+      const roundThenMultiply = Math.round(base / 1.3) * BALANCE.move.crossSiteDurationMultiplier;
+      expect(multiplyThenRound).not.toBe(roundThenMultiply); // sanity: these genuinely differ for this fixture (8308 vs 8307)
+
+      expect(claimed?.requiredTicks).toBe(multiplyThenRound);
+      expect(claimed?.requiredTicks).not.toBe(roundThenMultiply);
+    });
   });
 
   describe('freight spend', () => {
