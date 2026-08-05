@@ -1945,6 +1945,27 @@ function depot(overrides: Partial<{ stock: number; pending: { qty: number; arriv
   return { stock: 5, pending: [], autoRestock: false, restockThreshold: BALANCE.parts.defaultRestockThreshold, ...overrides };
 }
 
+// Module scope (used by both the original parts.order tests and the Fix
+// round 1 mixed-resolution regression tests below): dispatches a
+// parts.order action and returns its two spendRequested events, typed
+// narrowly so callers can read .category/.amountCents/.refId directly.
+function dispatchOrder(
+  qty: number,
+  tick: number,
+): {
+  state: WorkforceState;
+  repairsEvt: Extract<import('../domain-events').DomainEvent, { kind: 'economy.spendRequested' }>;
+  freightEvt: Extract<import('../domain-events').DomainEvent, { kind: 'economy.spendRequested' }>;
+} {
+  const ctx = makeCtx({ tick });
+  const { state, events } = workforceRealModule.applyAction(makeState(), { kind: 'parts.order', siteId: SITE, qty }, ctx);
+  const [repairsEvt, freightEvt] = events;
+  if (repairsEvt?.kind !== 'economy.spendRequested' || freightEvt?.kind !== 'economy.spendRequested') {
+    throw new Error('expected two economy.spendRequested events');
+  }
+  return { state, repairsEvt, freightEvt };
+}
+
 describe('partsBlocked derivation + claim gating (task-B3.4-brief.md, §4.4)', () => {
   test('an unclaimed repair job is blocked when its site has 0 stock, and becomes claimable once stock is back to >= 1', () => {
     const tech = makeStaff({ id: staffId('tech-1') });
@@ -2072,16 +2093,6 @@ describe('parts.order action (task-B3.4-brief.md, §4.4)', () => {
     expect(result).toEqual({ state, events: [] });
   });
 
-  function dispatchOrder(qty: number, tick: number): { state: WorkforceState; repairsEvt: Extract<import('../domain-events').DomainEvent, { kind: 'economy.spendRequested' }>; freightEvt: Extract<import('../domain-events').DomainEvent, { kind: 'economy.spendRequested' }> } {
-    const ctx = makeCtx({ tick });
-    const { state, events } = workforceRealModule.applyAction(makeState(), { kind: 'parts.order', siteId: SITE, qty }, ctx);
-    const [repairsEvt, freightEvt] = events;
-    if (repairsEvt?.kind !== 'economy.spendRequested' || freightEvt?.kind !== 'economy.spendRequested') {
-      throw new Error('expected two economy.spendRequested events');
-    }
-    return { state, repairsEvt, freightEvt };
-  }
-
   test('both spends authorized (repairs then freight) -> the depot gets a pending arrival at orderedAtTick + freightTicks', () => {
     const ctx = makeCtx({ tick: 100 });
     const { state: afterOrder, repairsEvt, freightEvt } = dispatchOrder(2, 100);
@@ -2121,7 +2132,14 @@ describe('parts.order action (task-B3.4-brief.md, §4.4)', () => {
     expect(afterRepairs.partsOrdersInFlight).toEqual({});
   });
 
-  test('reject either half -> no depot change at all (repairs authorized, freight rejected)', () => {
+  // Fix round 1 (coordinator-adjudicated MUST-FIX): a MIXED resolution
+  // (one half authorized, one rejected) is NOT the same as both-rejected —
+  // the entry is KEPT tracked (never silently discarded), so the already-
+  // authorized half is never re-requested/re-charged by a later retry. See
+  // the dedicated 'Fix round 1' describe block below for the full retry
+  // mechanics/regression coverage; these two just prove no depot change
+  // happens on a mixed resolution, either ordering.
+  test('reject either half -> no depot change yet, but the order stays tracked for retry (repairs authorized, freight rejected)', () => {
     const ctx = makeCtx({ tick: 0 });
     const { state: afterOrder, repairsEvt, freightEvt } = dispatchOrder(2, 0);
 
@@ -2137,10 +2155,16 @@ describe('parts.order action (task-B3.4-brief.md, §4.4)', () => {
     ).state;
 
     expect(afterFreight.parts[SITE]).toBeUndefined(); // no phantom depot/pending entry
-    expect(afterFreight.partsOrdersInFlight).toEqual({}); // settled (rejected) either way
+    expect(afterFreight.partsOrdersInFlight[repairsEvt.refId]).toEqual({
+      siteId: SITE,
+      qty: 2,
+      orderedAtTick: 0,
+      repairsOutcome: 'authorized',
+      freightOutcome: 'rejected',
+    });
   });
 
-  test('reject either half -> no depot change at all (repairs rejected, freight authorized)', () => {
+  test('reject either half -> no depot change yet, but the order stays tracked for retry (repairs rejected, freight authorized)', () => {
     const ctx = makeCtx({ tick: 0 });
     const { state: afterOrder, repairsEvt, freightEvt } = dispatchOrder(2, 0);
 
@@ -2156,7 +2180,13 @@ describe('parts.order action (task-B3.4-brief.md, §4.4)', () => {
     ).state;
 
     expect(afterRepairs.parts[SITE]).toBeUndefined();
-    expect(afterRepairs.partsOrdersInFlight).toEqual({});
+    expect(afterRepairs.partsOrdersInFlight[repairsEvt.refId]).toEqual({
+      siteId: SITE,
+      qty: 2,
+      orderedAtTick: 0,
+      repairsOutcome: 'rejected',
+      freightOutcome: 'authorized',
+    });
   });
 });
 
@@ -2339,6 +2369,169 @@ describe('freight arrivals (task-B3.4-brief.md, §4.4)', () => {
 
     expect(after.workforce.parts[SITE]?.stock).toBe(5);
     expect(after.workforce.parts[SITE]?.pending).toEqual([]);
+  });
+});
+
+// ============================================================================
+// Fix round 1 (coordinator-adjudicated MUST-FIX, reviewer-proven bug):
+// a MIXED resolution (one half authorized, one half rejected — only
+// reachable offline) must never be treated as "both settled, discard" —
+// the authorized half's cash is already spent, and discarding the tracking
+// entry let autoRestockStep place a brand-new order next tick, re-charging
+// the already-authorized half indefinitely under sustained cap pressure.
+// See applyPartsSpendResolution/retryMixedPartsOrders/autoRestockStep's own
+// comments in workforce.ts for the full mechanics. The end-to-end cash-math
+// regression through the REAL economy reducer lives in
+// tests/integration/pairwise/economy-workforce.spend.test.ts (this describe
+// block covers the mechanical retry-only-the-missing-half behavior at the
+// workforce-module level).
+// ============================================================================
+describe('Fix round 1 — mixed parts-order resolution retries ONLY the missing half (task-B3.4-brief.md)', () => {
+  test('repairs authorized / freight rejected -> next tick retries ONLY freight (exactly one spendRequested), never re-requesting repairs', () => {
+    const ctx0 = makeCtx({ tick: 0, isCatchUp: true });
+    const { state: afterOrder, repairsEvt, freightEvt } = dispatchOrder(2, 0);
+
+    const afterRepairsAuthorized = workforceRealModule.applyEvent(
+      afterOrder,
+      { kind: 'economy.spendAuthorized', category: 'repairs', amountCents: repairsEvt.amountCents, refId: repairsEvt.refId },
+      ctx0,
+    ).state;
+    const afterFreightRejected = workforceRealModule.applyEvent(
+      afterRepairsAuthorized,
+      { kind: 'economy.spendRejected', category: 'freight', amountCents: freightEvt.amountCents, refId: freightEvt.refId },
+      ctx0,
+    ).state;
+
+    expect(Object.keys(afterFreightRejected.partsOrdersInFlight)).toHaveLength(1); // kept tracked, not discarded
+
+    const ctx1 = makeCtx({ tick: 1, isCatchUp: true });
+    const { state: afterRetryTick, events: retryEvents } = workforceRealModule.tick(afterFreightRejected, ctx1);
+
+    expect(retryEvents).toHaveLength(1);
+    expect(retryEvents[0]).toMatchObject({ kind: 'economy.spendRequested', category: 'freight', amountCents: freightEvt.amountCents, refId: freightEvt.refId });
+    expect(retryEvents.some((e) => e.kind === 'economy.spendRequested' && e.category === 'repairs')).toBe(false); // never re-charged
+
+    // Freight eventually authorizes -> the delivery schedules exactly once.
+    const afterFreightAuthorized = workforceRealModule.applyEvent(
+      afterRetryTick,
+      { kind: 'economy.spendAuthorized', category: 'freight', amountCents: freightEvt.amountCents, refId: freightEvt.refId },
+      ctx1,
+    ).state;
+    expect(afterFreightAuthorized.parts[SITE]?.pending).toEqual([{ qty: 2, arrivesAtTick: 0 + BALANCE.parts.freightTicks }]);
+    expect(afterFreightAuthorized.partsOrdersInFlight).toEqual({});
+  });
+
+  test('repairs rejected / freight authorized -> next tick retries ONLY repairs, never re-requesting freight', () => {
+    const ctx0 = makeCtx({ tick: 0, isCatchUp: true });
+    const { state: afterOrder, repairsEvt, freightEvt } = dispatchOrder(2, 0);
+
+    const afterFreightAuthorized = workforceRealModule.applyEvent(
+      afterOrder,
+      { kind: 'economy.spendAuthorized', category: 'freight', amountCents: freightEvt.amountCents, refId: freightEvt.refId },
+      ctx0,
+    ).state;
+    const afterRepairsRejected = workforceRealModule.applyEvent(
+      afterFreightAuthorized,
+      { kind: 'economy.spendRejected', category: 'repairs', amountCents: repairsEvt.amountCents, refId: repairsEvt.refId },
+      ctx0,
+    ).state;
+
+    const ctx1 = makeCtx({ tick: 1, isCatchUp: true });
+    const { events: retryEvents } = workforceRealModule.tick(afterRepairsRejected, ctx1);
+
+    expect(retryEvents).toHaveLength(1);
+    expect(retryEvents[0]).toMatchObject({ kind: 'economy.spendRequested', category: 'repairs', amountCents: repairsEvt.amountCents, refId: repairsEvt.refId });
+    expect(retryEvents.some((e) => e.kind === 'economy.spendRequested' && e.category === 'freight')).toBe(false);
+  });
+
+  test('both halves rejected keeps the original clean-slate behavior — no tracked entry, nothing to retry', () => {
+    const ctx0 = makeCtx({ tick: 0, isCatchUp: true });
+    const { state: afterOrder, repairsEvt, freightEvt } = dispatchOrder(2, 0);
+
+    const afterRepairsRejected = workforceRealModule.applyEvent(
+      afterOrder,
+      { kind: 'economy.spendRejected', category: 'repairs', amountCents: repairsEvt.amountCents, refId: repairsEvt.refId },
+      ctx0,
+    ).state;
+    const afterBothRejected = workforceRealModule.applyEvent(
+      afterRepairsRejected,
+      { kind: 'economy.spendRejected', category: 'freight', amountCents: freightEvt.amountCents, refId: freightEvt.refId },
+      ctx0,
+    ).state;
+
+    expect(afterBothRejected.partsOrdersInFlight).toEqual({});
+
+    const ctx1 = makeCtx({ tick: 1, isCatchUp: true });
+    const { events: nextTickEvents } = workforceRealModule.tick(afterBothRejected, ctx1);
+    expect(nextTickEvents).toEqual([]); // nothing tracked, nothing to retry
+  });
+
+  test('auto-restock never places a brand-new (duplicate) order for a site with a mixed order already being retried', () => {
+    const ctx0 = makeCtx({ tick: 0, isCatchUp: true });
+    const state = makeState({ parts: { [SITE]: depot({ stock: 1, autoRestock: true, restockThreshold: 2 }) } });
+    const { state: afterTick0, events: tick0Events } = workforceRealModule.tick(state, ctx0);
+    const [repairsEvt, freightEvt] = tick0Events;
+    if (repairsEvt?.kind !== 'economy.spendRequested' || freightEvt?.kind !== 'economy.spendRequested') {
+      throw new Error('expected two economy.spendRequested events');
+    }
+
+    const afterRepairsAuthorized = workforceRealModule.applyEvent(
+      afterTick0,
+      { kind: 'economy.spendAuthorized', category: 'repairs', amountCents: repairsEvt.amountCents, refId: repairsEvt.refId },
+      ctx0,
+    ).state;
+    const afterFreightRejected = workforceRealModule.applyEvent(
+      afterRepairsAuthorized,
+      { kind: 'economy.spendRejected', category: 'freight', amountCents: freightEvt.amountCents, refId: freightEvt.refId },
+      ctx0,
+    ).state;
+
+    // Next tick: autoRestockStep's OWN condition (stock < threshold,
+    // autoRestock, no pending DELIVERY) still holds — but a mixed order for
+    // this site is already tracked, so only the retry (freight-only) may
+    // fire, never a second brand-new order.
+    const ctx1 = makeCtx({ tick: 1, isCatchUp: true });
+    const { events: tick1Events } = workforceRealModule.tick(afterFreightRejected, ctx1);
+    expect(tick1Events).toHaveLength(1);
+    expect(tick1Events[0]).toMatchObject({ kind: 'economy.spendRequested', category: 'freight' });
+  });
+});
+
+describe('Fix round 1 — coverage nit (coordinator-adjudicated): migration + real tick() to completion against a lazily-defaulted depot', () => {
+  test('a v1 save with a claimed in-progress repair migrates cleanly (parts: {}) and completes via real tick(), consuming exactly 1 part against the lazy default', () => {
+    const migration = workforceRealModule.migrations?.[1];
+    expect(migration).toBeTypeOf('function');
+
+    const v1Order = {
+      id: 'job-v1-in-progress',
+      siteId: 'site-pdx-1',
+      payload: { kind: 'repair', targetAssetId: 'rack-ac1-1', costCents: 80_000 },
+      priorityBand: 1,
+      claimedBy: 'staff-founder',
+      progressTicks: 7_199,
+      requiredTicks: 7_200,
+      spendAuth: 'authorized',
+      dueAtTick: 7_200,
+      spendRequestedAtTick: 0,
+      // no `contractor`/`partsBlocked` fields — the v1 shape.
+    };
+    const v1State = {
+      staff: {
+        'staff-founder': { id: 'staff-founder', name: 'Founder', role: 'founder', skill: 3, siteId: 'site-pdx-1', salaryPerDayCents: 0 },
+      },
+      queue: [v1Order],
+      history: {},
+      blueprints: [],
+    };
+
+    const migrated = migration?.(v1State) as WorkforceState;
+    expect(migrated.parts).toEqual({}); // lazily-defaulted — no explicit depot entry (flagged deviation)
+
+    const { state: next } = workforceRealModule.tick(migrated, makeCtx());
+
+    expect(next.queue).toHaveLength(0); // completed and removed this tick
+    const migratedSite = siteId('site-pdx-1');
+    expect(next.parts[migratedSite]?.stock).toBe(BALANCE.parts.orderBatch - 1); // consumed exactly 1, against the getDepot lazy default
   });
 });
 

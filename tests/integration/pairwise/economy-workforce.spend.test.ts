@@ -19,6 +19,7 @@
 // are unrestricted here, unlike workforce.test.ts's own allow-listed set.
 import { describe, expect, test } from 'vitest';
 import { BALANCE } from '@core/balance';
+import { initialEconomyState } from '@core/domains/economy';
 import type { StaffMember, WorkOrder, WorkforceState } from '@core/domains/workforce';
 import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
 import { jobId, rackId, siteId, staffId } from '@core/ids';
@@ -131,5 +132,87 @@ describe('economy <-> workforce: spend authorization handshake through the real 
     const jobAfter = state.workforce.queue[0];
     expect(jobAfter?.claimedBy).toBeNull();
     expect(jobAfter?.progressTicks).toBe(0);
+  });
+});
+
+// Fix round 1 (coordinator-adjudicated MUST-FIX, task-B3.4-brief.md, §4.4):
+// a parts.order's TWO spendRequested halves (repairs/freight) can resolve
+// DIFFERENTLY offline (economy's hard cap is per-category) — the reviewer
+// proved the original implementation re-requested (and re-charged) the
+// already-authorized half on every retry. This end-to-end regression drives
+// the REAL economy reducer (not hand-substituted events) through: an
+// auto-restock order where repairs authorizes but freight is rejected
+// (offline hard cap), a same-still-offline retry that must re-request ONLY
+// freight — never repairs again — and a subsequent LIVE (back online) tick
+// where freight finally authorizes and the delivery schedules exactly once.
+describe('economy <-> workforce: parts dual-spend mixed resolution never re-charges the authorized half (fix round 1, task-B3.4-brief.md)', () => {
+  const PARTS_SITE = siteId('site-pairwise-parts');
+
+  function buildPartsState(): GameState {
+    const workforce: WorkforceState = {
+      staff: {},
+      queue: [],
+      history: {},
+      blueprints: [],
+      contractorAutoEscalate: { repairs: false, maintenance: false, freight: false, contractors: false, capex: false, salaries: false },
+      // autoRestock enabled, stock below threshold, nothing pending/in-flight
+      // yet — tick()'s own auto-restock step (workforce.ts) will place the
+      // order on the very first tick.
+      parts: { [PARTS_SITE]: { stock: 1, pending: [], autoRestock: true, restockThreshold: 2 } },
+      partsOrdersInFlight: {},
+    };
+    // Repairs: trailing30dRevenueCents 0 -> cap is the repairs floor
+    // (BALANCE.envelopes.repairsFloorCents, 300_000) — the auto-restock
+    // batch's repairs cost (orderBatch * unitCostCents = 5 * 40_000 =
+    // 200_000) comfortably fits.
+    // Freight: pre-loaded spendThisMonthCents so the batch's freight cost
+    // (round(orderBatch * unitCostCents * freightFeeFraction) = round(5 *
+    // 40_000 * 0.1) = 20_000) pushes spendThisMonthCents.freight over its
+    // own cap (BALANCE.envelopes.floorCents, 100_000) — 85_000 + 20_000 =
+    // 105_000 > 100_000 — while repairs' own spendThisMonthCents starts at 0.
+    const economy = {
+      ...initialEconomyState(),
+      spendThisMonthCents: { ...initialEconomyState().spendThisMonthCents, freight: 85_000 },
+    };
+    return { ...stubOnlyState, workforce, economy };
+  }
+
+  test('offline: repairs authorizes, freight rejects (real economy caps) — depot untouched, order kept tracked', () => {
+    const initial = buildPartsState();
+    const initialCash = initial.economy.cashCents;
+    const repairsCost = BALANCE.parts.orderBatch * BALANCE.parts.unitCostCents; // 200_000
+    const freightCost = Math.round(BALANCE.parts.orderBatch * BALANCE.parts.unitCostCents * BALANCE.parts.freightFeeFraction); // 20_000
+
+    const afterTick0 = tick(initial, { isCatchUp: true });
+
+    expect(afterTick0.economy.cashCents).toBe(initialCash - repairsCost); // ONLY repairs charged
+    expect(afterTick0.economy.spendThisMonthCents.repairs).toBe(repairsCost);
+    expect(afterTick0.economy.spendThisMonthCents.freight).toBe(85_000); // unchanged — freight's request was rejected, never posted
+    expect(afterTick0.workforce.parts[PARTS_SITE]?.pending).toEqual([]); // no phantom delivery
+    expect(Object.keys(afterTick0.workforce.partsOrdersInFlight)).toHaveLength(1); // kept tracked (the fix)
+
+    const [refId] = Object.keys(afterTick0.workforce.partsOrdersInFlight);
+    if (refId === undefined) throw new Error('expected a tracked mixed parts order');
+    expect(afterTick0.workforce.partsOrdersInFlight[refId]).toMatchObject({ repairsOutcome: 'authorized', freightOutcome: 'rejected' });
+
+    // Still offline: the NEXT tick retries ONLY the missing (freight) half —
+    // repairs must never be re-requested/re-charged.
+    const afterTick1 = tick(afterTick0, { isCatchUp: true });
+    expect(afterTick1.economy.cashCents).toBe(initialCash - repairsCost); // still only repairs — no double-charge
+    expect(afterTick1.economy.spendThisMonthCents.repairs).toBe(repairsCost); // unchanged — never re-requested
+    expect(afterTick1.economy.spendThisMonthCents.freight).toBe(85_000); // rejected again offline — still unposted
+    expect(afterTick1.workforce.parts[PARTS_SITE]?.pending).toEqual([]);
+    expect(afterTick1.workforce.partsOrdersInFlight[refId]).toMatchObject({ repairsOutcome: 'authorized', freightOutcome: 'rejected' });
+
+    // Back online: the SAME retry mechanism re-requests freight again, and
+    // online spend always authorizes (design §5.4) — the delivery schedules
+    // exactly once, against the SAME order.
+    const afterTick2 = tick(afterTick1); // isCatchUp defaults false
+    expect(afterTick2.economy.cashCents).toBe(initialCash - repairsCost - freightCost); // freight finally charged, exactly once
+    expect(afterTick2.economy.spendThisMonthCents.repairs).toBe(repairsCost); // still never re-charged
+    expect(afterTick2.economy.spendThisMonthCents.freight).toBe(85_000 + freightCost);
+    expect(afterTick2.workforce.partsOrdersInFlight).toEqual({}); // settled
+    expect(afterTick2.workforce.parts[PARTS_SITE]?.pending).toHaveLength(1); // exactly one delivery scheduled
+    expect(afterTick2.workforce.parts[PARTS_SITE]?.pending[0]?.qty).toBe(BALANCE.parts.orderBatch);
   });
 });

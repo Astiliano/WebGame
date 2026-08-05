@@ -858,6 +858,31 @@ function createPartsOrder(
 // DEPOT never reflects a half-authorized order (no phantom parts, no
 // phantom pending arrival) — only the ledger may show a small, rare,
 // documented leak.
+// Fix round 1 (coordinator-adjudicated MUST-FIX, reviewer-proven bug): a
+// MIXED resolution (one half authorized, the other rejected — only reachable
+// offline, since online spend never rejects) must NOT be treated the same as
+// a both-rejected clean slate. The original version of this function dropped
+// the tracking entry unconditionally once both halves were non-pending,
+// regardless of WHICH outcome each carried — but the authorized half's cash
+// is already spent (economy's spendRequested handler deducts immediately,
+// unconditionally). Discarding the entry left nothing distinguishing "never
+// tried" from "half-paid-for": autoRestockStep's own condition (stock <
+// threshold && autoRestock && no PENDING DELIVERY) still held next tick
+// (the depot's `pending` array was never touched either way), so it created
+// a BRAND NEW order re-requesting BOTH halves again — silently re-charging
+// the half that already succeeded, repeatedly, for as long as cap pressure
+// persisted. Exactly the failure mode budget caps exist to prevent.
+//
+// Fixed shape: only a fully-resolved SAME-outcome pair is terminal —
+// both-authorized commits the depot arrival; both-rejected discards the
+// entry (today's original clean-slate behavior, unchanged — neither half
+// was ever charged, so a completely fresh retry is correct and safe). A
+// MIXED pair is kept tracked (falls through to the same "not yet terminal"
+// branch a still-pending half uses) so retryMixedPartsOrders (below) can
+// re-request ONLY the missing half against the SAME refId/qty, never a new
+// order. See autoRestockStep's own updated "no pending AND no in-flight
+// order for this site" guard for the other half of this fix (preventing the
+// duplicate-order path in the first place).
 function applyPartsSpendResolution(
   state: WorkforceState,
   refId: string,
@@ -872,19 +897,27 @@ function applyPartsSpendResolution(
   const updated: PartsOrderInFlight =
     category === 'repairs' ? { ...existing, repairsOutcome: outcome } : { ...existing, freightOutcome: outcome };
 
-  if (updated.repairsOutcome === 'pending' || updated.freightOutcome === 'pending') {
-    // Still waiting on the other half — same tick, next event in this same
-    // settle() pass (see PartsOrderInFlight's own comment).
-    return { ...state, partsOrdersInFlight: { ...state.partsOrdersInFlight, [refId]: updated } };
-  }
+  const bothAuthorized = updated.repairsOutcome === 'authorized' && updated.freightOutcome === 'authorized';
+  const bothRejected = updated.repairsOutcome === 'rejected' && updated.freightOutcome === 'rejected';
 
-  // Both resolved — the tracking entry is settled either way.
-  const { [refId]: _settled, ...remaining } = state.partsOrdersInFlight;
-
-  if (updated.repairsOutcome === 'rejected' || updated.freightOutcome === 'rejected') {
+  if (bothRejected) {
+    // Clean slate — neither half was ever charged; nothing to retry, and
+    // nothing prevents a completely fresh order attempt later.
+    const { [refId]: _settled, ...remaining } = state.partsOrdersInFlight;
     return { ...state, partsOrdersInFlight: remaining };
   }
 
+  if (!bothAuthorized) {
+    // Either still awaiting the other half's FIRST resolution (one still
+    // 'pending'), or a MIXED settled pair (one authorized, one rejected) —
+    // both cases keep the entry tracked exactly as-is; only
+    // retryMixedPartsOrders (below) knows how to move a mixed pair forward
+    // (this function only ever reacts to an actual economy response, never
+    // re-requests on its own).
+    return { ...state, partsOrdersInFlight: { ...state.partsOrdersInFlight, [refId]: updated } };
+  }
+
+  const { [refId]: _settled, ...remaining } = state.partsOrdersInFlight;
   const depot = getDepot(state, updated.siteId, ctx);
   const nextDepot: PartsDepot = {
     ...depot,
@@ -897,6 +930,55 @@ function applyPartsSpendResolution(
     ctx.tick,
   );
   return { ...state, partsOrdersInFlight: remaining, parts: { ...state.parts, [updated.siteId]: nextDepot } };
+}
+
+// Fix round 1 (coordinator-adjudicated MUST-FIX) — the other half of the fix:
+// re-requests ONLY the still-rejected category of a mixed (one authorized,
+// one rejected) tracked order, reusing the SAME refId/qty, so the eventual
+// second success resolves against the SAME order exactly once (never a new
+// refId, never a re-charge of the already-authorized half). Deliberately NOT
+// throttled by autoRestockStep's own "one NEW order per tick" cap — this
+// isn't a fresh discretionary spend decision, it's completing an obligation
+// the fleet is already on the hook for (half the cash is already gone), so
+// every mixed entry gets its missing half re-requested every tick until it
+// resolves. Runs unconditionally every tick() call — not gated on the site's
+// own `autoRestock` toggle, deliberately: this order may have been placed
+// manually (parts.order) with autoRestock off entirely, and the fix must
+// still retry it (the alternative — silently abandoning an already-paid-for
+// half — is the exact "residual leak" documented in the report as a
+// follow-up needing an economy-owned refund event, not a reason to widen
+// this leak further by skipping retries too).
+function retryMixedPartsOrders(state: WorkforceState, ctx: TickContext): { state: WorkforceState; events: DomainEvent[] } {
+  const events: DomainEvent[] = [];
+  let partsOrdersInFlight: Record<string, PartsOrderInFlight> | null = null;
+
+  for (const [refId, order] of Object.entries(state.partsOrdersInFlight)) {
+    const missingCategory: EnvelopeCategory | null =
+      order.repairsOutcome === 'rejected' && order.freightOutcome === 'authorized'
+        ? 'repairs'
+        : order.freightOutcome === 'rejected' && order.repairsOutcome === 'authorized'
+          ? 'freight'
+          : null;
+    if (missingCategory === null) continue;
+
+    const amountCents =
+      missingCategory === 'repairs'
+        ? order.qty * ctx.balance.parts.unitCostCents
+        : Math.round(order.qty * ctx.balance.parts.unitCostCents * ctx.balance.parts.freightFeeFraction);
+
+    events.push({ kind: 'economy.spendRequested', category: missingCategory, amountCents, refId });
+    partsOrdersInFlight ??= { ...state.partsOrdersInFlight };
+    partsOrdersInFlight[refId] =
+      missingCategory === 'repairs' ? { ...order, repairsOutcome: 'pending' } : { ...order, freightOutcome: 'pending' };
+    logger.debug(
+      'workforce',
+      { refId, siteId: String(order.siteId), missingCategory },
+      'parts order: retrying the still-rejected half (never re-charging the authorized half)',
+      ctx.tick,
+    );
+  }
+
+  return partsOrdersInFlight ? { state: { ...state, partsOrdersInFlight }, events } : { state, events };
 }
 
 // tickImpl step 0.2 (task-B3.4-brief.md): pending freight arrivals resolve
@@ -978,6 +1060,18 @@ function autoRestockStep(state: WorkforceState, ctx: TickContext): { state: Work
     const depot = state.parts[site];
     if (depot === undefined) continue;
     if (!depot.autoRestock || depot.pending.length > 0 || depot.stock >= depot.restockThreshold) continue;
+    // Fix round 1 (coordinator-adjudicated MUST-FIX, part 2): an order
+    // already tracked for this site — fully pending OR mixed (one half
+    // authorized, one rejected, awaiting retryMixedPartsOrders) — must block
+    // a brand-new order here. `depot.pending` alone isn't enough: a mixed
+    // order never touches `pending` (that only happens once BOTH halves
+    // authorize), so without this check a rejected freight half would leave
+    // "no pending" true forever, and this step would place a SECOND, entirely
+    // new order every tick — re-requesting (and re-charging) the ALREADY
+    // authorized repairs half of the first order, on top of the second
+    // order's own repairs charge. One order per site in flight at a time.
+    const hasInFlightOrderForSite = Object.values(state.partsOrdersInFlight).some((order) => order.siteId === site);
+    if (hasInFlightOrderForSite) continue;
 
     const idSeed = `${String(ctx.tick)}:${String(site)}:auto`;
     const result = createPartsOrder(state, site, ctx.balance.parts.orderBatch, ctx, idSeed);
@@ -1336,6 +1430,17 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
   // the staff roster via ctx.selectors.workforce — a plan double-count this
   // resolves. The 'salaries' envelope category stays informational (no
   // authorization path for salaries).
+
+  // 2.5. Retry mixed (half-authorized/half-rejected) parts orders (fix
+  // round 1, coordinator-adjudicated MUST-FIX) — BEFORE auto-restock, so
+  // autoRestockStep's "no in-flight order for this site" guard sees this
+  // tick's retry already re-marked 'pending' (order-independence: the guard
+  // itself checks for ANY tracked entry regardless of state, so this
+  // ordering isn't load-bearing, but keeping "resolve existing obligations
+  // before considering new ones" first is the more honest read order).
+  const retriedMixed = retryMixedPartsOrders(nextState, ctx);
+  nextState = retriedMixed.state;
+  events.push(...retriedMixed.events);
 
   // 3. Auto-restock (task-B3.4-brief.md, §4.4, depth-1) — LAST, so this same
   // tick's own parts consumption above is visible (see autoRestockStep's own
