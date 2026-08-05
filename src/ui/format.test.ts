@@ -203,6 +203,16 @@ describe('eventCopy / incidentCopy', () => {
   it('incidentCopy defers to eventCopy using the incident kind', () => {
     expect(incidentCopy({ kind: 'rack.failed' }, 'Rack A1')).toBe('Rack A1 rack failure');
   });
+
+  it('renders budget.breach as the pre-composed subjectLabel verbatim, never subject+phrase concatenation', () => {
+    // budget.breach's subjectLabel is already a full sentence (see
+    // alertSubjectLabel's tests below) — eventCopy must pass it through
+    // untouched rather than appending EVENT_KIND_PHRASE's old 'budget
+    // breach' fragment, which produced the broken "A budget category budget
+    // breach".
+    expect(eventCopy('budget.breach', 'A budget envelope was breached')).toBe('A budget envelope was breached');
+    expect(eventCopy('budget.breach', 'Repairs budget over cap')).toBe('Repairs budget over cap');
+  });
 });
 
 describe('alertSubjectLabel', () => {
@@ -222,6 +232,21 @@ describe('alertSubjectLabel', () => {
   it('never leaks the raw refId for an unresolvable id', () => {
     const label = alertSubjectLabel(state, 'thermal.overTemp', roomId('room-does-not-exist'));
     expect(label).not.toMatch(/room-does-not-exist/);
+  });
+
+  it('renders budget.breach as a subject-free generic sentence for a coarse (non-category) refId', () => {
+    // economy.ts's real emission sites set refId to a work-order-style id or
+    // a RoomId, never an EnvelopeCategory (incidents.ts's file-header note
+    // 2) — this is the actual shape every real budget.breach incident hits.
+    expect(alertSubjectLabel(state, 'budget.breach', 'wo-1234')).toBe('A budget envelope was breached');
+    expect(alertSubjectLabel(state, 'budget.breach', ROOM_PDX_1_STARTER)).toBe('A budget envelope was breached');
+  });
+
+  it('renders budget.breach as a category-specific sentence when refId IS a real category string', () => {
+    // Forward-compatible with incidents.ts's flagged fix (economy.ts passing
+    // the category via refId) — nothing emits this shape today, but this
+    // function must already do the right thing when it does.
+    expect(alertSubjectLabel(state, 'budget.breach', 'repairs')).toBe('Repairs budget over cap');
   });
 });
 

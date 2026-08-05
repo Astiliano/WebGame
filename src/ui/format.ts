@@ -17,7 +17,7 @@
 // Functions whose caller already holds the full entity (Offer, Room, a
 // WorkOrder's payload kind) just take that value directly.
 import { BALANCE } from '@core/balance';
-import type { Archetype, HardwareTier } from '@core/domain-types';
+import type { Archetype, EnvelopeCategory, HardwareTier } from '@core/domain-types';
 import type { ToolCatalogKey } from '@core/domains/assets';
 import type { ActiveContract, Offer } from '@core/domains/contracts';
 import type { Incident } from '@core/domains/incidents';
@@ -187,9 +187,10 @@ export function contractLabel(contract: Pick<ActiveContract, 'offer' | 'placemen
 
 // Phrase fragments shared by AlertFeed's debounced condition strings
 // ('thermal.overTemp', 'power.breakerTripped' — UI-local, not real
-// IncidentKinds) and every real IncidentKind. Combined with a resolved
-// subject label via eventCopy()/incidentCopy() below, e.g.
-// eventCopy('thermal.overTemp', 'Room 1') -> "Room 1 over temperature".
+// IncidentKinds) and every real IncidentKind except budget.breach (see
+// eventCopy's special case below). Combined with a resolved subject label
+// via eventCopy()/incidentCopy() below, e.g. eventCopy('thermal.overTemp',
+// 'Room 1') -> "Room 1 over temperature".
 const EVENT_KIND_PHRASE: Record<string, string> = {
   'thermal.overTemp': 'over temperature',
   'power.breakerTripped': 'breaker tripped',
@@ -198,11 +199,16 @@ const EVENT_KIND_PHRASE: Record<string, string> = {
   'breaker.tripped': 'breaker tripped',
   'power.brownout': 'power brownout',
   'contract.slaBreached': 'SLA breach',
-  'budget.breach': 'budget breach',
   'link.cut': 'fiber link cut',
 };
 
 export function eventCopy(kind: string, subjectLabel: string): string {
+  // budget.breach doesn't fit the "<subject> <phrase>" template: its
+  // subjectLabel (from alertSubjectLabel's budgetBreachCopy) is already a
+  // complete sentence, because refId never carries a real subject to name
+  // (see alertSubjectLabel's budget.breach case). Concatenating a phrase
+  // onto it produced the broken "A budget category budget breach".
+  if (kind === 'budget.breach') return subjectLabel;
   const phrase = EVENT_KIND_PHRASE[kind] ?? 'issue';
   return `${subjectLabel} ${phrase}`;
 }
@@ -240,12 +246,27 @@ export function alertSubjectLabel(state: GameState, kind: string, refId: string)
     case 'power.brownout':
       return 'The site';
     case 'budget.breach':
-      return 'A budget category';
+      return budgetBreachCopy(refId);
     case 'link.cut':
       return 'A fiber link';
     default:
       return 'Something';
   }
+}
+
+// budget.breach has no real subject to resolve: incidents.ts's file-header
+// note 2 documents that economy.ts's two emission sites set refId to a
+// work-order-style id or a RoomId, never the breached EnvelopeCategory — a
+// domain-layer gap this UI function can't fix (that's the "clean fix"
+// incidents.ts flags for whoever next touches economy.ts). Rendered as one
+// complete sentence rather than a subject fed into eventCopy's generic
+// template: the category-specific form on the off chance refId already IS a
+// category string (nothing emits it that way today, but this reads forward-
+// compatibly if economy.ts is ever changed to pass one), a subject-free
+// generic sentence otherwise — never a broken concat, never a leaked id.
+function budgetBreachCopy(refId: string): string {
+  const category = Object.hasOwn(ENVELOPE_CATEGORY_LABEL, refId) ? (refId as EnvelopeCategory) : null;
+  return category ? `${envelopeCategoryLabel(category)} budget over cap` : 'A budget envelope was breached';
 }
 
 // --- Workforce -------------------------------------------------------------
