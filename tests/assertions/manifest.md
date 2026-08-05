@@ -461,15 +461,55 @@ None of this reflects a balance regression on this branch — no
 same-branch, same-seed re-run of the exact prior test bodies (before any
 edit) reproduced the SAME pass/fail shape (10 real passes, 5 `test.fails`)
 the manifest already recorded, just with different day counts written into
-the surrounding prose. The likely explanation: the prose was transcribed
-once, by hand, from a scratch trace at the time each finding was written,
-and never re-generated when later, unrelated changes on the branch (any of
-the many Track B/T tasks that landed between BI2/the growth-UI/
-reconciliation fix waves and this task) shifted the trace by a few days —
-exactly the same "hand-transcribed snapshot silently drifts from the
-executable source of truth" failure mode this task's design-doc revision
-also retires the old hire-schedule table for (see design.md §2's new
-"Measured-trace provenance note").
+the surrounding prose.
+
+**Root-caused mechanism (via `git log`/`git merge-base`, not guessed):** the
+day-40/day-37 prose was written in `b9b8f30` (`test(balance-sim): extend
+saturation-day-bound's observation window 35->45 days`, 2026-08-05
+00:35:09) and `14f500f` (the anchor-fix commit that set
+`tier-window-organic-g2-l1.test.ts`'s day-37/day-33 figures) — both on the
+`worktree-agent-a6518f18f78b07a70` side branch (confirmed:
+`git merge-base --is-ancestor b729851 b9b8f30` → NO, same for `14f500f`).
+That branch never contained `b729851` ("fix(contracts): cap board-offer
+accumulation per site") or `5fd1821` ("fix(contracts): stop crowding out
+board variety with the guaranteed offer") — the two board-dynamics fixes
+that landed on the OTHER side of the same fork (off `8ee8819`). The two
+branches merged at `ce543cd`
+(`Merge branch 'worktree-agent-a6518f18f78b07a70' into v2-beta`,
+2026-08-05 00:35:58, parents `d89419a` + `b9b8f30`). `eae30b3`
+("reconcile board-offer-cap + row.leaseOpen-capex fix-wave interaction",
+2026-08-05 00:52:52) DID reconcile the merge's interaction — but its own
+diff (`git show --stat eae30b3`) touches only `no-beat-gap-5-6-days.test.ts`,
+`lease-and-abandon-nets-worse.test.ts`, and the manifest; it never re-ran
+`saturation-day-bound.test.ts`, `tier-window-organic-g2-l1.test.ts`, or
+`anchor-beat-window.test.ts` against the merged state. Those three files'
+prose (plus `anchor-beat-window.test.ts`'s day-8/day-22 figures, written
+even earlier at `01ebac2`, which also predates the fork) simply never got
+a post-merge re-measurement — a real, one-time reconciliation gap, not a
+recurring drift pattern, and not evidence anything else needs re-checking:
+`git log --oneline ce543cd..HEAD` (before this task's own commit) is
+`8f0b217 542f6aa eabae13 ed0971d bff2420 eae30b3` — every one of those
+five commits besides `eae30b3` itself touches only `docs/superpowers/**`
+(confirmed via `git show --stat` on each: `bff2420` adds
+`beta-final-review.md`, `ed0971d` adds `BETA-FOLLOWUPS.md`, `eabae13` adds
+the 1.0 plan + its 3 review docs, `542f6aa` amends the 1.0 plan + adds a
+round-2 review doc — zero `src/`, zero `tests/` changes across all four).
+No other unreconciled interaction is pending.
+
+This is exactly the same "hand-transcribed snapshot silently drifts from
+the executable source of truth" failure mode this task's design-doc
+revision also retires the old hire-schedule table for (see design.md §2's
+new "Measured-trace provenance note") — except here the snapshot wasn't
+hand-transcribed, it was measured pre-merge and never re-measured post-merge.
+
+**Reproducibility check (this task, post-fix):** greedy-ROI was re-run
+twice more from a clean process each time (`npx vitest run` invoked fresh,
+not a shared watch process), independent of the runs that produced the
+table above. All four figures were bit-for-bit identical across all 4 runs
+(the original measurement + 2 fresh re-runs, one of which was itself run
+twice within-process as an extra check): 3★ day 9, anchor-signed day 20,
+G1→G2 swap day 32, last purchase day 33, final fleet 17 — every run,
+matching the deterministic seed `runBotSim` uses. No number moved.
 
 **Tolerance rule applied uniformly** (stated once here, applied identically
 in the design doc, all four test files, and the table above): revised

@@ -89,12 +89,18 @@ describe('no-beat-gap >5-6 days, day 0-22 (design §2, revised to measured reali
     }
   });
 
-  test(`the "first consolidation trough" (day ${String(TROUGH_START_BEAT)}->${String(TROUGH_END_BEAT)}) stays within its measured tolerance (${String(TROUGH_WIDTH_MIN)}-${String(TROUGH_WIDTH_MAX)} days) — a regression guard on the trough's own width, not a bound violation: cash rebuilds from the day-5 G1 purchase toward the day-13 second-row beat (§2), it doesn't reflect a missing beat`, () => {
-    const startIndex = beatDays.indexOf(TROUGH_START_BEAT);
-    const endIndex = beatDays.indexOf(TROUGH_END_BEAT);
-    expect(startIndex).toBeGreaterThanOrEqual(0);
-    expect(endIndex).toBeGreaterThanOrEqual(0);
-    const troughWidth = TROUGH_END_BEAT - TROUGH_START_BEAT;
+  test(`the "first consolidation trough" (day ${String(TROUGH_START_BEAT)}->${String(TROUGH_END_BEAT)}) stays within its measured tolerance (${String(TROUGH_WIDTH_MIN)}-${String(TROUGH_WIDTH_MAX)} days) — a regression guard computed from the trace's OWN two real bracketing beats, not a hardcoded literal: cash rebuilds from the day-5 G1 purchase toward the second-row beat (§2), it doesn't reflect a missing beat`, () => {
+    const troughStartIndex = beatDays.indexOf(TROUGH_START_BEAT);
+    expect(troughStartIndex).toBeGreaterThanOrEqual(0); // the day-5 beat this trough opens on genuinely fired
+    expect(troughStartIndex + 1).toBeLessThan(beatDays.length); // a real beat exists after it to bracket the trough with
+
+    // The REAL next beat the trace produced after day 5 — not an assumed
+    // day 13 — so this test genuinely guards the trough's width: if the
+    // trace's own beat calendar ever shifts (a new beat appears earlier, or
+    // day 13's beat moves), this recomputes from what actually happened.
+    const nextBeat = beatDays[troughStartIndex + 1];
+    expect(nextBeat).toBe(TROUGH_END_BEAT); // today, that real next beat is day 13 — documents the current shape, not load-bearing on its own
+    const troughWidth = nextBeat !== undefined ? nextBeat - TROUGH_START_BEAT : Number.NaN;
     expect(troughWidth).toBeGreaterThanOrEqual(TROUGH_WIDTH_MIN);
     expect(troughWidth).toBeLessThanOrEqual(TROUGH_WIDTH_MAX);
   });
