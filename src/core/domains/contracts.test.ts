@@ -1258,6 +1258,16 @@ describe('nextScheduledEventTick', () => {
     expect(contractsRealModule.nextScheduledEventTick(state, 0)).toBe(401);
   });
 
+  // task-BI0 fix round 2 (review finding): pins the exact boundary the raw-
+  // candidate-then-+1-the-min shape used to get wrong — `now` landing
+  // exactly on the offer's own raw expiresAtTick must NOT exclude it, since
+  // its correct final value (expiresAtTick + 1) is still strictly > now.
+  test('a candidate whose raw fireTick equals `now` exactly is still returned (fireTick + 1 > now)', () => {
+    const offer = makeOffer({ expiresAtTick: 5000 });
+    const state: ContractsState = { ...initialContractsState(), board: { [offer.id]: offer } };
+    expect(contractsRealModule.nextScheduledEventTick(state, 5000)).toBe(5001);
+  });
+
   test('a cancelled fixed-term contract is never a candidate', () => {
     const contract: ActiveContract = {
       id: contractId('cancelled'),

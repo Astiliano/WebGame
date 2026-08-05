@@ -1285,23 +1285,28 @@ export const contractsRealModule: DomainModule<ContractsState> = {
   // (that file's own comment references the same arch §2.6 catchup
   // contract) — same fix, applied at the read side here instead of every
   // write site.
-  // task-BI0: `now` widening — every candidate pushed below is a RAW
-  // dueTick (the final +1 is applied once, at the very end, to the
-  // filtered min — see this function's own header comment for why a single
-  // uniform +1 is equivalent to a per-candidate one). A raw candidate
-  // <= now already fired during the tick() call that brought state to
-  // `now` (or is a same-tick duplicate) — filtered out here so it can never
-  // mask this domain's OTHER, still-live candidates.
+  // task-BI0 fix round 2 (review finding, LOW but a real convention
+  // outlier): every candidate below is pushed ALREADY +1'd — the SAME shape
+  // every other domain's nextScheduledEventTick uses (assets/workforce/
+  // construction/economy/power push already-"fire tick" values and filter
+  // those directly against `now`) — rather than pushing raw dueTicks and
+  // adding +1 once to the filtered min. The two are NOT equivalent at the
+  // boundary: filtering raw candidates with `c > now` incorrectly excludes
+  // a candidate whose raw dueTick equals `now` exactly, even though its
+  // correct final value (dueTick + 1) is still > now and genuinely live —
+  // discarding a live candidate one tick too early. Filtering the
+  // already-+1'd value directly (`c > now`) is correct at that exact
+  // boundary, matching every other domain's convention.
   nextScheduledEventTick(state, now) {
     const candidates: number[] = [];
-    for (const offer of Object.values(state.board)) candidates.push(offer.expiresAtTick);
+    for (const offer of Object.values(state.board)) candidates.push(offer.expiresAtTick + 1);
     for (const contract of Object.values(state.active)) {
       if (!contract.cancelled && contract.offer.durationTicks !== null) {
-        candidates.push(contract.acceptedAtTick + contract.offer.durationTicks);
+        candidates.push(contract.acceptedAtTick + contract.offer.durationTicks + 1);
       }
     }
-    for (const due of Object.values(state.nextBoardRefreshTick)) candidates.push(due);
-    if (state.nextRepAccrualTick !== null) candidates.push(state.nextRepAccrualTick);
+    for (const due of Object.values(state.nextBoardRefreshTick)) candidates.push(due + 1);
+    if (state.nextRepAccrualTick !== null) candidates.push(state.nextRepAccrualTick + 1);
     // Beta B4.2: a site with a stamped-but-not-yet-surfaced anchor
     // eligibility episode needs its OWN candidate — nothing else schedules
     // "eligibleSinceTick + offerLagTicks" (the offer isn't on the board yet,
@@ -1310,12 +1315,12 @@ export const contractsRealModule: DomainModule<ContractsState> = {
     // entry by then, already covered by the loop above.
     for (const anchorState of Object.values(state.anchorOfferState)) {
       if (anchorState.eligibleSinceTick !== null && anchorState.offeredAtTick === null) {
-        candidates.push(anchorState.eligibleSinceTick + BALANCE.anchorBoard.offerLagTicks);
+        candidates.push(anchorState.eligibleSinceTick + BALANCE.anchorBoard.offerLagTicks + 1);
       }
     }
 
     const live = candidates.filter((c) => c > now);
-    return live.length > 0 ? Math.min(...live) + 1 : null;
+    return live.length > 0 ? Math.min(...live) : null;
   },
 
   // Beta B4.2 (global-constraints.md's migration-mechanism table): CURRENT_
