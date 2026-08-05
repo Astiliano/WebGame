@@ -462,9 +462,8 @@ describe('partsStockoutCopy', () => {
 // contractor assignment all had zero UI dispatch surface — this copy layer
 // is what the new controls render through.
 describe('openRowCopy', () => {
-  it('states the real cost honestly ($0 direct — no fabricated price)', () => {
-    expect(openRowCopy()).toContain('no direct cost');
-    expect(openRowCopy()).not.toMatch(/\$/);
+  it('shows the real price (fix-now follow-on: row.leaseOpen now charges BALANCE.rowFitOutCents)', () => {
+    expect(openRowCopy(400_000)).toBe('Open Row — $4,000');
   });
 });
 

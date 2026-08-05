@@ -28,7 +28,7 @@
 // backdated with nothing left to re-stamp it before the next real
 // navigation, to index.html, boots fresh and reads the backdated value.
 import { test, expect } from '@playwright/test';
-import { dismissAwayReportIfPresent, findUnderConstructionRoomId, freshBoot, readGameStateDump, readRoomStatus } from './helpers';
+import { dismissAwayReportIfPresent, findUnderConstructionRoomId, freshBoot, readDebugCashCents, readGameStateDump, readRoomStatus } from './helpers';
 
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 
@@ -105,9 +105,20 @@ test('hire a technician, start a 2-crew room build, rewind lastSeen 5h, reload: 
   await page.getByTestId(`room-${buildingRoomId}`).click();
   await page.getByRole('tab', { name: 'Table' }).click();
 
+  // Fix-now follow-on (post-growth-UI review adjudication): row.leaseOpen
+  // now charges real capex (BALANCE.rowFitOutCents, $4,000) on success —
+  // checked here, not assumed: cash at this point in the flow is ~$27,000
+  // (hire technician ~$2k, room build $16k, plus ~5h of accrued opex/
+  // revenue since boot), comfortably covering both this $4,000 charge and
+  // the AC1 rack purchase ($8,000) still to come below.
+  const cashBeforeOpenRow = await readDebugCashCents(page);
   const openRowButton = page.getByTestId(`open-row-${buildingRoomId}`);
   await expect(openRowButton).toBeEnabled();
   await openRowButton.click();
+
+  const ROW_FIT_OUT_CENTS = 400_000; // BALANCE.rowFitOutCents ($4,000) — literal, e2e intentionally never imports @core/* (browser-driven only, per every other reader in this suite)
+  const cashAfterOpenRow = await readDebugCashCents(page);
+  expect(cashBeforeOpenRow - cashAfterOpenRow).toBe(ROW_FIT_OUT_CENTS);
 
   // Deterministic id (topology.ts's nextRowId/slotIdsForRow scheme, same
   // derivation RoomTable.test.tsx's own row-leasing tests rely on): the

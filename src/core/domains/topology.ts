@@ -226,13 +226,22 @@ export const topologyRealModule: DomainModule<TopologyState> = {
           rackId: null,
         }));
 
+        // Fix-now follow-on (whole-branch review adjudication, post-growth-UI
+        // wave): design §3.5.1/BI2's lever list intend row opening ("rows
+        // (fit-out)") to cost real capex — BALANCE.rowFitOutCents existed and
+        // was tested for its literal value but was never wired to a spend
+        // anywhere. Same precedent as room.purchase/room.build above (and
+        // verdigris.purchaseTier, task-I7-brief.md): the owning domain's
+        // applyAction emits economy.spendRequested itself on SUCCESS only —
+        // nothing on the reject paths above (room not active / insufficient
+        // floor headroom), since no row was actually created to charge for.
         return {
           state: {
             ...state,
             rows: { ...state.rows, [id]: row },
             slots: { ...state.slots, ...Object.fromEntries(slots.map((slot) => [slot.id, slot])) },
           },
-          events: [],
+          events: [{ kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.rowFitOutCents, refId: id }],
         };
       }
 

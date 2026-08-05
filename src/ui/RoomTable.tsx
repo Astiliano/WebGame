@@ -237,11 +237,13 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
   // "every save in the shipped Beta is permanently capped at 5 rack slots
   // forever" (new-game.ts seeds exactly 1 row; row.leaseOpen is the ONLY
   // action that ever creates another). Re-checks openFloorPositions >= 2
-  // itself (same "the UI is the only gate" pattern as every purchase
-  // control in this app), then — since row.leaseOpen alone creates the row
-  // permanently un-energized (topology.ts's own comment: "fit-out work
-  // order is enqueued by workforce") — also enqueues the electricalFitOut
-  // job that actually energizes it, same as the bot-sim policies
+  // AND (fix-now follow-on: row.leaseOpen now charges BALANCE.rowFitOutCents
+  // capex on success) cash affordability itself — same "the UI is the only
+  // gate" pattern as every purchase control in this app — then, since
+  // row.leaseOpen alone creates the row permanently un-energized
+  // (topology.ts's own comment: "fit-out work order is enqueued by
+  // workforce"), also enqueues the electricalFitOut job that actually
+  // energizes it, same as the bot-sim policies
   // (tests/balance-sim/greedy-roi-policy.ts) already do for the identical
   // reason: without it, the new row would sit "Not energized" forever with
   // no other UI control able to reach that job kind. The new row's real id
@@ -250,6 +252,7 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
   // isn't exported) — not re-derived from its internal id scheme here.
   const handleOpenRow = (targetRoomId: RoomId, siteId: SiteId) => (): void => {
     if (data.openFloorPositions < 2) return;
+    if (data.cashCents < BALANCE.rowFitOutCents) return;
     const before = new Set(selectRowsInRoom(store.getState(), targetRoomId).map((r) => r.id));
     store.dispatch({ kind: 'row.leaseOpen', roomId: targetRoomId });
     const after = selectRowsInRoom(store.getState(), targetRoomId);
@@ -299,17 +302,19 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
               control. Only shown for an active room with headroom — the
               exact same guard row.leaseOpen's own reducer applies
               (openFloorPositions >= 2), surfaced BEFORE the dispatch rather
-              than only relying on the reducer's silent no-op. */}
+              than only relying on the reducer's silent no-op. Fix-now
+              follow-on: also disabled short of BALANCE.rowFitOutCents cash
+              (row.leaseOpen now charges real capex on success). */}
           {data.room.status === 'active' && (
             <button
               type="button"
               class="vg-btn vg-btn-primary"
               data-testid={`open-row-${data.room.id}`}
-              disabled={data.openFloorPositions < 2}
+              disabled={data.openFloorPositions < 2 || data.cashCents < BALANCE.rowFitOutCents}
               onClick={handleOpenRow(data.room.id, data.siteId)}
               onKeyDown={onActivateKey(handleOpenRow(data.room.id, data.siteId))}
             >
-              {openRowCopy()}
+              {openRowCopy(BALANCE.rowFitOutCents)}
             </button>
           )}
           {/* Whole-branch review finding A3 (IMPORTANT): cooling.purchase —

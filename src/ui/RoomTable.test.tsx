@@ -290,12 +290,14 @@ describe('RoomTable — row leasing / breaker upgrade / cooling / abandon (whole
   // buildTestState()'s default economy stub seeds cashCents at
   // BALANCE.startingCashCents ($45,000) — enough for cooling ($12k) and a
   // G2 breaker upgrade ($10k) without any economy fixture override.
-  it('Open Row dispatches row.leaseOpen then job.enqueue electricalFitOut for the newly created row, via click AND keyboard', () => {
+  it('Open Row shows the real BALANCE.rowFitOutCents price, dispatches row.leaseOpen then job.enqueue electricalFitOut for the newly created row (and actually charges cash), via click AND keyboard', () => {
     const store = createStore(stateWithRoom());
     render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
     const dispatchSpy = vi.spyOn(store, 'dispatch');
+    const cashBefore = store.getState().economy.cashCents;
 
     const button = screen.getByTestId(`open-row-${ROOM_PDX_1_STARTER}`);
+    expect(button.textContent).toBe('Open Row — $4,000');
     expect(button.hasAttribute('disabled')).toBe(false);
     fireEvent.click(button);
 
@@ -310,6 +312,10 @@ describe('RoomTable — row leasing / breaker upgrade / cooling / abandon (whole
       priorityBand: 1,
     });
     expect(store.getState().topology.rows[newRowId]).toBeTruthy();
+    // Fix-now follow-on: row.leaseOpen now emits a real capex spend — the
+    // full dispatch->settle pipeline (not just the isolated domain
+    // reducer) actually deducts BALANCE.rowFitOutCents from cash.
+    expect(store.getState().economy.cashCents).toBe(cashBefore - BALANCE.rowFitOutCents);
 
     dispatchSpy.mockClear();
     // Second row already created by the click above — re-render fresh to
@@ -352,6 +358,19 @@ describe('RoomTable — row leasing / breaker upgrade / cooling / abandon (whole
     render(<RoomTable roomId={tightRoomId} />);
 
     expect(screen.getByTestId(`open-row-${tightRoomId}`).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('disables Open Row when cash is short of BALANCE.rowFitOutCents, and a click/keypress does not dispatch', () => {
+    const store = createStore(buildTestState({ topology: realisticTopologyFixture, economy: { ...(buildTestState().economy), cashCents: 0 } }));
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    const button = screen.getByTestId(`open-row-${ROOM_PDX_1_STARTER}`);
+    expect(button.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(button);
+    button.focus();
+    fireEvent.keyDown(button, { key: 'Enter' });
+    expect(dispatchSpy).not.toHaveBeenCalled();
   });
 
   it('shows the next legal breaker upgrade (G2 first) with its real price, dispatches row.upgradeBreaker via click AND keyboard', () => {

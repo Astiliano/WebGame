@@ -584,17 +584,17 @@ export function partsStockoutCopy(blockedRepairCount: number): string {
 // site.upgradeFeed, cooling.purchase were real+tested at the domain level
 // with zero UI dispatch surface) ---------------------------------------
 
-// "Open Row" — topology.ts's row.leaseOpen emits no economy.spendRequested
-// at all (unlike room.purchase/room.build, which do): the row itself has no
-// direct cash price. Its one real requirement is crew time to energize it
-// (workforce.ts's electricalFitOut job — every WorkOrderPayload kind besides
-// repair/crossSiteMove folds labor into staff time with no direct $ line,
-// per workforce.ts's own baseCostCentsFor comment). This copy states that
-// honestly ("real costs shown" = $0 direct, crew required) rather than
-// inventing a price BALANCE.rowFitOutCents' own dead-constant value would
-// imply is charged somewhere.
-export function openRowCopy(): string {
-  return 'Open Row — no direct cost; requires an electrical fit-out crew to energize';
+// "Open Row — $4,000" — topology.ts's row.leaseOpen (fix-now follow-on,
+// whole-branch review adjudication): BALANCE.rowFitOutCents is now wired to
+// a real economy.spendRequested capex charge on success, matching design
+// §3.5.1/BI2's lever list intent ("rows (fit-out)" as a real capex line).
+// Still also needs crew time to energize (workforce.ts's electricalFitOut
+// job, dispatched alongside — see RoomTable's handleOpenRow) — that part
+// carries no separate $ line (every WorkOrderPayload kind besides
+// repair/crossSiteMove folds labor into staff time, per workforce.ts's own
+// baseCostCentsFor comment), so only the one real cash price is shown here.
+export function openRowCopy(costCents: number): string {
+  return `Open Row — ${moneyFmt(costCents, { decimals: false })}`;
 }
 
 // "Upgrade Breaker to G2 — $10,000" — topology.ts's row.upgradeBreaker only
