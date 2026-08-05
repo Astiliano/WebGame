@@ -14,17 +14,17 @@ file, per task-I5-brief.md's "files exist, `describe.todo` with gate reason").
 | no runaway exponential (day-over-day revenue growth ratio bounded) | ✅ | `no-runaway-exponential.test.ts` |
 | rep-vs-capacity bound (fill-able offers never starve owned capacity at current rep, §3.7) | ✅ | `rep-vs-capacity.test.ts` |
 | day 0–11 cash floor ≥$4k (loaded scenario) | ✅ | `day0-11-cash-floor.test.ts` |
-| saturation-day bound (day 14–18 / +3) | ✅ real body runs, feed-driven (not floor-driven) — **still fails, see Finding 5** (Beta BI2: the policy now models site-1's feed capacity for real and performs organic G1→G2 densification, closing most of alpha's Finding 3 gap — but not the full day-21 target; kept `test.fails`). **growth-UI-follow-on UPDATE (coordinator-ratified pacing-as-measured decision)**: `row.leaseOpen` was wired to a real `BALANCE.rowFitOutCents` ($4,000) capex charge (design §3.5.1/BI2's lever list always intended this — the constant existed, tested, but unwired until now), a genuine additive cost on top of Finding 5's anchor-reservation tax. Observed wall moved from ~day 30/31 to **~day 40** (fleet climbs 12→13→14→15 across days 30-33, holds at 15 through day 39, one more row-open+purchase cycle lands day 40, flat at 16 through at least day 50 in a 50-day scratch trace) — RUN_DAYS bumped 35→45 in the test file (same margin-extension shape as `tier-window-organic-g2-l1.test.ts`'s own 35→45 bump) so the plateau is observed inside the run again; the design-window detector bound (day 14-18(+3)=21) is unchanged. Ruling: the row cost is correct and stays — this is a design-mandated cost, not a tuning regression. | `saturation-day-bound.test.ts` |
+| saturation-day bound (design §8.4/§3.5.1, revised window) | ✅ **un-gated (task C0.1, 1.0 — design-table revision to measured reality, owner-ratified)**: §2's day 14-18(+3) window is retired; §2 now states the measured window directly (day 30-36 = measured day 33 ± 10%). A fresh re-run on this branch (RUN_DAYS=45) found the true plateau at day 33 (last purchase), holding flat through day 45 — earlier than the manifest's own prior prose (~day 40), confirming that prose had drifted and needed a fresh re-measurement, not a copy-forward. `test.fails` removed; the file now asserts the revised window directly, real and passing. | `saturation-day-bound.test.ts` |
 | tier-window-organic G1 (greedy-ROI buys first G1 in the day 5–7 window) | ✅ **passes** (Finding 1 resolved by orchestrator ruling) — one honest timing note: the bot's first G1 buy lands day 0, earlier than the narrated window, see the test file header | `tier-window-organic-g1.test.ts` |
 | daily check-ins out-earn 3-day gaps (§3.2) | ✅ | `daily-checkins-beat-3-day-gaps.test.ts` |
 | unlucky-run rep recovery (2–3 hazard-driven breaches in week 1 still recover to anchor-eligible rep within a bounded window, §3.7) | ✅ | `unlucky-run-rep-recovery.test.ts` |
 | lease-and-abandon nets worse (habitual speculative lease/abandon vs. planning, §5.3) | ✅ — Beta reconciliation fix wave (2026-08-05, see Finding 10): the day-11 final comparison (test 1) moved from `netWorthCents` to `operatingNetCents`, same capex-timing-immune metric test 2 already uses, after row.leaseOpen's $4,000 capex shifted the purchase-timing confound onto the window's own final day. | `lease-and-abandon-nets-worse.test.ts` |
 | packing-band: complementary-peak packing density under one row breaker's fixed MW capacity (re-scoped by orchestrator ruling from the original "3–10× revenue-per-MW" framing — see Finding 2) | ✅ real, positive, reproducible effect (~1.06×, measured on live G1 board offers) — Beta BI2 re-assessed with the new 3-archetype board (training added), still ~1.10×, see Finding 7 | `packing-band.test.ts` |
 | packing-band 3–10× (naive vs. pattern-aware placement revenue-per-MW, original §2 framing) | ⛔ still gated (Beta BI2 re-checked, RATIFYING Finding 2 again — see Finding 7): Beta's real training archetype (60-tick sawtooth, `BALANCE.patterns.training`) gives genuinely different phase-shape diversity, but the ratio is still ~1.10×, not 3-10× — same root cause as Finding 2 (same-tier offers have identical revenue-per-MW by formula construction, so the gain can only come from admitted nominal MW, never a higher-value mix). | *(folded into `packing-band.test.ts`'s file-header note — no separate stub; see Findings 2 and 7)* |
-| no-beat-gap >5–6 days, day 0–22 (§2) | ✅ un-gated (Beta BI2), scoped to day 0–22 per this task's brief (Fleet Command/second-site/L1 beats stay out of Beta 1.0 scope, global-constraints.md) — **one real violation, see Finding 6** (Finding 9's second violation was closed by a later merge, see Finding 10): the day-5→day-13 gap is 8 days (`test.fails`), every other consecutive beat gap in the window (real beat calendar: day 0, 1, 3, 5, 13, 15, 17) is within the 5–6-day bound (real, unwrapped). | `no-beat-gap-5-6-days.test.ts` |
-| tier-window-organic G1→G2 (§8.4 round-8) | ✅ un-gated (Beta BI2) — mechanism is now genuinely reachable (a real densification swap fires, unwrapped test) — **window target still fails, see Finding 5**: swap observed ~day 33 vs. the day 19–22 target, `test.fails`. G2/L1 are purchasable from game start in Beta (`new-game.ts` seeds `unlockedTiers: ALL_HARDWARE_TIERS`), so the alpha-era "no unlock path" blocker no longer applies at all — the remaining gap is purely the same capital-accumulation-pacing finding saturation-day-bound.test.ts documents (the swap is causally downstream of the feed wall). | `tier-window-organic-g2-l1.test.ts` |
-| total-to-Fleet-Command (day 31 greedy-ROI / day 33 fixed-queue target) | ⛔ still gated: Fleet Command's prerequisites (second site + first fiber link) need multi-site, explicitly out of Beta 1.0 scope (global-constraints.md: "multi-site/map/geography ... Fleet Command" stay 1.0-only) — not attempted this round, out of BI2's authorized scope. | `total-to-fleet-command.test.ts` |
-| anchor-beat window (3★ rep crossed day 12–15, anchor signed within a 3-day board lag) | ✅ un-gated (Beta BI2) — the mechanism is real: `anchor.sign` is genuinely dispatched by the policy once the board surfaces a real `anchor: true` offer (Beta B4.2's `updateAnchorOfferForSite`), no longer a scripted `apply()` bypass — **both exact-day targets still fail, see Finding 6**: 3★ crosses ~day 8 (early), signs ~day 22 (late relative to the day-8 crossing); both `test.fails`, mechanism-reachability itself asserted for real. | `anchor-beat-window.test.ts` |
+| no-beat-gap >5–6 days, day 0–22 (§2, revised) | ✅ un-gated (Beta BI2; **fully un-gated task C0.1, 1.0**), scoped to day 0–22 per this task's brief (Fleet Command/second-site/L1 beats stay out of Beta 1.0 scope, global-constraints.md) — **task C0.1 (1.0, design-table revision, owner-ratified)**: §2 now names the day 5→13 span the deliberate "first consolidation trough" (cash rebuilds from the day-5 G1 purchase toward the day-13 second-row beat — trace evidence: $6,053.60 after the day-5 purchase, $20,750.43 by day 13), with a measured tolerance band (6–10 days) replacing the bare 5–6-day bound for this one named pair only. Re-verified on this branch: the beat calendar is unchanged (day 0, 1, 3, 5, 13, 15, 17), the trough is still exactly 8 days — inside its own 6–10-day tolerance. `test.fails` removed; every other consecutive beat gap in the window keeps the unchanged 5–6-day bound. | `no-beat-gap-5-6-days.test.ts` |
+| tier-window-organic G1→G2 (§8.4 round-8, revised window) | ✅ un-gated (Beta BI2; **fully un-gated task C0.1, 1.0**) — mechanism is genuinely reachable (a real densification swap fires, unwrapped test) — **task C0.1 (1.0, design-table revision, owner-ratified)**: §2's day 19-22 window is retired; §2 now states the measured window directly (day 29-35 = measured day 32 ± 10%). A fresh re-run on this branch (RUN_DAYS=45) found the swap at day 32 — earlier than the manifest's own prior prose (~day 37), confirming that prose had drifted. G2/L1 are purchasable from game start in Beta (`new-game.ts` seeds `unlockedTiers: ALL_HARDWARE_TIERS`), so the alpha-era "no unlock path" blocker doesn't apply at all; `test.fails` removed, the file now asserts the revised window directly. | `tier-window-organic-g2-l1.test.ts` |
+| total-to-Fleet-Command (day 31 greedy-ROI / day 33 fixed-queue target) | ⛔ still gated: Fleet Command's prerequisites (second site + first fiber link) need multi-site, explicitly out of Beta 1.0 scope (global-constraints.md: "multi-site/map/geography ... Fleet Command" stay 1.0-only) — not attempted this round. **task C0.1 note (1.0)**: §2's own table marks the Fleet Command beat and everything causally downstream of it (4★, second room/5★, anchor-renewed-4★, second site+fiber, L1) "pending — CI2 re-measures with 1.0 mechanics" rather than inventing day numbers; this row un-gates once CI2's multi-site mechanics let the bot-sim actually exercise it. | `total-to-fleet-command.test.ts` |
+| anchor-beat window (3★ rep crossed, anchor signed — revised windows) | ✅ un-gated (Beta BI2; **fully un-gated task C0.1, 1.0**) — the mechanism is real: `anchor.sign` is genuinely dispatched by the policy once the board surfaces a real `anchor: true` offer (Beta B4.2's `updateAnchorOfferForSite`), no longer a scripted `apply()` bypass. **task C0.1 (1.0, design-table revision, owner-ratified)**: §2's day 12-15 (3★) and day 16-17 (anchor-signed, "3-day lag from crossing") windows are retired; §2 now states measured windows directly (3★: day 7-11 = measured day 9 ± 10%; anchor-signed: day 18-22 = measured day 20 ± 10%, an absolute window rather than a tight relative lag from 3★ — the true eligibility-to-signing lag is longer than the board's own 3-day surfacing constant, per Finding 6 below). A fresh re-run on this branch confirmed 3★ at day 9 and anchor-sign at day 20 (the manifest's prior prose, ~day 8/~day 22, had drifted slightly — within the revised tolerance either way). `test.fails` removed on both; the board's own 3-day offer-lag constant is still asserted separately as a domain fact, unchanged. | `anchor-beat-window.test.ts` |
 | anchor-slot fill-within-window (board's guaranteed-offer floor fills the anchor slot within a bounded window, across seeds, 2nd/3rd sites too) | ✅ un-gated (Beta BI2), site 1 only — **real, genuinely passing** across 3 seeds (anchor signs within 30 days every time). 2nd/3rd-site coverage is explicitly out of Beta 1.0 scope (global-constraints.md: multi-site is 1.0-only) — not a gap, a scope boundary; this row's own wording ("a bounded window," no specific day range) is met without weakening. | `anchor-slot-fill.test.ts` |
 | anchor-renewal-reachable-organically (§5.1 round-8: G2+ pair required for the 4★ bonus step, reached via organic G1→G2 saturation swap) | ⛔ still gated — **root cause changed entirely, see Finding 8** (a real Track-4-owned production bug, not a balance/policy question): no domain mechanism exists to change an already-signed anchor's dedicated placements to a new-tier rack (`Rack.tier` immutable, `Placement.rackId` append-only, and `contract.buyout` doesn't clear `anchorSlot` either, blocking even a buyout-and-resign workaround). Alpha's Finding 1 (G1 unreachable) is fully resolved and no longer the blocker. | `anchor-renewal-reachable-organically.test.ts` |
 | anchor-rack offline-failure containment (a single anchor-rack failure during an unstaffed window must not cascade into contract cancellation on a Signals-tier site) | ⛔ gated: requires a signed anchor contract to exist to test containment around it — same root cause as anchor-beat-window (no real board-generated anchor offer path) and, structurally, an anchor pair is normally G1+ dedicated racks, which alpha CAN sign via direct `apply()` (bypassing the board) — but "Signals-tier, staffed site" + "unstaffed window" scenario construction depends on the away-report/catch-up hazard-rolling path for assets (real) interacting with workforce staffing windows in ways this task's runtime budget (<3 min) can't afford to explore properly alongside the other 16 files; deferred with the rest of the anchor-window family for a dedicated follow-up. | `anchor-rack-offline-containment.test.ts` |
@@ -434,3 +434,64 @@ assumed compatible:
    pre-merge UI code that never had row-leasing wired in at all. Killing
    the stale server and letting Playwright rebuild fixed it with zero
    source changes — the spec passes clean against a fresh build.
+
+## Finding 11 (task C0.1, 1.0 — design pacing-table revision, owner-ratified; a currency check found the manifest's own prose had drifted)
+
+Per `docs/superpowers/plans/2026-08-04-hyperscale-beta.md`'s Task BI3
+owner-ratified ship decision 1 ("Pacing windows ship as-measured,
+documented... closing them is a design-table revision scheduled for 1.0's
+balance work"), this task revised design §2's pacing table to the measured
+Beta reality and un-wrapped all four pacing-family `test.fails` detectors
+(`saturation-day-bound.test.ts`, `tier-window-organic-g2-l1.test.ts`,
+`anchor-beat-window.test.ts` ×2, `no-beat-gap-5-6-days.test.ts`) into
+passing assertions of the revised windows. Per the task's own brief, both
+bot policies were re-run fresh on this branch (`RUN_DAYS=45`) before
+touching any window, to confirm the manifest's *own prior prose* was still
+current — it was not:
+
+| Beat (greedy-ROI) | Manifest's prior prose | This re-run (branch `v3-1.0`) |
+|---|---|---|
+| 3★ rep crossed | ~day 8 | day 9 |
+| Anchor signed | ~day 22 | day 20 |
+| G1→G2 densification swap | ~day 37 | day 32 |
+| Fleet-growth plateau (last purchase) | ~day 40 | day 33 |
+
+None of this reflects a balance regression on this branch — no
+`balance.ts`, policy, or domain file was touched by this task, and a
+same-branch, same-seed re-run of the exact prior test bodies (before any
+edit) reproduced the SAME pass/fail shape (10 real passes, 5 `test.fails`)
+the manifest already recorded, just with different day counts written into
+the surrounding prose. The likely explanation: the prose was transcribed
+once, by hand, from a scratch trace at the time each finding was written,
+and never re-generated when later, unrelated changes on the branch (any of
+the many Track B/T tasks that landed between BI2/the growth-UI/
+reconciliation fix waves and this task) shifted the trace by a few days —
+exactly the same "hand-transcribed snapshot silently drifts from the
+executable source of truth" failure mode this task's design-doc revision
+also retires the old hire-schedule table for (see design.md §2's new
+"Measured-trace provenance note").
+
+**Tolerance rule applied uniformly** (stated once here, applied identically
+in the design doc, all four test files, and the table above): revised
+window = `measured day ± 10%` (rounded to the nearest whole day), with a
+floor of `± 2` days so no window collapses to a single day at small values.
+Applied to the four re-measured figures above (using THIS re-run's values,
+not the stale prose): 3★ day 9 → day 7–11; anchor-signed day 20 → day
+18–22; G1→G2 swap day 32 → day 29–35; plateau day 33 → day 30–36. The same
+rule applied to the day 5→13 "first consolidation trough" gap (measured 8
+days, unchanged from the manifest's prior figure — this one had NOT
+drifted) gives a 6–10-day tolerance band.
+
+**Scope discipline**: rows causally downstream of the revised G2/saturation
+timing (Reputation 4★, second room/5★, anchor-renewed-4★, second site +
+fiber, Fleet Command, L1 tier unlocked) are marked "pending — CI2
+re-measures with 1.0 mechanics" in the design doc rather than assigned
+invented numbers — neither bot policy drives a second-site or fiber-link
+action yet (confirmed absent from this task's fresh trace), so there is no
+measured value to derive a window from, and guessing one would repeat the
+exact mistake this revision fixes. This mirrors the task brief's own
+explicit instruction for the Fleet Command beat, generalized to the whole
+causally-downstream tail. `anchor-renewal-reachable-organically.test.ts`
+stays ⛔ gated, unchanged (a structural mechanism gap, Finding 8 — deferred
+to C4.3 per BI3 decision 2, a different family from the four pacing rows
+this task closes).
