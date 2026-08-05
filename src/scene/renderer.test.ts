@@ -181,6 +181,7 @@ describe('buildScene — underConstruction room (task-B6.2-brief.md)', () => {
       dueAtTick: null,
       spendRequestedAtTick: null,
       contractor: false,
+      partsBlocked: false,
     };
     const base = stateWithBuild(BALANCE.roomBuildBaselineTicks / 4); // crew=1 -> requiredEffectiveTicks == baselineTicks (exponent leaves 1^x == 1)
     const state: GameState = {

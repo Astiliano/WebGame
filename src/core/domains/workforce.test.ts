@@ -7,8 +7,15 @@
 // Hand-assembled TickContext rather than reducer.ts's makeTickContext — a
 // domain test file only gets the allow-listed imports (global-constraints.md);
 // @core/reducer is not one of them (same approach as verdigris.test.ts).
+// `catchUp` (from '../catchup', a core orchestration file, not a sibling
+// domain reducer) IS used below — task-B3.4-brief.md's TDD list explicitly
+// requires "real catchUp() across an arrival"; contracts.test.ts already
+// sets this exact precedent (imports `catchUp` in a domains/**/*.test.ts
+// file) for the same reason (full-pipeline cross-domain verification a
+// hand-substituted event can't prove).
 import { describe, expect, test } from 'vitest';
 import { BALANCE } from '../balance';
+import { catchUp } from '../catchup';
 import type { TickContext } from '../domain-module';
 import { stubOnlyState } from '../fixtures/gameState.stubOnly';
 import {
@@ -87,8 +94,18 @@ function makeOrder(overrides: Partial<WorkOrder> & { id: WorkOrder['id']; payloa
     dueAtTick: null,
     spendRequestedAtTick: null,
     contractor: false,
+    partsBlocked: false,
     ...overrides,
   };
+}
+
+// task-B3.4-brief.md: builds a full WorkforceState from initialWorkforceState()
+// (already carries parts: {}/partsOrdersInFlight: {}) plus overrides — the
+// spare-parts tests below only ever need to override `parts` (and
+// occasionally `queue`/`staff`), so this avoids repeating every other field
+// the way the file's pre-existing tests' inline literals do.
+function makeState(overrides: Partial<WorkforceState> = {}): WorkforceState {
+  return { ...initialWorkforceState(), ...overrides };
 }
 
 const ALL_FALSE_AUTO_ESCALATE = {
@@ -145,7 +162,7 @@ describe('job.enqueue — requiredTicks formula', () => {
       payload: { kind: 'install', rackId: rackId('r1'), slotId: slotId('s1') },
       requiredTicks: BALANCE.laborHours.install * TICKS_PER_HOUR, // skill-1 baseline
     });
-    const state: WorkforceState = { staff: { [skill3.id]: skill3 }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [skill3.id]: skill3 }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
     const expected = Math.round((BALANCE.laborHours.install * TICKS_PER_HOUR) / BALANCE.skills.rateByLevel[3]);
@@ -188,6 +205,8 @@ describe('requiredTicks composes rate × tool × pm (task-B3.2-brief.md)', () =>
       queue: [order],
       history: {},
       blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE,
+      parts: {},
+      partsOrdersInFlight: {},
     };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx({ selectors: toolMultiplierSelectors(1.25) }));
@@ -209,6 +228,8 @@ describe('claiming — atomic & deterministic (task-T3.2-brief.md)', () => {
       queue: [order],
       history: {},
       blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE,
+      parts: {},
+      partsOrdersInFlight: {},
     };
 
     const run = (): string | null => {
@@ -241,6 +262,8 @@ describe('claiming — atomic & deterministic (task-T3.2-brief.md)', () => {
       queue: [band1Job, band0Job], // deliberately enqueued out of priority order
       history: {},
       blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE,
+      parts: {},
+      partsOrdersInFlight: {},
     };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx({ tick: 0 }));
@@ -257,7 +280,7 @@ describe('claiming — atomic & deterministic (task-T3.2-brief.md)', () => {
       payload: { kind: 'repair', targetAssetId: rackId('r1'), costCents: 80_000 },
       spendAuth: 'pending',
     });
-    const state: WorkforceState = { staff: { [staffA.id]: staffA }, queue: [pendingRepair], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [staffA.id]: staffA }, queue: [pendingRepair], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx({ tick: 0 }));
     expect(next.queue[0]?.claimedBy).toBeNull();
@@ -268,7 +291,7 @@ describe('role eligibility — electricalFitOut restricted to electrician/founde
   test('a technician cannot claim an electricalFitOut order', () => {
     const tech = makeStaff({ id: staffId('tech-1'), role: 'technician' });
     const order = makeOrder({ id: jobId('job-1'), payload: { kind: 'electricalFitOut', rowId: rowId('row-1') } });
-    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
     expect(next.queue[0]?.claimedBy).toBeNull();
@@ -277,7 +300,7 @@ describe('role eligibility — electricalFitOut restricted to electrician/founde
   test('an electrician CAN claim an electricalFitOut order', () => {
     const electrician = makeStaff({ id: staffId('elec-1'), role: 'electrician' });
     const order = makeOrder({ id: jobId('job-1'), payload: { kind: 'electricalFitOut', rowId: rowId('row-1') } });
-    const state: WorkforceState = { staff: { [electrician.id]: electrician }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [electrician.id]: electrician }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
     expect(next.queue[0]?.claimedBy).toBe(electrician.id);
@@ -286,7 +309,7 @@ describe('role eligibility — electricalFitOut restricted to electrician/founde
   test('the founder CAN claim an electricalFitOut order too (the generalist "do it yourself" role, §4.1)', () => {
     const founder = makeStaff({ id: staffId('founder-1'), role: 'founder' });
     const order = makeOrder({ id: jobId('job-1'), payload: { kind: 'electricalFitOut', rowId: rowId('row-1') } });
-    const state: WorkforceState = { staff: { [founder.id]: founder }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [founder.id]: founder }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
     expect(next.queue[0]?.claimedBy).toBe(founder.id);
@@ -295,7 +318,7 @@ describe('role eligibility — electricalFitOut restricted to electrician/founde
   test('a technician CAN still claim every other job kind (e.g. maintenance) — the restriction is electricalFitOut-only', () => {
     const tech = makeStaff({ id: staffId('tech-1'), role: 'technician' });
     const order = makeOrder({ id: jobId('job-1'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') } });
-    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
     expect(next.queue[0]?.claimedBy).toBe(tech.id);
@@ -306,7 +329,7 @@ describe('PMs never claim any job kind (task-B3.2-brief.md, §4.1)', () => {
   test('a lone PM at a site never claims a waiting job, even with no other candidate', () => {
     const pm = makeStaff({ id: staffId('pm-1'), role: 'pm' });
     const order = makeOrder({ id: jobId('job-1'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') } });
-    const state: WorkforceState = { staff: { [pm.id]: pm }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [pm.id]: pm }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
     expect(next.queue[0]?.claimedBy).toBeNull();
@@ -324,6 +347,8 @@ describe('PM concurrency — extraConcurrentJobs (task-B3.2-brief.md, §4.1)', (
       queue: [orderA, orderB],
       history: {},
       blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE,
+      parts: {},
+      partsOrdersInFlight: {},
     };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
@@ -335,7 +360,7 @@ describe('PM concurrency — extraConcurrentJobs (task-B3.2-brief.md, §4.1)', (
     const tech = makeStaff({ id: staffId('tech-1'), role: 'technician' });
     const orderA = makeOrder({ id: jobId('job-a'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') } });
     const orderB = makeOrder({ id: jobId('job-b'), payload: { kind: 'maintenance', targetAssetId: rackId('r2') } });
-    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [orderA, orderB], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [orderA, orderB], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
     const claimedCount = next.queue.filter((o) => o.claimedBy === tech.id).length;
@@ -353,6 +378,8 @@ describe('PM concurrency — extraConcurrentJobs (task-B3.2-brief.md, §4.1)', (
       queue: [orderA, orderB],
       history: {},
       blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE,
+      parts: {},
+      partsOrdersInFlight: {},
     };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
@@ -469,7 +496,7 @@ describe('founder progress rate (task-T3.2-brief.md)', () => {
       claimedBy: founder.id,
       requiredTicks: 3_600,
     });
-    return { state: { staff: { [founder.id]: founder }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE }, founder, order };
+    return { state: { staff: { [founder.id]: founder }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} }, founder, order };
   }
 
   test('live tick: progress += 1', () => {
@@ -498,7 +525,7 @@ describe('founder progress rate (task-T3.2-brief.md)', () => {
       claimedBy: tech.id,
       requiredTicks: 3_600,
     });
-    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
     const { state: next } = workforceRealModule.tick(state, makeCtx({ isCatchUp: true }));
     expect(next.queue[0]?.progressTicks).toBe(1);
   });
@@ -516,7 +543,7 @@ describe('spendAuth handshake (task-T3.2-brief.md)', () => {
       spendAuth: 'pending',
       spendRequestedAtTick: 0, // already requested — blocked awaiting economy's response
     });
-    return { state: { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE }, JOB_ID };
+    return { state: { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} }, JOB_ID };
   }
 
   test('stays pending and makes no progress', () => {
@@ -562,7 +589,7 @@ function claimedToComplete(
     requiredTicks: 1, // completes on the very first tick() call at rate 1
     ...overrides,
   });
-  return { state: { staff: { [staffMember.id]: staffMember }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE }, staffMember };
+  return { state: { staff: { [staffMember.id]: staffMember }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} }, staffMember };
 }
 
 // T1.3 made assets' Rack real; these tests only need "selectRack returns a
@@ -749,6 +776,7 @@ describe('construction jobs — persistent crew signal (task-B3.1-brief.md, arch
       dueAtTick: null,
       spendRequestedAtTick: null,
       contractor: false,
+      partsBlocked: false,
       ...overrides,
     };
   }
@@ -756,7 +784,7 @@ describe('construction jobs — persistent crew signal (task-B3.1-brief.md, arch
   test('a single claimed construction order emits construction.laborContributed(ticks:1) and stays in the queue (never completes/removed)', () => {
     const tech = makeStaff({ id: staffId('tech-1') });
     const order = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: tech.id });
-    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next, events } = workforceRealModule.tick(state, makeCtx());
 
@@ -775,6 +803,8 @@ describe('construction jobs — persistent crew signal (task-B3.1-brief.md, arch
       queue: [order1, order2],
       history: {},
       blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE,
+      parts: {},
+      partsOrdersInFlight: {},
     };
 
     const { events } = workforceRealModule.tick(state, makeCtx());
@@ -800,6 +830,8 @@ describe('construction jobs — persistent crew signal (task-B3.1-brief.md, arch
       queue: [order1, order2],
       history: {},
       blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE,
+      parts: {},
+      partsOrdersInFlight: {},
     };
 
     const { events } = workforceRealModule.tick(state, makeCtx());
@@ -813,7 +845,7 @@ describe('construction jobs — persistent crew signal (task-B3.1-brief.md, arch
   test('a founder-only crew during catch-up signals at founderOfflineEffectiveness, not the full rate', () => {
     const founder = makeStaff({ id: staffId('founder-1'), role: 'founder' });
     const order = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: founder.id });
-    const state: WorkforceState = { staff: { [founder.id]: founder }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [founder.id]: founder }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { events } = workforceRealModule.tick(state, makeCtx({ isCatchUp: true }));
 
@@ -832,6 +864,8 @@ describe('construction jobs — persistent crew signal (task-B3.1-brief.md, arch
       queue: [order1, order2],
       history: {},
       blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE,
+      parts: {},
+      partsOrdersInFlight: {},
     };
 
     const { events } = workforceRealModule.tick(state, makeCtx({ isCatchUp: true }));
@@ -841,7 +875,7 @@ describe('construction jobs — persistent crew signal (task-B3.1-brief.md, arch
 
   test('an unclaimed construction order emits nothing and is left queued', () => {
     const order = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: null });
-    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next, events } = workforceRealModule.tick(state, makeCtx());
 
@@ -852,7 +886,7 @@ describe('construction jobs — persistent crew signal (task-B3.1-brief.md, arch
   test('advanceContinuous does not touch a construction order\'s progressTicks/dueAtTick (its progress lives entirely in construction.ts)', () => {
     const tech = makeStaff({ id: staffId('tech-1') });
     const order = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: tech.id });
-    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const next = workforceRealModule.advanceContinuous(state, 0, 10_000, makeCtx({ isCatchUp: true }));
 
@@ -906,6 +940,8 @@ describe('construction jobs — persistent crew signal (task-B3.1-brief.md, arch
         queue: [constructionOrder, maintenanceOrder],
         history: {},
         blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE,
+      parts: {},
+      partsOrdersInFlight: {},
       };
 
       const { state: next, events } = workforceRealModule.tick(state, makeCtx({ selectors: selectorsWithBuildStatus('complete') }));
@@ -919,7 +955,7 @@ describe('construction jobs — persistent crew signal (task-B3.1-brief.md, arch
     test('a build still inProgress does NOT release its crew', () => {
       const tech = makeStaff({ id: staffId('tech-1') });
       const order = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: tech.id });
-      const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+      const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
       const { state: next, events } = workforceRealModule.tick(state, makeCtx({ selectors: selectorsWithBuildStatus('inProgress') }));
 
@@ -931,7 +967,7 @@ describe('construction jobs — persistent crew signal (task-B3.1-brief.md, arch
     test('a build that does not exist yet (still forming) does NOT release its crew — only an explicit status:\'complete\' does', () => {
       const tech = makeStaff({ id: staffId('tech-1') });
       const order = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: tech.id });
-      const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+      const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
       const { state: next, events } = workforceRealModule.tick(state, makeCtx({ selectors: selectorsWithBuildStatus(null) }));
 
@@ -943,7 +979,7 @@ describe('construction jobs — persistent crew signal (task-B3.1-brief.md, arch
     test('laborContributed emissions stop entirely once released, even across subsequent ticks', () => {
       const tech = makeStaff({ id: staffId('tech-1') });
       const order = claimedConstructionOrder({ id: jobId('job-construction-1'), claimedBy: tech.id });
-      const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+      const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
       const { state: released } = workforceRealModule.tick(state, makeCtx({ tick: 0, selectors: selectorsWithBuildStatus('complete') }));
       expect(released.queue.find((o) => o.payload.kind === 'construction')).toBeUndefined();
@@ -985,7 +1021,7 @@ describe('history retention — 200/site boundary (§5.5)', () => {
       executedBy: staffId('someone'),
       costCents: 0,
     }));
-    const state: WorkforceState = { staff: {}, queue: [], history: { [SITE]: over }, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [], history: { [SITE]: over }, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
     const trimmed = workforceRealModule.retentionPolicy?.(state);
     expect(trimmed?.history[SITE]).toHaveLength(200);
   });
@@ -1034,6 +1070,8 @@ describe('blueprint.stamp (arch §2.9, task-T3.2-brief.md)', () => {
         },
       ],
       contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE,
+      parts: {},
+      partsOrdersInFlight: {},
     };
   }
 
@@ -1120,14 +1158,14 @@ describe('blueprint.save', () => {
 describe('job.cancel', () => {
   test('removes the job from the queue', () => {
     const order = makeOrder({ id: jobId('job-1'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') } });
-    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
     const { state: next } = workforceRealModule.applyAction(state, { kind: 'job.cancel', jobId: jobId('job-1') }, makeCtx());
     expect(next.queue).toEqual([]);
   });
 
   test('is a no-op for an unknown jobId', () => {
     const order = makeOrder({ id: jobId('job-1'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') } });
-    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
     const { state: next } = workforceRealModule.applyAction(state, { kind: 'job.cancel', jobId: jobId('does-not-exist') }, makeCtx());
     expect(next).toBe(state);
   });
@@ -1234,7 +1272,7 @@ describe('skill growth — jobsCompleted increments on completion, boundary flip
       claimedBy: founder.id,
       requiredTicks: 1,
     });
-    const state: WorkforceState = { staff: { [founder.id]: founder }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [founder.id]: founder }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
     const hired = Object.values(next.staff)[0];
@@ -1256,8 +1294,9 @@ describe('skill growth — jobsCompleted increments on completion, boundary flip
       dueAtTick: null,
       spendRequestedAtTick: null,
       contractor: false,
+      partsBlocked: false,
     };
-    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
     expect(next.staff[tech.id]?.jobsCompleted).toBe(5);
@@ -1268,7 +1307,7 @@ describe('salary accrual (contract-deltas.md: economy owns this, not workforce)'
   test('tick() never emits an economy.spendRequested for salaries, even at a day boundary', () => {
     const founder = makeStaff({ id: staffId('founder'), role: 'founder', salaryPerDayCents: 0 });
     const tech = makeStaff({ id: staffId('tech'), role: 'technician', salaryPerDayCents: 40_000 });
-    const state: WorkforceState = { staff: { [founder.id]: founder, [tech.id]: tech }, queue: [], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [founder.id]: founder, [tech.id]: tech }, queue: [], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const dayBoundaryTick = TICKS_PER_DAY - 1; // ctx.tick + 1 === TICKS_PER_DAY — would have been the boundary tick
     const { events } = workforceRealModule.tick(state, makeCtx({ tick: dayBoundaryTick }));
@@ -1287,7 +1326,7 @@ describe('nextScheduledEventTick / advanceContinuous — ABSOLUTE dueAtTick (con
       progressTicks: 90,
       requiredTicks: 100,
     });
-    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx({ tick: 0 }));
     // progressTicks -> 91, remaining 9, rate 1 -> dueAtTick = (tick 0 + 1) + ceil(9/1) = 10
@@ -1309,13 +1348,13 @@ describe('nextScheduledEventTick / advanceContinuous — ABSOLUTE dueAtTick (con
       claimedBy: staffMember.id,
       dueAtTick: 500,
     });
-    const state: WorkforceState = { staff: { [staffMember.id]: staffMember }, queue: [soon, later], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [staffMember.id]: staffMember }, queue: [soon, later], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
     expect(workforceRealModule.nextScheduledEventTick(state)).toBe(10);
   });
 
   test('nextScheduledEventTick ignores jobs with no dueAtTick yet (unclaimed/blocked)', () => {
     const unclaimed = makeOrder({ id: jobId('job-1'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') } });
-    const state: WorkforceState = { staff: {}, queue: [unclaimed], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [unclaimed], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
     expect(workforceRealModule.nextScheduledEventTick(state)).toBeNull();
   });
 
@@ -1328,7 +1367,7 @@ describe('nextScheduledEventTick / advanceContinuous — ABSOLUTE dueAtTick (con
       progressTicks: 10,
       requiredTicks: 1_000,
     });
-    const state: WorkforceState = { staff: { [staffMember.id]: staffMember }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [staffMember.id]: staffMember }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
     const next = workforceRealModule.advanceContinuous(state, 0, 100, makeCtx());
     expect(next.queue[0]?.progressTicks).toBe(110); // 10 + (100 - 0) elapsed ticks, rate 1
     expect(next.queue[0]).not.toBe(order); // completion is deferred to the next tick() call — no events from advanceContinuous
@@ -1345,7 +1384,7 @@ describe('nextScheduledEventTick / advanceContinuous — ABSOLUTE dueAtTick (con
       progressTicks: 0,
       requiredTicks: 1_000,
     });
-    const state: WorkforceState = { staff: { [founder.id]: founder }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [founder.id]: founder }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
     const next = workforceRealModule.advanceContinuous(state, 0, 100, makeCtx({ isCatchUp: true }));
     expect(next.queue[0]?.progressTicks).toBe(50); // 100 elapsed ticks * 0.5 founder fatigue
     // remaining 950 at rate 0.5, "now" = toTick (100) -> dueAtTick = 100 + ceil(950/0.5) = 2000
@@ -1362,7 +1401,7 @@ describe('job.assignContractor — manual conversion (task-B3.3-brief.md)', () =
       spendRequestedAtTick: 0,
       requiredTicks: BALANCE.laborHours.repair * TICKS_PER_HOUR,
     });
-    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next, events } = workforceRealModule.applyAction(
       state,
@@ -1382,7 +1421,7 @@ describe('job.assignContractor — manual conversion (task-B3.3-brief.md)', () =
       payload: { kind: 'repair', targetAssetId: rackId('r1'), costCents: 80_000 },
       claimedBy: staffId('tech-1'),
     });
-    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next, events } = workforceRealModule.applyAction(state, { kind: 'job.assignContractor', jobId: jobId('job-1') }, makeCtx());
 
@@ -1391,7 +1430,7 @@ describe('job.assignContractor — manual conversion (task-B3.3-brief.md)', () =
   });
 
   test('rejects (unchanged state, zero events) an unknown jobId', () => {
-    const state: WorkforceState = { staff: {}, queue: [], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
     const { state: next, events } = workforceRealModule.applyAction(state, { kind: 'job.assignContractor', jobId: jobId('does-not-exist') }, makeCtx());
     expect(next).toBe(state);
     expect(events).toEqual([]);
@@ -1403,7 +1442,7 @@ describe('job.assignContractor — manual conversion (task-B3.3-brief.md)', () =
       payload: { kind: 'repair', targetAssetId: rackId('r1'), costCents: 80_000 },
       contractor: true,
     });
-    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
     const { state: next, events } = workforceRealModule.applyAction(state, { kind: 'job.assignContractor', jobId: jobId('job-1') }, makeCtx());
     expect(next).toBe(state);
     expect(events).toEqual([]);
@@ -1411,7 +1450,7 @@ describe('job.assignContractor — manual conversion (task-B3.3-brief.md)', () =
 
   test('a non-repair job kind (no base $ cost) converts at zero spend — no spend request, spendAuth stays notRequired', () => {
     const order = makeOrder({ id: jobId('job-1'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') } });
-    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
     const { state: next, events } = workforceRealModule.applyAction(state, { kind: 'job.assignContractor', jobId: jobId('job-1') }, makeCtx());
     expect(next.queue[0]?.contractor).toBe(true);
     expect(events).toEqual([]);
@@ -1425,7 +1464,7 @@ describe('job.assignContractor — manual conversion (task-B3.3-brief.md)', () =
       payload: { kind: 'install', rackId: rackId('r1'), slotId: slotId('s1') },
       requiredTicks: 999_999, // pre-conversion value — irrelevant, recomputed on conversion
     });
-    const state: WorkforceState = { staff: { [pm.id]: pm }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [pm.id]: pm }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     // Sanity: a PM IS present and WOULD shrink an in-house job's requiredTicks
     // (computeRequiredTicks bakes site pmBonus in even for an unclaimed job) —
@@ -1442,7 +1481,7 @@ describe('job.assignContractor — manual conversion (task-B3.3-brief.md)', () =
       payload: { kind: 'construction', targetKind: 'room', targetId: roomId('room-1') },
       requiredTicks: 0,
     });
-    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next, events } = workforceRealModule.applyAction(state, { kind: 'job.assignContractor', jobId: jobId('job-1') }, makeCtx());
 
@@ -1477,7 +1516,7 @@ describe('contractor job progression — unclaimed at BALANCE.contractor.speedMu
       contractor: true,
       requiredTicks: 100,
     });
-    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
 
@@ -1488,7 +1527,7 @@ describe('contractor job progression — unclaimed at BALANCE.contractor.speedMu
   test('claimJobs never claims a contractor job, even with idle staff at the same site', () => {
     const tech = makeStaff({ id: staffId('tech-1') });
     const order = makeOrder({ id: jobId('job-1'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') }, contractor: true });
-    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
     expect(next.queue[0]?.claimedBy).toBeNull();
@@ -1502,7 +1541,7 @@ describe('contractor job progression — unclaimed at BALANCE.contractor.speedMu
       spendAuth: 'pending',
       spendRequestedAtTick: 0,
     });
-    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const rejectedEvent = { kind: 'economy.spendRejected' as const, category: 'contractors' as const, amountCents: 160_000, refId: 'job-1' };
     const { state: rejected } = workforceRealModule.applyEvent(state, rejectedEvent, makeCtx());
@@ -1522,7 +1561,7 @@ describe('contractor job progression — unclaimed at BALANCE.contractor.speedMu
       spendRequestedAtTick: 0,
       requiredTicks: 100,
     });
-    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const authorizedEvent = { kind: 'economy.spendAuthorized' as const, category: 'contractors' as const, amountCents: 160_000, refId: 'job-1' };
     const { state: authorized } = workforceRealModule.applyEvent(state, authorizedEvent, makeCtx());
@@ -1542,7 +1581,7 @@ describe('contractor job progression — unclaimed at BALANCE.contractor.speedMu
       progressTicks: 0, // + the 0.6x rate reaches requiredTicks exactly, avoiding float-add precision drift
       requiredTicks: BALANCE.contractor.speedMultiplier,
     });
-    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
 
     const { state: next } = workforceRealModule.tick(state, makeCtx());
 
@@ -1571,6 +1610,8 @@ describe('auto-escalation (workforce.tick, depth-1, task-B3.3-brief.md, §4.4/§
       history: {},
       blueprints: [],
       contractorAutoEscalate: { ...ALL_FALSE_AUTO_ESCALATE, repairs: true },
+      parts: {},
+      partsOrdersInFlight: {},
     };
     const { state: next, events } = workforceRealModule.tick(state, makeCtx({ tick: BALANCE.contractorAutoEscalateAfterTicks }));
     expect(next.queue[0]?.contractor).toBe(false);
@@ -1585,6 +1626,8 @@ describe('auto-escalation (workforce.tick, depth-1, task-B3.3-brief.md, §4.4/§
       history: {},
       blueprints: [],
       contractorAutoEscalate: { ...ALL_FALSE_AUTO_ESCALATE, repairs: true },
+      parts: {},
+      partsOrdersInFlight: {},
     };
     const { state: next, events } = workforceRealModule.tick(state, makeCtx({ tick: BALANCE.contractorAutoEscalateAfterTicks + 1 }));
     expect(next.queue[0]?.contractor).toBe(true);
@@ -1593,7 +1636,7 @@ describe('auto-escalation (workforce.tick, depth-1, task-B3.3-brief.md, §4.4/§
 
   test('toggle disabled: never escalates, no matter how long unclaimed', () => {
     const order = unclaimedPendingRepair({ id: jobId('job-1') });
-    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE };
+    const state: WorkforceState = { staff: {}, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
     const { state: next } = workforceRealModule.tick(state, makeCtx({ tick: 1_000_000 }));
     expect(next.queue[0]?.contractor).toBe(false);
   });
@@ -1607,6 +1650,8 @@ describe('auto-escalation (workforce.tick, depth-1, task-B3.3-brief.md, §4.4/§
       history: {},
       blueprints: [],
       contractorAutoEscalate: { ...ALL_FALSE_AUTO_ESCALATE, repairs: true },
+      parts: {},
+      partsOrdersInFlight: {},
     };
     const { state: next } = workforceRealModule.tick(state, makeCtx({ tick: BALANCE.contractorAutoEscalateAfterTicks + 1_000 }));
     expect(next.queue[0]?.contractor).toBe(false);
@@ -1624,6 +1669,8 @@ describe('auto-escalation (workforce.tick, depth-1, task-B3.3-brief.md, §4.4/§
       history: {},
       blueprints: [],
       contractorAutoEscalate: { ...ALL_FALSE_AUTO_ESCALATE, repairs: true },
+      parts: {},
+      partsOrdersInFlight: {},
     };
     const { state: next, events } = workforceRealModule.tick(state, makeCtx({ tick: BALANCE.contractorAutoEscalateAfterTicks + 1 }));
     expect(next.queue.find((o) => o.id === jobId('job-old'))?.contractor).toBe(true);
@@ -1643,6 +1690,8 @@ describe('auto-escalation (workforce.tick, depth-1, task-B3.3-brief.md, §4.4/§
       history: {},
       blueprints: [],
       contractorAutoEscalate: { repairs: true, maintenance: true, freight: true, contractors: true, capex: true, salaries: true },
+      parts: {},
+      partsOrdersInFlight: {},
     };
     const { state: next } = workforceRealModule.tick(state, makeCtx({ tick: 1_000_000 }));
     expect(next.queue[0]?.contractor).toBe(false);
@@ -1661,6 +1710,8 @@ describe('auto-escalation (workforce.tick, depth-1, task-B3.3-brief.md, §4.4/§
       history: {},
       blueprints: [],
       contractorAutoEscalate: { ...ALL_FALSE_AUTO_ESCALATE, repairs: true },
+      parts: {},
+      partsOrdersInFlight: {},
     };
     const { state: next } = workforceRealModule.tick(state, makeCtx({ tick: 1_000_000 }));
     expect(next.queue[0]?.contractor).toBe(false);
@@ -1679,6 +1730,8 @@ describe('auto-escalation (workforce.tick, depth-1, task-B3.3-brief.md, §4.4/§
       history: {},
       blueprints: [],
       contractorAutoEscalate: { repairs: true, maintenance: true, freight: true, contractors: true, capex: true, salaries: true },
+      parts: {},
+      partsOrdersInFlight: {},
     };
     const { state: next } = workforceRealModule.tick(state, makeCtx({ tick: 1_000_000 }));
     expect(next.queue[0]?.contractor).toBe(false);
@@ -1699,6 +1752,8 @@ describe('nextScheduledEventTick surfaces an unclaimed job\'s escalation deadlin
       history: {},
       blueprints: [],
       contractorAutoEscalate: { ...ALL_FALSE_AUTO_ESCALATE, repairs: true },
+      parts: {},
+      partsOrdersInFlight: {},
     };
     expect(workforceRealModule.nextScheduledEventTick(state)).toBe(100 + BALANCE.contractorAutoEscalateAfterTicks + 2);
   });
@@ -1716,6 +1771,8 @@ describe('nextScheduledEventTick surfaces an unclaimed job\'s escalation deadlin
       history: {},
       blueprints: [],
       contractorAutoEscalate: { ...ALL_FALSE_AUTO_ESCALATE, repairs: true },
+      parts: {},
+      partsOrdersInFlight: {},
     };
     const dueTick = workforceRealModule.nextScheduledEventTick(state);
     if (dueTick === null) throw new Error('expected a scheduled escalation deadline');
@@ -1733,7 +1790,7 @@ describe('nextScheduledEventTick surfaces an unclaimed job\'s escalation deadlin
   test('no escalation candidate once the toggle is disabled, claimed, or already contractor', () => {
     const disabled = makeOrder({ id: jobId('job-1'), payload: { kind: 'repair', targetAssetId: rackId('r1'), costCents: 80_000 }, spendRequestedAtTick: 0 });
     expect(
-      workforceRealModule.nextScheduledEventTick({ staff: {}, queue: [disabled], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE }),
+      workforceRealModule.nextScheduledEventTick({ staff: {}, queue: [disabled], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} }),
     ).toBeNull();
 
     const claimed = makeOrder({
@@ -1749,6 +1806,8 @@ describe('nextScheduledEventTick surfaces an unclaimed job\'s escalation deadlin
         history: {},
         blueprints: [],
         contractorAutoEscalate: { ...ALL_FALSE_AUTO_ESCALATE, repairs: true },
+      parts: {},
+      partsOrdersInFlight: {},
       }),
     ).toBeNull();
 
@@ -1765,6 +1824,8 @@ describe('nextScheduledEventTick surfaces an unclaimed job\'s escalation deadlin
         history: {},
         blueprints: [],
         contractorAutoEscalate: { ...ALL_FALSE_AUTO_ESCALATE, repairs: true },
+      parts: {},
+      partsOrdersInFlight: {},
       }),
     ).toBeNull();
   });
@@ -1782,6 +1843,8 @@ describe('nextScheduledEventTick surfaces an unclaimed job\'s escalation deadlin
       history: {},
       blueprints: [],
       contractorAutoEscalate: { repairs: true, maintenance: true, freight: true, contractors: true, capex: true, salaries: true },
+      parts: {},
+      partsOrdersInFlight: {},
     };
     expect(workforceRealModule.nextScheduledEventTick(state)).toBeNull();
   });
@@ -1829,9 +1892,14 @@ describe('migrations[1] — fills jobsCompleted on v1 staff (task-B3.2-brief.md)
     // Beta B3.3: a v1 save predates contractor fallback entirely — every
     // category starts disabled.
     expect(migrated.contractorAutoEscalate).toEqual(ALL_FALSE_AUTO_ESCALATE);
+    // Beta B3.4: no depot entries (flagged deviation — see workforce.ts's
+    // migrations[1] comment); every site still behaves seeded via getDepot's
+    // lazy default.
+    expect(migrated.parts).toEqual({});
+    expect(migrated.partsOrdersInFlight).toEqual({});
   });
 
-  test('a v1 queued job (predating the contractor field) migrates to contractor: false, every other field preserved', () => {
+  test('a v1 queued job (predating contractor/partsBlocked) migrates to contractor: false, partsBlocked: false, every other field preserved (EXTENDED by task-B3.4-brief.md)', () => {
     const migration = workforceRealModule.migrations?.[1];
     const v1Order = {
       id: 'job-v1-repair',
@@ -1844,19 +1912,433 @@ describe('migrations[1] — fills jobsCompleted on v1 staff (task-B3.2-brief.md)
       spendAuth: 'pending',
       dueAtTick: null,
       spendRequestedAtTick: 0,
-      // no `contractor` field — this is exactly the v1 shape (predates task-B3.3-brief.md)
+      // no `contractor`/`partsBlocked` fields — this is exactly the v1 shape
+      // (predates task-B3.3-brief.md/task-B3.4-brief.md)
     };
     const v1State = { staff: {}, queue: [v1Order], history: {}, blueprints: [] };
 
     const migrated = migration?.(v1State) as WorkforceState;
 
-    expect(migrated.queue).toEqual([{ ...v1Order, contractor: false }]);
+    expect(migrated.queue).toEqual([{ ...v1Order, contractor: false, partsBlocked: false }]);
+    // Beta B3.4 — FLAGGED DEVIATION (see workforce.ts's migrations[1] own
+    // comment): `parts` is NOT eagerly seeded per-site (a domain migration
+    // has no access to topology's raw state), it's left `{}` — the lazy
+    // default (getDepot/selectPartsStock) is what makes "a v1 save doesn't
+    // strand mid-repair jobs" hold anyway.
+    expect(migrated.parts).toEqual({});
+    expect(migrated.partsOrdersInFlight).toEqual({});
   });
 
   test('an entirely missing workforce slice migrates to empty staff/queue/history/blueprints, contractorAutoEscalate all-false (save.test.ts\'s synthetic v0->v1 chaining shape)', () => {
     const migration = workforceRealModule.migrations?.[1];
     const migrated = migration?.(undefined) as WorkforceState;
-    expect(migrated).toEqual({ staff: {}, queue: [], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE });
+    expect(migrated).toEqual({ staff: {}, queue: [], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} });
+  });
+});
+
+// ============================================================================
+// Beta B3.4 (task-B3.4-brief.md, §4.4) — spare parts inventory, freight
+// orders, auto-restock.
+// ============================================================================
+
+function depot(overrides: Partial<{ stock: number; pending: { qty: number; arrivesAtTick: number }[]; autoRestock: boolean; restockThreshold: number }> = {}) {
+  return { stock: 5, pending: [], autoRestock: false, restockThreshold: BALANCE.parts.defaultRestockThreshold, ...overrides };
+}
+
+describe('partsBlocked derivation + claim gating (task-B3.4-brief.md, §4.4)', () => {
+  test('an unclaimed repair job is blocked when its site has 0 stock, and becomes claimable once stock is back to >= 1', () => {
+    const tech = makeStaff({ id: staffId('tech-1') });
+    const order = makeOrder({
+      id: jobId('job-repair-1'),
+      payload: { kind: 'repair', targetAssetId: rackId('r1'), costCents: 80_000 },
+      spendAuth: 'notRequired', // isolates the parts gate from the spendAuth gate
+    });
+    const zeroStock = makeState({ staff: { [tech.id]: tech }, queue: [order], parts: { [SITE]: depot({ stock: 0 }) } });
+
+    const { state: blocked } = workforceRealModule.tick(zeroStock, makeCtx());
+    expect(blocked.queue[0]?.partsBlocked).toBe(true);
+    expect(blocked.queue[0]?.claimedBy).toBeNull();
+
+    const oneInStock = { ...zeroStock, parts: { [SITE]: depot({ stock: 1 }) } };
+    const { state: claimed } = workforceRealModule.tick(oneInStock, makeCtx());
+    expect(claimed.queue[0]?.partsBlocked).toBe(false);
+    expect(claimed.queue[0]?.claimedBy).toBe(tech.id);
+  });
+
+  test('non-repair job kinds are never partsBlocked, regardless of stock', () => {
+    const order = makeOrder({ id: jobId('job-install-1'), payload: { kind: 'install', rackId: rackId('r1'), slotId: slotId('s1') } });
+    const state = makeState({ queue: [order], parts: { [SITE]: depot({ stock: 0 }) } });
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    expect(next.queue[0]?.partsBlocked).toBe(false);
+  });
+
+  test('a contractor repair is never partsBlocked, even at 0 stock — "premium includes parts"', () => {
+    const order = makeOrder({
+      id: jobId('job-contractor-1'),
+      payload: { kind: 'repair', targetAssetId: rackId('r1'), costCents: 80_000 },
+      spendAuth: 'notRequired',
+      contractor: true,
+      requiredTicks: 999_999,
+    });
+    const state = makeState({ queue: [order], parts: { [SITE]: depot({ stock: 0 }) } });
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    expect(next.queue[0]?.partsBlocked).toBe(false);
+  });
+
+  test('a site absent from `parts` behaves as freshly seeded (lazy default, stock >= 1) — never blocks', () => {
+    const order = makeOrder({
+      id: jobId('job-repair-lazy'),
+      payload: { kind: 'repair', targetAssetId: rackId('r1'), costCents: 80_000 },
+      spendAuth: 'notRequired',
+    });
+    const state = makeState({ queue: [order] }); // parts: {} — no explicit entry for SITE
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    expect(next.queue[0]?.partsBlocked).toBe(false);
+  });
+});
+
+describe('parts consumption at completion (task-B3.4-brief.md, §4.4)', () => {
+  test('exactly 1 part is deducted at completion, not before', () => {
+    const tech = makeStaff({ id: staffId('tech-1') });
+    const order = makeOrder({
+      id: jobId('job-repair-done'),
+      payload: { kind: 'repair', targetAssetId: rackId('r1'), costCents: 80_000 },
+      spendAuth: 'notRequired',
+      claimedBy: tech.id,
+      progressTicks: 3_599,
+      requiredTicks: 3_600,
+    });
+    const state = makeState({ staff: { [tech.id]: tech }, queue: [order], parts: { [SITE]: depot({ stock: 5 }) } });
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    expect(next.queue).toHaveLength(0); // completed and removed
+    expect(next.parts[SITE]?.stock).toBe(4); // consumed exactly at completion
+  });
+
+  test('progress ticks that do NOT complete the job never touch stock', () => {
+    const tech = makeStaff({ id: staffId('tech-1') });
+    const order = makeOrder({
+      id: jobId('job-repair-in-progress'),
+      payload: { kind: 'repair', targetAssetId: rackId('r1'), costCents: 80_000 },
+      spendAuth: 'notRequired',
+      claimedBy: tech.id,
+      progressTicks: 0,
+      requiredTicks: 3_600,
+    });
+    const state = makeState({ staff: { [tech.id]: tech }, queue: [order], parts: { [SITE]: depot({ stock: 5 }) } });
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    expect(next.queue).toHaveLength(1); // still in progress
+    expect(next.parts[SITE]?.stock).toBe(5); // untouched
+  });
+
+  test('a contractor repair completion consumes NO site parts', () => {
+    const order = makeOrder({
+      id: jobId('job-contractor-done'),
+      payload: { kind: 'repair', targetAssetId: rackId('r1'), costCents: 80_000 },
+      spendAuth: 'notRequired',
+      contractor: true,
+      progressTicks: 0.5,
+      requiredTicks: 1, // 0.5 + BALANCE.contractor.speedMultiplier(0.6) >= 1 -> completes this tick
+    });
+    const state = makeState({ queue: [order], parts: { [SITE]: depot({ stock: 0 }) } });
+
+    const { state: next } = workforceRealModule.tick(state, makeCtx());
+    expect(next.queue).toHaveLength(0); // completed despite 0 stock
+    expect(next.parts[SITE]?.stock).toBe(0); // no depot entry created, no consumption
+  });
+});
+
+describe('parts.order action (task-B3.4-brief.md, §4.4)', () => {
+  test('emits both spendRequested lines: repairs = qty*unitCostCents, freight = round(qty*unitCostCents*freightFeeFraction), sharing one refId', () => {
+    const { events } = workforceRealModule.applyAction(makeState(), { kind: 'parts.order', siteId: SITE, qty: 3 }, makeCtx());
+    expect(events).toHaveLength(2);
+    const [repairsEvt, freightEvt] = events;
+    expect(repairsEvt).toMatchObject({ kind: 'economy.spendRequested', category: 'repairs', amountCents: 3 * BALANCE.parts.unitCostCents });
+    expect(freightEvt).toMatchObject({
+      kind: 'economy.spendRequested',
+      category: 'freight',
+      amountCents: Math.round(3 * BALANCE.parts.unitCostCents * BALANCE.parts.freightFeeFraction),
+    });
+    if (repairsEvt?.kind !== 'economy.spendRequested' || freightEvt?.kind !== 'economy.spendRequested') {
+      throw new Error('expected two economy.spendRequested events');
+    }
+    expect(freightEvt.refId).toBe(repairsEvt.refId); // same order, same refId (dual-spend tracking, PartsOrderInFlight)
+  });
+
+  test('qty <= 0 is a no-op (same convention as job.cancel\'s unknown-jobId no-op)', () => {
+    const state = makeState();
+    const result = workforceRealModule.applyAction(state, { kind: 'parts.order', siteId: SITE, qty: 0 }, makeCtx());
+    expect(result).toEqual({ state, events: [] });
+  });
+
+  function dispatchOrder(qty: number, tick: number): { state: WorkforceState; repairsEvt: Extract<import('../domain-events').DomainEvent, { kind: 'economy.spendRequested' }>; freightEvt: Extract<import('../domain-events').DomainEvent, { kind: 'economy.spendRequested' }> } {
+    const ctx = makeCtx({ tick });
+    const { state, events } = workforceRealModule.applyAction(makeState(), { kind: 'parts.order', siteId: SITE, qty }, ctx);
+    const [repairsEvt, freightEvt] = events;
+    if (repairsEvt?.kind !== 'economy.spendRequested' || freightEvt?.kind !== 'economy.spendRequested') {
+      throw new Error('expected two economy.spendRequested events');
+    }
+    return { state, repairsEvt, freightEvt };
+  }
+
+  test('both spends authorized (repairs then freight) -> the depot gets a pending arrival at orderedAtTick + freightTicks', () => {
+    const ctx = makeCtx({ tick: 100 });
+    const { state: afterOrder, repairsEvt, freightEvt } = dispatchOrder(2, 100);
+
+    const afterRepairs = workforceRealModule.applyEvent(
+      afterOrder,
+      { kind: 'economy.spendAuthorized', category: 'repairs', amountCents: repairsEvt.amountCents, refId: repairsEvt.refId },
+      ctx,
+    ).state;
+    expect(afterRepairs.parts[SITE]).toBeUndefined(); // still waiting on freight — no premature depot write
+
+    const afterFreight = workforceRealModule.applyEvent(
+      afterRepairs,
+      { kind: 'economy.spendAuthorized', category: 'freight', amountCents: freightEvt.amountCents, refId: freightEvt.refId },
+      ctx,
+    ).state;
+    expect(afterFreight.parts[SITE]?.pending).toEqual([{ qty: 2, arrivesAtTick: 100 + BALANCE.parts.freightTicks }]);
+    expect(afterFreight.partsOrdersInFlight).toEqual({}); // tracking entry cleared once settled
+  });
+
+  test('both spends authorized (freight then repairs — order-independence) -> same result', () => {
+    const ctx = makeCtx({ tick: 200 });
+    const { state: afterOrder, repairsEvt, freightEvt } = dispatchOrder(1, 200);
+
+    const afterFreight = workforceRealModule.applyEvent(
+      afterOrder,
+      { kind: 'economy.spendAuthorized', category: 'freight', amountCents: freightEvt.amountCents, refId: freightEvt.refId },
+      ctx,
+    ).state;
+    const afterRepairs = workforceRealModule.applyEvent(
+      afterFreight,
+      { kind: 'economy.spendAuthorized', category: 'repairs', amountCents: repairsEvt.amountCents, refId: repairsEvt.refId },
+      ctx,
+    ).state;
+
+    expect(afterRepairs.parts[SITE]?.pending).toEqual([{ qty: 1, arrivesAtTick: 200 + BALANCE.parts.freightTicks }]);
+    expect(afterRepairs.partsOrdersInFlight).toEqual({});
+  });
+
+  test('reject either half -> no depot change at all (repairs authorized, freight rejected)', () => {
+    const ctx = makeCtx({ tick: 0 });
+    const { state: afterOrder, repairsEvt, freightEvt } = dispatchOrder(2, 0);
+
+    const afterRepairs = workforceRealModule.applyEvent(
+      afterOrder,
+      { kind: 'economy.spendAuthorized', category: 'repairs', amountCents: repairsEvt.amountCents, refId: repairsEvt.refId },
+      ctx,
+    ).state;
+    const afterFreight = workforceRealModule.applyEvent(
+      afterRepairs,
+      { kind: 'economy.spendRejected', category: 'freight', amountCents: freightEvt.amountCents, refId: freightEvt.refId },
+      ctx,
+    ).state;
+
+    expect(afterFreight.parts[SITE]).toBeUndefined(); // no phantom depot/pending entry
+    expect(afterFreight.partsOrdersInFlight).toEqual({}); // settled (rejected) either way
+  });
+
+  test('reject either half -> no depot change at all (repairs rejected, freight authorized)', () => {
+    const ctx = makeCtx({ tick: 0 });
+    const { state: afterOrder, repairsEvt, freightEvt } = dispatchOrder(2, 0);
+
+    const afterFreight = workforceRealModule.applyEvent(
+      afterOrder,
+      { kind: 'economy.spendAuthorized', category: 'freight', amountCents: freightEvt.amountCents, refId: freightEvt.refId },
+      ctx,
+    ).state;
+    const afterRepairs = workforceRealModule.applyEvent(
+      afterFreight,
+      { kind: 'economy.spendRejected', category: 'repairs', amountCents: repairsEvt.amountCents, refId: repairsEvt.refId },
+      ctx,
+    ).state;
+
+    expect(afterRepairs.parts[SITE]).toBeUndefined();
+    expect(afterRepairs.partsOrdersInFlight).toEqual({});
+  });
+});
+
+describe('parts.setAutoRestock action (task-B3.4-brief.md, §4.4)', () => {
+  test('lazily materializes a site depot with the given enabled flag + threshold', () => {
+    const { state } = workforceRealModule.applyAction(makeState(), { kind: 'parts.setAutoRestock', siteId: SITE, enabled: true, threshold: 3 }, makeCtx());
+    expect(state.parts[SITE]).toEqual({ stock: BALANCE.parts.orderBatch, pending: [], autoRestock: true, restockThreshold: 3 });
+  });
+
+  test('omitting threshold leaves the current/default restockThreshold untouched', () => {
+    const { state } = workforceRealModule.applyAction(makeState(), { kind: 'parts.setAutoRestock', siteId: SITE, enabled: true }, makeCtx());
+    expect(state.parts[SITE]?.restockThreshold).toBe(BALANCE.parts.defaultRestockThreshold);
+  });
+});
+
+describe('auto-restock (workforce.tick, depth-1, task-B3.4-brief.md, §4.4)', () => {
+  test('fires at stock === threshold - 1 when enabled and nothing pending', () => {
+    const state = makeState({ parts: { [SITE]: depot({ stock: 1, autoRestock: true, restockThreshold: 2 }) } });
+    const { state: next, events } = workforceRealModule.tick(state, makeCtx());
+    expect(events).toHaveLength(2);
+    const [repairsEvt, freightEvt] = events;
+    expect(repairsEvt).toMatchObject({ kind: 'economy.spendRequested', category: 'repairs', amountCents: BALANCE.parts.orderBatch * BALANCE.parts.unitCostCents });
+    expect(freightEvt).toMatchObject({
+      kind: 'economy.spendRequested',
+      category: 'freight',
+      amountCents: Math.round(BALANCE.parts.orderBatch * BALANCE.parts.unitCostCents * BALANCE.parts.freightFeeFraction),
+    });
+    expect(Object.keys(next.partsOrdersInFlight)).toHaveLength(1);
+  });
+
+  test('does NOT fire when disabled', () => {
+    const state = makeState({ parts: { [SITE]: depot({ stock: 1, autoRestock: false, restockThreshold: 2 }) } });
+    const { events } = workforceRealModule.tick(state, makeCtx());
+    expect(events).toEqual([]);
+  });
+
+  test('does NOT fire when stock is already at/above threshold', () => {
+    const state = makeState({ parts: { [SITE]: depot({ stock: 2, autoRestock: true, restockThreshold: 2 }) } });
+    const { events } = workforceRealModule.tick(state, makeCtx());
+    expect(events).toEqual([]);
+  });
+
+  test('does NOT fire (no double-orders) when something is already pending', () => {
+    const state = makeState({ parts: { [SITE]: depot({ stock: 0, autoRestock: true, restockThreshold: 2, pending: [{ qty: 5, arrivesAtTick: 99_999 }] }) } });
+    const { events } = workforceRealModule.tick(state, makeCtx());
+    expect(events).toEqual([]);
+  });
+
+  test('at most one auto-restock request per tick, fleet-wide (two qualifying sites -> only one order placed)', () => {
+    const SITE_B = siteId('site-2');
+    const state = makeState({
+      parts: {
+        [SITE]: depot({ stock: 0, autoRestock: true, restockThreshold: 2 }),
+        [SITE_B]: depot({ stock: 0, autoRestock: true, restockThreshold: 2 }),
+      },
+    });
+    const { state: next, events } = workforceRealModule.tick(state, makeCtx());
+    expect(events.filter((e) => e.kind === 'economy.spendRequested')).toHaveLength(2); // one order == 2 spend lines
+    expect(Object.keys(next.partsOrdersInFlight)).toHaveLength(1); // exactly one order in flight
+  });
+
+  test('a completion that drops stock below threshold THIS tick is caught by auto-restock in the SAME tick() call', () => {
+    const tech = makeStaff({ id: staffId('tech-1') });
+    const order = makeOrder({
+      id: jobId('job-repair-triggers-restock'),
+      payload: { kind: 'repair', targetAssetId: rackId('r1'), costCents: 80_000 },
+      spendAuth: 'notRequired',
+      claimedBy: tech.id,
+      progressTicks: 3_599,
+      requiredTicks: 3_600,
+    });
+    // stock 1 -> completion consumes 1 -> stock 0, which is < restockThreshold 2.
+    const state = makeState({ staff: { [tech.id]: tech }, queue: [order], parts: { [SITE]: depot({ stock: 1, autoRestock: true, restockThreshold: 2 }) } });
+
+    const { state: next, events } = workforceRealModule.tick(state, makeCtx());
+    expect(next.parts[SITE]?.stock).toBe(0);
+    expect(events.filter((e) => e.kind === 'economy.spendRequested')).toHaveLength(2); // auto-restock fired THIS tick, not one tick late
+  });
+
+  test('offline: a rejected auto-restock order leaves the depot untouched and retries on the very next tick() call (one request per tick max)', () => {
+    const initial = makeState({ parts: { [SITE]: depot({ stock: 1, autoRestock: true, restockThreshold: 2 }) } });
+
+    const ctx0 = makeCtx({ tick: 0, isCatchUp: true });
+    const { state: afterTick0, events: tick0Events } = workforceRealModule.tick(initial, ctx0);
+    const [repairsEvt, freightEvt] = tick0Events;
+    if (repairsEvt?.kind !== 'economy.spendRequested' || freightEvt?.kind !== 'economy.spendRequested') {
+      throw new Error('expected two economy.spendRequested events');
+    }
+
+    // Simulate economy rejecting BOTH halves (offline hard cap, design §5.4).
+    const afterRepairsRejected = workforceRealModule.applyEvent(
+      afterTick0,
+      { kind: 'economy.spendRejected', category: 'repairs', amountCents: repairsEvt.amountCents, refId: repairsEvt.refId },
+      ctx0,
+    ).state;
+    const afterBothRejected = workforceRealModule.applyEvent(
+      afterRepairsRejected,
+      { kind: 'economy.spendRejected', category: 'freight', amountCents: freightEvt.amountCents, refId: freightEvt.refId },
+      ctx0,
+    ).state;
+
+    expect(afterBothRejected.parts[SITE]?.stock).toBe(1); // unchanged
+    expect(afterBothRejected.parts[SITE]?.pending).toEqual([]); // no phantom arrival
+    expect(afterBothRejected.partsOrdersInFlight).toEqual({}); // settled
+
+    // Next tick(): condition (stock < threshold && autoRestock && no pending)
+    // still holds -> auto-restock retries unprompted, exactly one new request.
+    const ctx1 = makeCtx({ tick: 1, isCatchUp: true });
+    const { events: tick1Events } = workforceRealModule.tick(afterBothRejected, ctx1);
+    expect(tick1Events.filter((e) => e.kind === 'economy.spendRequested')).toHaveLength(2);
+  });
+
+  test('once under the cap, the retried order authorizes normally', () => {
+    // Same scenario as the rejected-then-retried test above, but this time
+    // BOTH halves authorize on the retry — proving "retry" isn't just
+    // re-emitting a doomed request forever.
+    const rejectedOnceState = makeState({ parts: { [SITE]: depot({ stock: 1, autoRestock: true, restockThreshold: 2 }) } });
+    const ctx1 = makeCtx({ tick: 1, isCatchUp: true });
+    const { events: tick1Events } = workforceRealModule.tick(rejectedOnceState, ctx1);
+    const [repairsEvt, freightEvt] = tick1Events;
+    if (repairsEvt?.kind !== 'economy.spendRequested' || freightEvt?.kind !== 'economy.spendRequested') {
+      throw new Error('expected two economy.spendRequested events');
+    }
+    const { state: afterTick1 } = workforceRealModule.tick(rejectedOnceState, ctx1);
+
+    const afterRepairs = workforceRealModule.applyEvent(
+      afterTick1,
+      { kind: 'economy.spendAuthorized', category: 'repairs', amountCents: repairsEvt.amountCents, refId: repairsEvt.refId },
+      ctx1,
+    ).state;
+    const afterFreight = workforceRealModule.applyEvent(
+      afterRepairs,
+      { kind: 'economy.spendAuthorized', category: 'freight', amountCents: freightEvt.amountCents, refId: freightEvt.refId },
+      ctx1,
+    ).state;
+
+    expect(afterFreight.parts[SITE]?.pending).toEqual([{ qty: BALANCE.parts.orderBatch, arrivesAtTick: 1 + BALANCE.parts.freightTicks }]);
+  });
+});
+
+describe('freight arrivals (task-B3.4-brief.md, §4.4)', () => {
+  test('self-healing: an overdue arrival (ctx.tick well past arrivesAtTick) still resolves via >=', () => {
+    const state = makeState({ parts: { [SITE]: depot({ stock: 0, pending: [{ qty: 3, arrivesAtTick: 100 }] }) } });
+    const { state: next } = workforceRealModule.tick(state, makeCtx({ tick: 150 }));
+    expect(next.parts[SITE]?.stock).toBe(3);
+    expect(next.parts[SITE]?.pending).toEqual([]);
+  });
+
+  test('an arrival does not resolve one tick before its due tick', () => {
+    const state = makeState({ parts: { [SITE]: depot({ stock: 0, pending: [{ qty: 3, arrivesAtTick: 100 }] }) } });
+    const { state: next } = workforceRealModule.tick(state, makeCtx({ tick: 99 }));
+    expect(next.parts[SITE]?.stock).toBe(0);
+    expect(next.parts[SITE]?.pending).toEqual([{ qty: 3, arrivesAtTick: 100 }]);
+  });
+
+  test('an arrival resolves exactly at ctx.tick === arrivesAtTick', () => {
+    const state = makeState({ parts: { [SITE]: depot({ stock: 0, pending: [{ qty: 3, arrivesAtTick: 100 }] }) } });
+    const { state: next } = workforceRealModule.tick(state, makeCtx({ tick: 100 }));
+    expect(next.parts[SITE]?.stock).toBe(3);
+    expect(next.parts[SITE]?.pending).toEqual([]);
+  });
+
+  test('nextScheduledEventTick surfaces a pending arrival as arrivesAtTick + 1 (standard dueAtTick-style convention, NOT the strict-inequality "+2" auto-escalation case)', () => {
+    const state = makeState({ parts: { [SITE]: depot({ stock: 0, pending: [{ qty: 5, arrivesAtTick: 500 }] }) } });
+    expect(workforceRealModule.nextScheduledEventTick(state)).toBe(501);
+  });
+
+  test('a fresh state with no pending arrivals reports null (unless something else is scheduled)', () => {
+    expect(workforceRealModule.nextScheduledEventTick(makeState())).toBeNull();
+  });
+
+  test('real catchUp() across an arrival: stock increases by qty exactly once arrivesAtTick is reached, pending clears, via the discrete-event jump loop', () => {
+    const arrivesAtTick = BALANCE.parts.freightTicks; // 14_400 — beyond the 1h fine-resolution window (3_600), exercising the event-jump path
+    const state: GameState = {
+      ...stubOnlyState,
+      workforce: makeState({ parts: { [SITE]: depot({ stock: 0, pending: [{ qty: 5, arrivesAtTick }] }) } }),
+    };
+
+    const { state: after } = catchUp(state, arrivesAtTick + 10);
+
+    expect(after.workforce.parts[SITE]?.stock).toBe(5);
+    expect(after.workforce.parts[SITE]?.pending).toEqual([]);
   });
 });
 

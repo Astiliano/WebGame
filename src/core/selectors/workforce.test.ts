@@ -19,6 +19,8 @@ import {
   selectBlockedJobs,
   selectContractorPolicy,
   selectFounder,
+  selectPartsStock,
+  selectPendingPartsOrders,
   selectPmBonusForSite,
   selectQueueForSite,
   selectStaffBySite,
@@ -68,6 +70,7 @@ describe('selectQueueForSite', () => {
           dueAtTick: null,
           spendRequestedAtTick: null,
           contractor: false,
+          partsBlocked: false,
         },
         {
           id: jobId('job-a'),
@@ -81,6 +84,7 @@ describe('selectQueueForSite', () => {
           dueAtTick: null,
           spendRequestedAtTick: null,
           contractor: false,
+          partsBlocked: false,
         },
         {
           id: jobId('job-b'),
@@ -94,11 +98,14 @@ describe('selectQueueForSite', () => {
           dueAtTick: null,
           spendRequestedAtTick: null,
           contractor: false,
+          partsBlocked: false,
         },
       ],
       history: {},
       blueprints: [],
       contractorAutoEscalate: { repairs: false, maintenance: false, freight: false, contractors: false, capex: false, salaries: false },
+      parts: {},
+      partsOrdersInFlight: {},
     };
     const state: GameState = { ...stubOnlyState, workforce: tieState };
 
@@ -221,6 +228,33 @@ describe('selectContractorPolicy (task-B3.3-brief.md)', () => {
   });
 });
 
+describe('selectPartsStock / selectPendingPartsOrders (task-B3.4-brief.md, §4.4)', () => {
+  test('selectPartsStock reads the explicit depot entry when one exists', () => {
+    const state: GameState = {
+      ...fixtureState,
+      workforce: { ...workforceRealisticFixture, parts: { [FIXTURE_SITE_ID]: { stock: 7, pending: [], autoRestock: false, restockThreshold: 2 } } },
+    };
+    expect(selectPartsStock(state, FIXTURE_SITE_ID)).toBe(7);
+  });
+
+  test('selectPartsStock lazily defaults to BALANCE.parts.orderBatch for a site with no explicit depot entry', () => {
+    expect(selectPartsStock(fixtureState, FIXTURE_SITE_ID)).toBe(BALANCE.parts.orderBatch);
+  });
+
+  test('selectPendingPartsOrders reads the explicit depot\'s pending array when one exists', () => {
+    const pending = [{ qty: 5, arrivesAtTick: 14_400 }];
+    const state: GameState = {
+      ...fixtureState,
+      workforce: { ...workforceRealisticFixture, parts: { [FIXTURE_SITE_ID]: { stock: 3, pending, autoRestock: false, restockThreshold: 2 } } },
+    };
+    expect(selectPendingPartsOrders(state, FIXTURE_SITE_ID)).toEqual(pending);
+  });
+
+  test('selectPendingPartsOrders returns [] for a site with no explicit depot entry', () => {
+    expect(selectPendingPartsOrders(fixtureState, FIXTURE_SITE_ID)).toEqual([]);
+  });
+});
+
 describe('selectors never mutate state (freeze test)', () => {
   test('every workforce selector runs clean against a deep-frozen GameState', () => {
     const frozenState = deepFreeze({ ...stubOnlyState, workforce: structuredClone(workforceRealisticFixture) });
@@ -233,6 +267,8 @@ describe('selectors never mutate state (freeze test)', () => {
       selectStaffBySite(frozenState, FIXTURE_SITE_ID);
       selectPmBonusForSite(frozenState, FIXTURE_SITE_ID);
       selectContractorPolicy(frozenState, 'repairs');
+      selectPartsStock(frozenState, FIXTURE_SITE_ID);
+      selectPendingPartsOrders(frozenState, FIXTURE_SITE_ID);
     }).not.toThrow();
 
     // And the frozen source data itself is provably untouched.

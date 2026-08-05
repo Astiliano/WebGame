@@ -149,6 +149,7 @@ describe('workforce <-> contracts: anchor priority + move-completion resumption 
       dueAtTick: null,
       spendRequestedAtTick: null,
       contractor: false,
+      partsBlocked: false,
     };
     const workforce: WorkforceState = { ...gameStateMinimal.workforce, queue: [order] };
     const state: GameState = { ...gameStateMinimal, contracts, workforce };

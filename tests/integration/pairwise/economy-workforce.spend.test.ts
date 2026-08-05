@@ -57,6 +57,7 @@ function makePendingRepairOrder(costCents: number): WorkOrder {
     dueAtTick: null,
     spendRequestedAtTick: null,
     contractor: false,
+    partsBlocked: false,
   };
 }
 
@@ -68,6 +69,8 @@ function buildState(order: WorkOrder): GameState {
     history: {},
     blueprints: [],
     contractorAutoEscalate: { repairs: false, maintenance: false, freight: false, contractors: false, capex: false, salaries: false },
+    parts: {},
+    partsOrdersInFlight: {},
   };
   return { ...stubOnlyState, workforce };
 }

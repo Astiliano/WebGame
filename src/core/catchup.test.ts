@@ -164,6 +164,7 @@ describe('catchUp() x workforce — contractor auto-escalation fires DURING offl
       dueAtTick: null,
       spendRequestedAtTick: 0,
       contractor: false,
+      partsBlocked: false,
     };
     return {
       ...stubOnlyState,
@@ -173,6 +174,8 @@ describe('catchUp() x workforce — contractor auto-escalation fires DURING offl
         history: {},
         blueprints: [],
         contractorAutoEscalate: { repairs: true, maintenance: false, freight: false, contractors: false, capex: false, salaries: false },
+        parts: {},
+        partsOrdersInFlight: {},
       },
     };
   }

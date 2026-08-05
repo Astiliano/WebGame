@@ -119,6 +119,7 @@ describe('WorkOrderPanel', () => {
       dueAtTick: null,
       spendRequestedAtTick: null,
       contractor: false,
+      partsBlocked: false,
     };
     createStore(buildTestState({ workforce: { ...workforceRealisticFixture, queue: [constructionOrder] } }));
     render(<WorkOrderPanel siteId={FIXTURE_SITE_ID} />);

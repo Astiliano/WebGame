@@ -84,6 +84,7 @@ function baseStateWithBusyFounder(): GameState {
     dueAtTick: null,
     spendRequestedAtTick: null,
     contractor: false,
+    partsBlocked: false,
   };
   return { ...gameStateMinimal, workforce: { ...gameStateMinimal.workforce, queue: [dummyJob] } };
 }

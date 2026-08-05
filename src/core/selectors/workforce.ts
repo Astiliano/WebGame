@@ -109,3 +109,22 @@ export function selectPmBonusForSite(s: Readonly<GameState>, siteId: SiteId): nu
 export function selectContractorPolicy(s: Readonly<GameState>, category: EnvelopeCategory): boolean {
   return s.workforce.contractorAutoEscalate[category];
 }
+
+// Additive (task-B3.4-brief.md, §4.4): a site's current spare-parts stock.
+// Lazy default (BALANCE.parts.orderBatch) for a site with no explicit depot
+// entry — see workforce.ts's getDepot for the full "why lazy, not eager
+// migration-time seeding" writeup (same default values either way, so this
+// selector never needs to know which case it's in).
+export function selectPartsStock(s: Readonly<GameState>, siteId: SiteId): number {
+  return s.workforce.parts[siteId]?.stock ?? BALANCE.parts.orderBatch;
+}
+
+// Additive (task-B3.4-brief.md, §4.4): a site's in-transit freight orders
+// (empty for a site with no explicit depot entry, or one with nothing
+// currently in flight).
+export function selectPendingPartsOrders(
+  s: Readonly<GameState>,
+  siteId: SiteId,
+): { qty: number; arrivesAtTick: number }[] {
+  return s.workforce.parts[siteId]?.pending ?? [];
+}

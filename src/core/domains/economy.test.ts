@@ -320,7 +320,15 @@ describe('dailySalaryCents sums the full staff roster (task-B4.4-brief.md, coord
   function workforceWithRoster(members: StaffMemberLike[]): GameState['workforce'] {
     const staff: GameState['workforce']['staff'] = {};
     for (const member of members) staff[member.id] = member;
-    return { staff, queue: [], history: {}, blueprints: [], contractorAutoEscalate: initialWorkforceState().contractorAutoEscalate };
+    return {
+      staff,
+      queue: [],
+      history: {},
+      blueprints: [],
+      contractorAutoEscalate: initialWorkforceState().contractorAutoEscalate,
+      parts: {},
+      partsOrdersInFlight: {},
+    };
   }
 
   const founder: StaffMemberLike = {

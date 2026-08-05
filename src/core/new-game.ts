@@ -136,6 +136,10 @@ export function initialGameState(seed: string): GameState {
     history: {},
     blueprints: [],
     contractorAutoEscalate: { repairs: false, maintenance: false, freight: false, contractors: false, capex: false, salaries: false },
+    // Beta B3.4: no site has an explicit depot entry at boot — the starter
+    // site behaves as freshly seeded via getDepot's lazy default.
+    parts: {},
+    partsOrdersInFlight: {},
   };
 
   const starterOffer = buildStarterOffer();

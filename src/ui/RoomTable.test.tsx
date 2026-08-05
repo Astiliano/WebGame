@@ -333,11 +333,20 @@ describe('RoomTable — underConstruction room build progress (task-B6.2-brief.m
       dueAtTick: null,
       spendRequestedAtTick: null,
       contractor: false,
+      partsBlocked: false,
     };
     return buildTestState({
       topology: { ...realisticTopologyFixture, rooms: { ...realisticTopologyFixture.rooms, [UNDER_CONSTRUCTION_ROOM]: underConstructionRoom() } },
       construction: { builds: { [CONSTRUCTION_BUILD]: build } },
-      workforce: { staff: { [CREW_STAFF_ID]: crewMember }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: initialWorkforceState().contractorAutoEscalate },
+      workforce: {
+        staff: { [CREW_STAFF_ID]: crewMember },
+        queue: [order],
+        history: {},
+        blueprints: [],
+        contractorAutoEscalate: initialWorkforceState().contractorAutoEscalate,
+        parts: {},
+        partsOrdersInFlight: {},
+      },
     });
   }
 

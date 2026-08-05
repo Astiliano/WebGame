@@ -90,6 +90,18 @@ export interface WorkOrder {
   // there's no un-escalate action. Migration default: false (a v1 save
   // predates contractor fallback entirely).
   contractor: boolean;
+  // Beta B3.4 (§4.4): true when this job is a non-contractor 'repair' with
+  // its site's parts stock at 0 — DERIVED each tick (recomputePartsBlocked,
+  // tickImpl) from the site's live PartsDepot.stock, never authored by an
+  // action, always false for every other payload kind and for contractor
+  // repairs (§4.4: "premium includes parts" — contractor repairs never
+  // check stock at all). Gates claimJobs the same way spendAuth's
+  // pending/rejected states do — an unclaimed job the queue otherwise would
+  // hand to an idle tech stays put until parts are back in stock. Migration
+  // default: false (recomputed for real on the very next tick() call
+  // regardless — same "safe because immediately recomputed" reasoning
+  // construction.ts's own dueAtTick migration default uses).
+  partsBlocked: boolean;
 }
 
 // BlueprintTemplate.rowSpec references this; arch §2.9 leaves it undefined.
@@ -122,6 +134,48 @@ export interface StaffMember {
   // grant above what jobsCompleted alone would earn (the founder: skill 3,
   // jobsCompleted 0, task-T3.1-brief.md's "decent generalist") survives.
   jobsCompleted: number;
+}
+
+// Beta B3.4 (§4.4): per-site spare-parts inventory — "parts are labor
+// consumables" (task-B3.4-brief.md), so workforce owns them rather than
+// assets (which owns the racks/cooling units the parts eventually repair).
+// `pending` is the in-transit freight queue (each entry a single
+// parts.order's worth, since one order can be authorized independently of
+// any other); `autoRestock`/`restockThreshold` are the per-site automation
+// toggle workforce.tick's own auto-restock step (below) reads every tick.
+export interface PartsDepot {
+  stock: number;
+  pending: { qty: number; arrivesAtTick: number }[];
+  autoRestock: boolean;
+  restockThreshold: number;
+}
+
+// Beta B3.4 — FLAGGED DEVIATION from the brief's literal "Produces"
+// interfaces (task-B3.4-brief.md only names PartsDepot/WorkOrder.
+// partsBlocked as persisted shapes): a parts.order emits TWO INDEPENDENT
+// economy.spendRequested events (repairs + freight), each resolved by its
+// own economy.spendAuthorized/spendRejected — and the recorded decision is
+// "the order is created only when BOTH spends authorize; reject either =>
+// no depot change". The existing spendAuth machinery (WorkOrder.spendAuth)
+// only ever tracks ONE pending spend per entity; there is no built-in way to
+// know "has the OTHER half of this dual-spend order resolved yet, and how"
+// without somewhere to park that information between the two
+// applyEvent(economy.spendAuthorized/Rejected) calls settle() makes for the
+// SAME tick (reducer.ts's settle() processes a tick's/action's emitted
+// event batch sequentially, threading state through each call — verified
+// against reducer.ts: both spend requests are emitted from the SAME
+// applyAction/tick call, so both land in the SAME settle() queue at the
+// same depth and their two resolutions are processed one after the other
+// within the SAME depth-2 pass, never crossing a tick boundary). This
+// record is that parking spot, keyed by the refId both spend events share.
+// It is genuinely internal bookkeeping — no selector exposes it, no UI
+// needs it, and it is deleted the moment both halves resolve.
+interface PartsOrderInFlight {
+  siteId: SiteId;
+  qty: number;
+  orderedAtTick: number; // "now" for arrivesAtTick = orderedAtTick + freightTicks once both spends authorize
+  repairsOutcome: 'pending' | 'authorized' | 'rejected';
+  freightOutcome: 'pending' | 'authorized' | 'rejected';
 }
 
 export interface WorkOrderHistoryEntry {
@@ -158,6 +212,15 @@ export interface WorkforceState {
   // the resulting 'contractors' spend category. Migration default: every
   // category false (off by default, task-B3.3-brief.md/design §4.7).
   contractorAutoEscalate: Record<EnvelopeCategory, boolean>;
+  // Beta B3.4 (§4.4): per-site spare-parts depots. A SPARSE map — see
+  // getDepot's own comment for why "every site in the save's topology" is
+  // deliberately NOT eagerly seeded here (migrations[1] leaves this `{}`);
+  // every read/write goes through getDepot, which lazily materializes
+  // BALANCE.parts's defaults for any site with no explicit entry yet, so an
+  // absent entry is behaviorally identical to an explicitly-seeded one.
+  parts: Record<SiteId, PartsDepot>;
+  // Beta B3.4 — internal only (see PartsOrderInFlight's own comment above).
+  partsOrdersInFlight: Record<string, PartsOrderInFlight>;
 }
 
 // The full EnvelopeCategory enumeration (domain-types.ts), duplicated here
@@ -181,7 +244,15 @@ function allFalseAutoEscalate(): Record<EnvelopeCategory, boolean> {
 }
 
 export function initialWorkforceState(): WorkforceState {
-  return { staff: {}, queue: [], history: {}, blueprints: [], contractorAutoEscalate: allFalseAutoEscalate() };
+  return {
+    staff: {},
+    queue: [],
+    history: {},
+    blueprints: [],
+    contractorAutoEscalate: allFalseAutoEscalate(),
+    parts: {},
+    partsOrdersInFlight: {},
+  };
 }
 
 export type WorkforceAction =
@@ -197,7 +268,13 @@ export type WorkforceAction =
   | { kind: 'job.assignContractor'; jobId: JobId }
   // Beta B3.3 (§4.4/§4.7): per-category auto-escalation toggle, off by
   // default.
-  | { kind: 'contractor.setAutoEscalate'; category: EnvelopeCategory; enabled: boolean };
+  | { kind: 'contractor.setAutoEscalate'; category: EnvelopeCategory; enabled: boolean }
+  // Beta B3.4 (§4.4): manual parts order — qty <= 0 is a no-op (same
+  // defensive convention as job.cancel's unknown-jobId no-op).
+  | { kind: 'parts.order'; siteId: SiteId; qty: number }
+  // Beta B3.4 (§4.4): per-site auto-restock toggle; `threshold` is optional
+  // (omitted leaves the site's current/default restockThreshold untouched).
+  | { kind: 'parts.setAutoRestock'; siteId: SiteId; enabled: boolean; threshold?: number };
 
 // ============================================================================
 // Real reducer body (task-T3.2-brief.md)
@@ -512,6 +589,10 @@ function enqueueOrder(
     dueAtTick: null, // unclaimed — set once a staff member claims it (tick()'s progression step)
     spendRequestedAtTick: requestNow ? ctx.tick : null,
     contractor: false, // every job starts in-house; conversion is an explicit later step (job.assignContractor / auto-escalation)
+    // Always false at enqueue — recomputePartsBlocked (tickImpl) runs before
+    // claimJobs on every tick() call, and claiming never happens outside
+    // tickImpl, so this is corrected before it could ever gate anything.
+    partsBlocked: false,
   };
 
   const costCents = payload.kind === 'repair' ? payload.costCents : 0;
@@ -560,7 +641,11 @@ function claimJobs(state: WorkforceState, ctx: TickContext): WorkforceState {
     .map((order, index) => ({ order, index }))
     .filter(
       ({ order }) =>
-        order.claimedBy === null && !order.contractor && order.spendAuth !== 'pending' && order.spendAuth !== 'rejected',
+        order.claimedBy === null &&
+        !order.contractor &&
+        order.spendAuth !== 'pending' &&
+        order.spendAuth !== 'rejected' &&
+        !order.partsBlocked, // Beta B3.4 (§4.4): a stock-0 repair stays queued until parts are back in stock
     )
     .sort((a, b) =>
       a.order.priorityBand !== b.order.priorityBand ? a.order.priorityBand - b.order.priorityBand : a.index - b.index,
@@ -685,6 +770,221 @@ function completionEvents(order: WorkOrder, ctx: TickContext): DomainEvent[] {
       // WorkOrderPayload['kind'] exhaustiveness.
       return [];
   }
+}
+
+// Beta B3.4 (§4.4) — the depot defaults BALANCE.parts specifies ("Migration
+// seeds EVERY site ... with { stock: orderBatch, pending: [], autoRestock:
+// false, restockThreshold: defaultRestockThreshold } so v1 saves don't
+// strand mid-repair jobs", task-B3.4-brief.md). FLAGGED DEVIATION: this task
+// applies that default LAZILY (every read/write goes through getDepot
+// below) rather than eagerly at migration time. Verified against
+// domain-module.ts (`migrations?: Record<number, (prev: unknown) =>
+// unknown>`) and save.ts's migrate() (`nextState[domain] =
+// migration(rawState[domain])`, called with ONLY that one domain's own raw
+// slice): a domain's migrations[1] has no access to any OTHER domain's raw
+// state, so "seed a PartsDepot for every site in the save's TOPOLOGY" is not
+// implementable from within workforce's own migration without widening the
+// shared migration signature and save.ts's call site — both outside this
+// task's Files list (workforce.ts/selectors/workforce.ts/ACTION_OWNER only),
+// and a change that would ripple into every other domain's already-shipped
+// migrations[1]. The lazy default achieves the identical OBSERVABLE
+// contract instead — "does not strand a mid-repair job" holds because
+// getDepot returns exactly these values for ANY site absent from
+// `state.parts`, migrated or brand-new — and is arguably more correct than
+// eager per-site seeding would have been anyway: a site created AFTER
+// migration (impossible in Beta's single-site scope, but not something this
+// function should assume) gets a working depot too, with no separate
+// "site created" seeding hook required.
+function defaultPartsDepot(ctx: TickContext): PartsDepot {
+  return { stock: ctx.balance.parts.orderBatch, pending: [], autoRestock: false, restockThreshold: ctx.balance.parts.defaultRestockThreshold };
+}
+
+function getDepot(state: WorkforceState, site: SiteId, ctx: TickContext): PartsDepot {
+  return state.parts[site] ?? defaultPartsDepot(ctx);
+}
+
+// Shared by the parts.order ACTION and the auto-restock tick step (below) —
+// the one place a dual-spend parts order is actually created, so "every
+// order emits exactly these two spendRequested events and starts tracked in
+// partsOrdersInFlight" is true by construction. `idSeed` must vary across
+// sibling calls made within the same tick (same ctx.rng-collision caveat as
+// makeId's own doc comment) — callers pass in enough of (tick, siteId, qty,
+// a running count) to guarantee that.
+function createPartsOrder(
+  state: WorkforceState,
+  siteId: SiteId,
+  qty: number,
+  ctx: TickContext,
+  idSeed: string,
+): { state: WorkforceState; events: DomainEvent[] } {
+  const repairsCents = qty * ctx.balance.parts.unitCostCents;
+  const freightCents = Math.round(qty * ctx.balance.parts.unitCostCents * ctx.balance.parts.freightFeeFraction);
+  const refId = makeId(ctx, 'parts-order', idSeed, (raw) => raw);
+
+  const inFlight: PartsOrderInFlight = {
+    siteId,
+    qty,
+    orderedAtTick: ctx.tick,
+    repairsOutcome: 'pending',
+    freightOutcome: 'pending',
+  };
+
+  const events: DomainEvent[] = [
+    { kind: 'economy.spendRequested', category: 'repairs', amountCents: repairsCents, refId },
+    { kind: 'economy.spendRequested', category: 'freight', amountCents: freightCents, refId },
+  ];
+
+  return {
+    state: { ...state, partsOrdersInFlight: { ...state.partsOrdersInFlight, [refId]: inFlight } },
+    events,
+  };
+}
+
+// task-B3.4-brief.md's recorded decision: "the order is created only when
+// BOTH spends authorize; reject either => no depot change, retry via
+// auto-restock next tick if enabled." FLAGGED DEVIATION (brief: "document
+// whatever the spendAuth machinery actually permits"): economy's
+// applyEvent(economy.spendRequested) is unconditional and immediate — an
+// authorized spend deducts cash and posts spendThisMonthCents in the SAME
+// call that emits spendAuthorized, with no refund/reversal event anywhere
+// in this codebase. So when repairs and freight resolve DIFFERENTLY (only
+// possible offline — online spend never rejects, economy.ts's own
+// `wouldBreach && ctx.isCatchUp` gate), the authorized half's cash is
+// already spent with nothing to show for it: true both-or-neither
+// atomicity would need a refund mechanism this task does not have license
+// to invent (no such event is in the brief's interfaces, and adding one
+// would need EVENT_OWNER/domain-events.ts changes outside this task's
+// Files list). What IS achieved, and what this function implements: the
+// DEPOT never reflects a half-authorized order (no phantom parts, no
+// phantom pending arrival) — only the ledger may show a small, rare,
+// documented leak.
+function applyPartsSpendResolution(
+  state: WorkforceState,
+  refId: string,
+  category: EnvelopeCategory,
+  outcome: 'authorized' | 'rejected',
+  ctx: TickContext,
+): WorkforceState {
+  const existing = state.partsOrdersInFlight[refId];
+  if (existing === undefined) return state;
+  if (category !== 'repairs' && category !== 'freight') return state; // defensive — parts orders only ever use these two
+
+  const updated: PartsOrderInFlight =
+    category === 'repairs' ? { ...existing, repairsOutcome: outcome } : { ...existing, freightOutcome: outcome };
+
+  if (updated.repairsOutcome === 'pending' || updated.freightOutcome === 'pending') {
+    // Still waiting on the other half — same tick, next event in this same
+    // settle() pass (see PartsOrderInFlight's own comment).
+    return { ...state, partsOrdersInFlight: { ...state.partsOrdersInFlight, [refId]: updated } };
+  }
+
+  // Both resolved — the tracking entry is settled either way.
+  const { [refId]: _settled, ...remaining } = state.partsOrdersInFlight;
+
+  if (updated.repairsOutcome === 'rejected' || updated.freightOutcome === 'rejected') {
+    return { ...state, partsOrdersInFlight: remaining };
+  }
+
+  const depot = getDepot(state, updated.siteId, ctx);
+  const nextDepot: PartsDepot = {
+    ...depot,
+    pending: [...depot.pending, { qty: updated.qty, arrivesAtTick: updated.orderedAtTick + ctx.balance.parts.freightTicks }],
+  };
+  logger.debug(
+    'workforce',
+    { siteId: String(updated.siteId), qty: String(updated.qty), arrivesAtTick: String(updated.orderedAtTick + ctx.balance.parts.freightTicks) },
+    'parts order authorized — freight in transit',
+    ctx.tick,
+  );
+  return { ...state, partsOrdersInFlight: remaining, parts: { ...state.parts, [updated.siteId]: nextDepot } };
+}
+
+// tickImpl step 0.2 (task-B3.4-brief.md): pending freight arrivals resolve
+// into stock — "arrival processed when ctx.tick >= arrivesAtTick" (per this
+// task's kickoff instructions, the SAME B1.1-precedent `>=` self-healing
+// convention assets.ts's processGenerationLaunches uses, NOT B3.3's
+// strict-inequality "+2" auto-escalation case: an arrivesAtTick is a
+// STATE-SCHEDULED tick computed exactly at order-authorization time, not a
+// derived "first tick some condition becomes newly true" boundary, so there
+// is no "+1 too early" strict-vs-inclusive subtlety to account for here —
+// nextScheduledEventTickImpl below reports `arrivesAtTick + 1` as the
+// candidate (same as assets.ts's `launch.atTick + 1`), and firing here uses
+// `>=` so a late-processed (or migrated-past-due) arrival still resolves
+// rather than being silently skipped forever.
+function processPartsArrivals(state: WorkforceState, ctx: TickContext): WorkforceState {
+  let changed = false;
+  const parts: Record<SiteId, PartsDepot> = { ...state.parts };
+  for (const [site, depot] of Object.entries(state.parts) as [SiteId, PartsDepot][]) {
+    const ready = depot.pending.filter((p) => ctx.tick >= p.arrivesAtTick);
+    if (ready.length === 0) continue;
+    const stillPending = depot.pending.filter((p) => ctx.tick < p.arrivesAtTick);
+    const arrivedQty = ready.reduce((sum, p) => sum + p.qty, 0);
+    parts[site] = { ...depot, stock: depot.stock + arrivedQty, pending: stillPending };
+    changed = true;
+    logger.debug('workforce', { siteId: String(site), qty: String(arrivedQty) }, 'parts arrived', ctx.tick);
+  }
+  return changed ? { ...state, parts } : state;
+}
+
+// tickImpl step 0.3 (task-B3.4-brief.md): "repair orders claimable requires
+// stock >= 1 ... WorkOrder gains partsBlocked: boolean, derived each tick."
+// Runs AFTER processPartsArrivals (so a stockout resolved by this SAME
+// tick's arrival immediately unblocks claiming this same tick, rather than
+// one tick late) and BEFORE claimJobs (so claimJobs' own claimable filter
+// can simply read the freshly-derived flag). Only 'repair'-kind, unclaimed,
+// non-contractor orders are ever gated — every other kind/state stays false
+// (contractor repairs ignore stock entirely, §4.4: "premium includes
+// parts").
+function recomputePartsBlocked(state: WorkforceState, ctx: TickContext): WorkforceState {
+  let queue: WorkOrder[] | null = null;
+  for (let i = 0; i < state.queue.length; i++) {
+    const order = state.queue[i];
+    if (!order) continue;
+    const shouldBeBlocked =
+      order.payload.kind === 'repair' &&
+      order.claimedBy === null &&
+      !order.contractor &&
+      getDepot(state, order.siteId, ctx).stock < 1;
+    if (order.partsBlocked === shouldBeBlocked) continue;
+    queue ??= [...state.queue];
+    queue[i] = { ...order, partsBlocked: shouldBeBlocked };
+  }
+  return queue ? { ...state, queue } : state;
+}
+
+// tickImpl step 3 (task-B3.4-brief.md, depth-1): "stock < threshold &&
+// autoRestock && no pending => emit the order ... at most one request per
+// tick." Runs AFTER the completion loop (tickImpl step 2), not before — this
+// tick's own parts consumption (a repair completing this same call) must be
+// visible to this check, or a threshold crossed by THIS tick's completion
+// would only be caught one tick late; since stock only ever changes via a
+// completion (which always has its own scheduled dueAtTick) or an arrival
+// (which always has its own scheduled arrivesAtTick+1), and both are
+// already-guaranteed tick() calls per nextScheduledEventTickImpl below,
+// running the check last within the SAME tick() call that just moved stock
+// means no separate "retry" scheduling signal is needed — a rejected order
+// simply leaves `pending` empty, so the identical condition re-fires
+// (naturally "retries") the very next time tick() runs, task-B3.4-brief.md's
+// "retry via auto-restock next tick if enabled." Only sites with an EXISTING
+// explicit depot entry ever qualify — a lazily-defaulted (absent) depot
+// always reads autoRestock: false (defaultPartsDepot), so
+// parts.setAutoRestock is what first materializes a site's real entry.
+// Sorted site order keeps this deterministic; returns after the FIRST
+// qualifying site (fleet-wide cap, same one-per-tick shape as
+// autoEscalateContractorStep).
+function autoRestockStep(state: WorkforceState, ctx: TickContext): { state: WorkforceState; events: DomainEvent[] } {
+  const siteIds = (Object.keys(state.parts) as SiteId[]).sort();
+  for (const site of siteIds) {
+    const depot = state.parts[site];
+    if (depot === undefined) continue;
+    if (!depot.autoRestock || depot.pending.length > 0 || depot.stock >= depot.restockThreshold) continue;
+
+    const idSeed = `${String(ctx.tick)}:${String(site)}:auto`;
+    const result = createPartsOrder(state, site, ctx.balance.parts.orderBatch, ctx, idSeed);
+    logger.debug('workforce', { siteId: String(site), stock: String(depot.stock) }, 'auto-restock ordered', ctx.tick);
+    return result; // one auto-restock request per tick, max
+  }
+  return { state, events: [] };
 }
 
 function applySpendResolution(state: WorkforceState, refId: string, outcome: 'authorized' | 'rejected'): WorkforceState {
@@ -815,8 +1115,16 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
     released = { ...requested, queue: releasedQueue };
   }
 
+  // 0.7. Parts arrivals + partsBlocked derivation (task-B3.4-brief.md,
+  // §4.4) — arrivals resolve into stock FIRST so a stockout this exact tick
+  // resolves immediately unblocks claiming this same tick (see
+  // processPartsArrivals/recomputePartsBlocked's own comments for why each
+  // ordering choice matters).
+  const arrived = processPartsArrivals(released, ctx);
+  const blocked = recomputePartsBlocked(arrived, ctx);
+
   // 1. Claim — unclaimed, unblocked jobs pick up idle staff.
-  let claimed = claimJobs(released, ctx);
+  let claimed = claimJobs(blocked, ctx);
 
   // 1.5. Auto-escalation (task-B3.3-brief.md, §4.4/§4.7) — runs AFTER
   // claiming, not before: an available in-house responder should still pick
@@ -839,6 +1147,10 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
   const stillQueued: WorkOrder[] = [];
   let queueChanged = false; // tracks whether stillQueued actually diverges from claimed.queue's contents
   let historyBySite: Record<SiteId, WorkOrderHistoryEntry[]> | null = null;
+  // Beta B3.4 (§4.4): "1 part consumed at completion" — a running
+  // site->depot overlay, mutated as each in-house repair completes below
+  // (mirrors historyBySite's own accumulate-then-flush-once shape).
+  let partsBySite: Record<SiteId, PartsDepot> | null = null;
 
   // Construction crew signal (task-B3.1-brief.md, arch §2.10 construction
   // row), folded into this same pass over claimed.queue rather than a
@@ -938,6 +1250,25 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
       ctx.tick,
     );
 
+    // Beta B3.4 (§4.4): "1 part consumed at completion" — in-house repairs
+    // only (contractor repairs consume NO site parts, "premium includes
+    // parts"). Clamped at 0 rather than allowed to go negative: claimJobs'
+    // partsBlocked gate only prevents NEW claims when stock is already at 0
+    // at claim time — several jobs already claimed in the SAME tick (or
+    // across ticks) can still complete against a stock count that dropped
+    // in between, and this is accepted as-designed (consumption happens at
+    // completion, not reserved at claim time), so a clamp is just a display/
+    // invariant safety net, not a gameplay rule.
+    if (completedOrder.payload.kind === 'repair' && !completedOrder.contractor) {
+      // Reads any earlier-in-this-SAME-loop overlay first (partsBySite), so
+      // two same-site repair completions within one tick() call both
+      // decrement from the correct running total, not both from the same
+      // stale claimed.parts snapshot.
+      const currentDepot = partsBySite?.[completedOrder.siteId] ?? getDepot(claimed, completedOrder.siteId, ctx);
+      partsBySite ??= {};
+      partsBySite[completedOrder.siteId] = { ...currentDepot, stock: Math.max(0, currentDepot.stock - 1) };
+    }
+
     // Skill growth (§4.1): the executor's jobsCompleted increments exactly
     // once per completed (non-construction) job; skill is recomputed from
     // the new total, but never DOWNGRADED (Math.max against the current
@@ -996,12 +1327,22 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
   if (historyBySite) {
     nextState = { ...nextState, history: { ...nextState.history, ...historyBySite } };
   }
+  if (partsBySite) {
+    nextState = { ...nextState, parts: { ...nextState.parts, ...partsBySite } };
+  }
 
   // Salary accrual is NOT emitted here (contract-deltas.md, T3.2 fix round):
   // economy posts lease + salary opex directly at day boundaries, reading
   // the staff roster via ctx.selectors.workforce — a plan double-count this
   // resolves. The 'salaries' envelope category stays informational (no
   // authorization path for salaries).
+
+  // 3. Auto-restock (task-B3.4-brief.md, §4.4, depth-1) — LAST, so this same
+  // tick's own parts consumption above is visible (see autoRestockStep's own
+  // comment for why ordering here matters for catch-up correctness).
+  const restocked = autoRestockStep(nextState, ctx);
+  nextState = restocked.state;
+  events.push(...restocked.events);
 
   return { state: nextState, events };
 }
@@ -1063,6 +1404,22 @@ function applyActionImpl(state: WorkforceState, action: WorkforceAction, ctx: Ti
         state: { ...state, contractorAutoEscalate: { ...state.contractorAutoEscalate, [action.category]: action.enabled } },
         events: [],
       };
+
+    case 'parts.order': {
+      if (action.qty <= 0) return { state, events: [] }; // same no-op convention as job.cancel's unknown-jobId
+      const idSeed = `${String(ctx.tick)}:${String(action.siteId)}:${String(action.qty)}:${String(Object.keys(state.partsOrdersInFlight).length)}`;
+      return createPartsOrder(state, action.siteId, action.qty, ctx, idSeed);
+    }
+
+    case 'parts.setAutoRestock': {
+      const depot = getDepot(state, action.siteId, ctx);
+      const nextDepot: PartsDepot = {
+        ...depot,
+        autoRestock: action.enabled,
+        restockThreshold: action.threshold ?? depot.restockThreshold,
+      };
+      return { state: { ...state, parts: { ...state.parts, [action.siteId]: nextDepot } }, events: [] };
+    }
   }
 }
 
@@ -1108,11 +1465,18 @@ function applyEventImpl(state: WorkforceState, event: DomainEvent, ctx: TickCont
       // MAX_SETTLE_DEPTH=2. workforce.tick() emits the deferred request instead.
       return enqueueOrder(state, payload, event.siteId, isAnchor ? 0 : 1, ctx, false);
     }
-    case 'economy.spendAuthorized':
-      return { state: applySpendResolution(state, event.refId, 'authorized'), events: [] };
+    case 'economy.spendAuthorized': {
+      // refId namespaces never collide (job ids: "job-…"; parts-order refIds:
+      // "parts-order-…", makeId's own purpose-prefix — see PartsOrderInFlight's
+      // comment) — each resolution function is a no-op if refId isn't its own,
+      // so routing an event through both unconditionally is safe.
+      const afterJob = applySpendResolution(state, event.refId, 'authorized');
+      return { state: applyPartsSpendResolution(afterJob, event.refId, event.category, 'authorized', ctx), events: [] };
+    }
     case 'economy.spendRejected': {
       logger.warn('workforce', { refId: event.refId }, 'spend rejected — job stays blocked', ctx.tick);
-      return { state: applySpendResolution(state, event.refId, 'rejected'), events: [] };
+      const afterJob = applySpendResolution(state, event.refId, 'rejected');
+      return { state: applyPartsSpendResolution(afterJob, event.refId, event.category, 'rejected', ctx), events: [] };
     }
     default:
       return { state, events: [] };
@@ -1181,6 +1545,23 @@ function nextScheduledEventTickImpl(state: WorkforceState): number | null {
     const escalationDueTick = order.spendRequestedAtTick + BALANCE.contractorAutoEscalateAfterTicks + 2;
     if (min === null || escalationDueTick < min) min = escalationDueTick;
   }
+
+  // Beta B3.4 (§4.4): pending freight arrivals — a STATE-SCHEDULED event
+  // (arrivesAtTick computed exactly at authorization time), so this uses
+  // the standard dueAtTick-style "+1" convention (per this task's kickoff
+  // instructions: NOT B3.3's strict-inequality "+2" case above, which exists
+  // only because that candidate is a derived "first tick some condition
+  // becomes newly true" boundary — an arrival has no such derivation, it
+  // fires on a plain `ctx.tick >= arrivesAtTick` self-healing check,
+  // processPartsArrivals above). Same `launch.atTick + 1` shape as
+  // assets.ts's processGenerationLaunches candidate.
+  for (const depot of Object.values(state.parts)) {
+    for (const pending of depot.pending) {
+      const candidate = pending.arrivesAtTick + 1;
+      if (min === null || candidate < min) min = candidate;
+    }
+  }
+
   return min;
 }
 
@@ -1263,6 +1644,8 @@ export const workforceRealModule: DomainModule<WorkforceState> = {
       case 'blueprint.stamp':
       case 'job.assignContractor':
       case 'contractor.setAutoEscalate':
+      case 'parts.order':
+      case 'parts.setAutoRestock':
         return applyActionImpl(state, action, ctx);
       default:
         return { state, events: [] };
@@ -1295,12 +1678,26 @@ export const workforceRealModule: DomainModule<WorkforceState> = {
   // chaining test constructs a save with no `workforce` key at all) —
   // treated the same as an already-empty staff map/queue rather than
   // throwing.
+  //
+  // B3.4's half (EXTENDS the same filler, per global-constraints.md's "B3.2
+  // + B3.3 + B3.4 (workforce — later tasks EXTEND the same filler)"): fills
+  // WorkOrder.partsBlocked false on every v1 queue entry (recomputed for
+  // real on this save's very next tick() call regardless, same "safe
+  // because immediately recomputed" reasoning as B3.1's dueAtTick default)
+  // and WorkforceState.parts/partsOrdersInFlight both `{}`. `parts: {}` is a
+  // FLAGGED DEVIATION from the brief's literal "seed EVERY site in the
+  // save's topology" — see getDepot's own comment above for the full
+  // writeup (short version: a domain's migrations[1] receives only its own
+  // raw slice, never another domain's, so eager per-site seeding from
+  // topology's site list is not implementable here; getDepot's lazy default
+  // makes an absent entry behave identically for every consumer, so "a v1
+  // save doesn't strand mid-repair jobs" still holds).
   migrations: {
     1: (prev: unknown): WorkforceState => {
       const v1 = prev as
         | {
             staff?: Record<string, Omit<StaffMember, 'jobsCompleted'>>;
-            queue?: Omit<WorkOrder, 'contractor'>[];
+            queue?: Omit<WorkOrder, 'contractor' | 'partsBlocked'>[];
             history?: WorkforceState['history'];
             blueprints?: WorkforceState['blueprints'];
           }
@@ -1309,13 +1706,15 @@ export const workforceRealModule: DomainModule<WorkforceState> = {
       for (const [id, member] of Object.entries(v1?.staff ?? {})) {
         staff[id] = { ...member, jobsCompleted: 0 };
       }
-      const queue: WorkOrder[] = (v1?.queue ?? []).map((order) => ({ ...order, contractor: false }));
+      const queue: WorkOrder[] = (v1?.queue ?? []).map((order) => ({ ...order, contractor: false, partsBlocked: false }));
       return {
         staff,
         queue,
         history: v1?.history ?? {},
         blueprints: v1?.blueprints ?? [],
         contractorAutoEscalate: allFalseAutoEscalate(),
+        parts: {},
+        partsOrdersInFlight: {},
       };
     },
   },

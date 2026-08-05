@@ -157,6 +157,8 @@ describe('retention pruning on deserialize', () => {
       queue: [],
       blueprints: [],
       contractorAutoEscalate: { repairs: false, maintenance: false, freight: false, contractors: false, capex: false, salaries: false },
+      parts: {},
+      partsOrdersInFlight: {},
       history: {
         [SITE]: Array.from({ length: 260 }, (_, i) => ({
           jobId: jobId(`job-${String(i)}`),

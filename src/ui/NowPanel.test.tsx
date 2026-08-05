@@ -30,6 +30,7 @@ function blockedJob(overrides: Partial<WorkOrder> = {}): WorkOrder {
     dueAtTick: null,
     spendRequestedAtTick: null,
     contractor: false,
+    partsBlocked: false,
     ...overrides,
   };
 }
