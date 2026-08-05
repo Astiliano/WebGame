@@ -11,12 +11,13 @@
 // contract.assign — "RoomScene's hit-test provides the target."
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
 import { BALANCE } from '@core/balance';
+import { usedComputeSlotsOnRack } from '@core/domains/contracts';
 import type { ActiveContract, Offer } from '@core/domains/contracts';
-import type { ContractId, OfferId, RackId, RoomId } from '@core/ids';
+import type { ContractId, OfferId, RackId, RoomId, SiteId } from '@core/ids';
 import { rackId } from '@core/ids';
 import { selectorBag } from '@core/selectors';
-import { selectOnlineRacksInRoom } from '@core/selectors/assets';
-import { selectBoardOffers } from '@core/selectors/contracts';
+import { selectOnlineRacksAtSiteByTier, selectOnlineRacksInRoom } from '@core/selectors/assets';
+import { selectAnchorOffer, selectAnchorRenewalEligible, selectAssignmentSuggestion, selectBoardOffers } from '@core/selectors/contracts';
 import { selectAllSiteIds } from '@core/selectors/topology';
 import { selectPowerVisible } from '@core/selectors/verdigris';
 import type { GameState } from '@core/types';
@@ -38,6 +39,29 @@ interface ContractBoardData {
   rackLabels: Record<RackId, string>;
   currentTick: number;
   powerVisible: boolean;
+  // --- Beta B6.4 additions (task-B6.4-brief.md) ---
+  siteId: SiteId | null;
+  // The site's currently-surfaced anchor board offer (selectAnchorOffer),
+  // or null — never included in `offers` above (filtered out there), since
+  // its Accept-style row belongs to the dedicated anchor card, not the
+  // regular list (contract.accept itself no-ops on an anchor offer).
+  anchorOffer: Offer | null;
+  // "Dedicated-capable" racks (online, at the anchor offer's requiredTier,
+  // currently carrying 0 assigned compute slots) at this site — the exact
+  // same predicate domains/contracts.ts's own dedicatedCapableRackCount
+  // checks for eligibility. The first 2 (sorted, deterministic) are what
+  // anchor.sign actually commits; fewer than 2 here (a legal state can
+  // change between the offer surfacing and the player clicking) disables
+  // both variant buttons, same defensive re-check pattern as
+  // MonitoringPanel's canBuyX.
+  anchorDedicatedRackIds: RackId[];
+  // anchor.renew's own gate (selectAnchorRenewalEligible), per active
+  // contract id — only ever true for a signed anchor contract.
+  renewalEligible: Record<ContractId, boolean>;
+  // selectAssignmentSuggestion's answer per active contract id (null for
+  // any contract it isn't eligible for — already placed, cancelled, or an
+  // anchor — same as that selector's own eligibility gate).
+  assignmentSuggestions: Record<ContractId, RackId | null>;
 }
 
 function byContractId(a: ActiveContract, b: ActiveContract): number {
@@ -47,13 +71,43 @@ function byContractId(a: ActiveContract, b: ActiveContract): number {
 function selectContractBoardData(s: GameState, roomId: RoomId): ContractBoardData {
   const activeSiteId = selectAllSiteIds(s)[0] ?? null;
   const onlineRackIds = selectOnlineRacksInRoom(s, roomId);
+  const activeContracts = Object.values(s.contracts.active).sort(byContractId);
+
+  const anchorOffer = activeSiteId !== null ? selectAnchorOffer(s, activeSiteId) : null;
+  const anchorDedicatedRackIds =
+    anchorOffer !== null && activeSiteId !== null
+      ? selectOnlineRacksAtSiteByTier(s, activeSiteId, anchorOffer.requiredTier).filter((id) => usedComputeSlotsOnRack(s.contracts, id) === 0)
+      : [];
+
+  const renewalEligible: Record<ContractId, boolean> = {};
+  const assignmentSuggestions: Record<ContractId, RackId | null> = {};
+  for (const contract of activeContracts) {
+    renewalEligible[contract.id] = selectAnchorRenewalEligible(s, contract.id);
+    assignmentSuggestions[contract.id] = selectAssignmentSuggestion(s, contract.id);
+  }
+
+  // rackLabels covers every online rack in THIS room (the assign/migrate
+  // select's own option list) plus any suggested rack outside it —
+  // selectAssignmentSuggestion ranks over the WHOLE fleet (selectAllRackIds),
+  // not just this room, so the suggestion chip needs its own label even for
+  // a rack this room's select never lists.
+  const rackLabels: Record<RackId, string> = Object.fromEntries(onlineRackIds.map((id) => [id, rackLabel(s, id)]));
+  for (const suggestedRackId of Object.values(assignmentSuggestions)) {
+    if (suggestedRackId !== null && !(suggestedRackId in rackLabels)) rackLabels[suggestedRackId] = rackLabel(s, suggestedRackId);
+  }
+
   return {
-    offers: selectBoardOffers(s),
-    activeContracts: Object.values(s.contracts.active).sort(byContractId),
+    offers: selectBoardOffers(s).filter((offer) => !offer.anchor),
+    activeContracts,
     onlineRackIds,
-    rackLabels: Object.fromEntries(onlineRackIds.map((id) => [id, rackLabel(s, id)])),
+    rackLabels,
     currentTick: s.meta.tick,
     powerVisible: activeSiteId === null ? false : selectPowerVisible(s, activeSiteId),
+    siteId: activeSiteId,
+    anchorOffer,
+    anchorDedicatedRackIds,
+    renewalEligible,
+    assignmentSuggestions,
   };
 }
 
@@ -107,8 +161,56 @@ export function ContractBoard({ roomId }: { roomId: RoomId }) {
     };
   }, [data.activeContracts, roomId, store]);
 
+  // Beta B6.4 (§5.1): both variants dispatch anchor.sign with the same
+  // (siteId, rackIds) pair the button was rendered with — only `variant`
+  // differs. Re-checks siteId/rackIds availability at click time (not just
+  // via the button's `disabled` attribute) — same defensive precedent as
+  // MonitoringPanel's buyEv2/buySignals, since a synthetic dispatch bypasses
+  // the native disabled check.
+  const signAnchor = (variant: 'premium' | 'standard') => (): void => {
+    const [rackA, rackB] = data.anchorDedicatedRackIds;
+    if (data.siteId === null || rackA === undefined || rackB === undefined) return;
+    store.dispatch({ kind: 'anchor.sign', siteId: data.siteId, variant, rackIds: [rackA, rackB] });
+  };
+
+  const renewAnchor = (contractId: ContractId) => (): void => {
+    store.dispatch({ kind: 'anchor.renew', contractId });
+  };
+
   return (
     <section class="vg-contract-board" aria-label="Contract board">
+      {data.anchorOffer && (
+        <div class="vg-anchor-offer-card" data-testid={`anchor-offer-${data.anchorOffer.id}`}>
+          <h2>Anchor Contract Available</h2>
+          <span>{offerLabel(data.anchorOffer)}</span>
+          <span class="vg-mono" data-testid={`anchor-offer-expiry-${data.anchorOffer.id}`}>
+            {durationFmt(data.anchorOffer.expiresAtTick - data.currentTick)} left
+          </span>
+          <div class="vg-anchor-variant-buttons">
+            <button
+              type="button"
+              class="vg-btn vg-btn-primary"
+              data-testid="anchor-sign-premium"
+              disabled={data.anchorDedicatedRackIds.length < 2}
+              onClick={signAnchor('premium')}
+              onKeyDown={onActivateKey(signAnchor('premium'))}
+            >
+              Premium
+            </button>
+            <button
+              type="button"
+              class="vg-btn"
+              data-testid="anchor-sign-standard"
+              disabled={data.anchorDedicatedRackIds.length < 2}
+              onClick={signAnchor('standard')}
+              onKeyDown={onActivateKey(signAnchor('standard'))}
+            >
+              Standard
+            </button>
+          </div>
+        </div>
+      )}
+
       <h2>Board Offers</h2>
       {data.offers.length === 0 ? (
         <p class="vg-empty-state">No offers on the board right now — check back soon.</p>
@@ -164,6 +266,7 @@ export function ContractBoard({ roomId }: { roomId: RoomId }) {
             const action: SceneAction = isPlaced ? 'migrate' : 'assign';
             const label = isPlaced ? 'Migrate' : 'Assign';
             const selectedRack = selectedRackByContract[contract.id] ?? data.onlineRackIds[0] ?? null;
+            const suggestedRackId = data.assignmentSuggestions[contract.id] ?? null;
 
             const assignToSelectedRack = () => {
               if (selectedRack === null) return;
@@ -181,6 +284,22 @@ export function ContractBoard({ roomId }: { roomId: RoomId }) {
                 }}
               >
                 <span>{contractLabel(contract, index + 1)}</span>
+                {!isPlaced && suggestedRackId !== null && (
+                  <span class="vg-mono vg-suggestion-chip" data-testid={`assignment-suggestion-${contract.id}`}>
+                    Suggested: {data.rackLabels[suggestedRackId] ?? 'Rack'}
+                  </span>
+                )}
+                {data.renewalEligible[contract.id] && (
+                  <button
+                    type="button"
+                    class="vg-btn vg-btn-primary"
+                    data-testid={`anchor-renew-${contract.id}`}
+                    onClick={renewAnchor(contract.id)}
+                    onKeyDown={onActivateKey(renewAnchor(contract.id))}
+                  >
+                    Renew
+                  </button>
+                )}
                 {data.onlineRackIds.length > 0 && selectedRack !== null && (
                   <>
                     <select

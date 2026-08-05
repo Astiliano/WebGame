@@ -308,19 +308,34 @@ function siteOfContract(state: ContractsState, ctx: TickContext, contract: Activ
 // call site's comment. Defaults to AC1 (the lowest tier) for a placement
 // whose rack can't be resolved, so a missing rack can never inflate
 // eligibility.
-function weakestPairTier(state: ContractsState, ctx: TickContext, contract: ActiveContract): HardwareTier {
+//
+// `getRack` is supplied by each caller (ctx.selectors.assets.selectRack
+// bound to ctx.prevState from applyAction's 'anchor.renew' case; plain
+// selectRack from selectors/contracts.ts's selectAnchorRenewalEligible,
+// Beta B6.4) rather than baking in a TickContext directly — same
+// shared-pure-helper-via-callback precedent as selectBestRackForContract
+// above, so the UI's read-only renewal-eligibility check and the reducer's
+// real gate can never drift apart. Exported for that reuse.
+export function weakestPairTier(
+  contract: ActiveContract,
+  placements: Readonly<Record<PlacementId, Placement>>,
+  getRack: (rackId: RackId) => { tier: HardwareTier } | null,
+): HardwareTier {
   if (contract.placements.length === 0) return 'AC1';
   let weakest: HardwareTier = 'L1';
   for (const pid of contract.placements) {
-    const placement = state.placements[pid];
-    const rack = placement ? ctx.selectors.assets.selectRack(ctx.prevState, placement.rackId) : null;
+    const placement = placements[pid];
+    const rack = placement ? getRack(placement.rackId) : null;
     const tier = rack?.tier ?? 'AC1';
     if (TIER_ORDER[tier] < TIER_ORDER[weakest]) weakest = tier;
   }
   return weakest;
 }
 
-function anchorEligibleStars(pairTier: HardwareTier): 3 | 4 | 5 {
+// Exported (Beta B6.4) so selectAnchorRenewalEligible (selectors/
+// contracts.ts) applies the EXACT same star-eligibility-by-tier mapping the
+// reducer's own 'anchor.renew' case uses, rather than re-deriving it.
+export function anchorEligibleStars(pairTier: HardwareTier): 3 | 4 | 5 {
   if (pairTier === 'L1') return 5;
   if (pairTier === 'G2') return 4;
   return 3;
@@ -1185,7 +1200,7 @@ export const contractsRealModule: DomainModule<ContractsState> = {
         // later hardware-generation launch), whereas renewal gating is
         // explicitly about whether the player has since upgraded the pair's
         // actual hardware. Weakest-link across both placements' live racks.
-        const pairTier = weakestPairTier(state, ctx, contract);
+        const pairTier = weakestPairTier(contract, state.placements, (rid) => ctx.selectors.assets.selectRack(ctx.prevState, rid));
         const eligible = anchorEligibleStars(pairTier);
         const target = Math.min(liveStars, eligible) as 3 | 4 | 5;
 

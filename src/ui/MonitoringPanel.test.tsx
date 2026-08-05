@@ -61,12 +61,12 @@ describe('MonitoringPanel — tier status display', () => {
 });
 
 describe('MonitoringPanel — purchase buttons', () => {
-  it('labels the two buttons with the exact BALANCE prices, and renders no Orchestration button (alpha-unreachable, arch §6)', () => {
+  it('labels all three buttons with the exact BALANCE prices (Beta B6.4: Orchestration is now real, not alpha-unreachable)', () => {
     createStore(stateWithTier(0));
     render(<MonitoringPanel activeSiteId={SITE} />);
     expect(screen.getByTestId('buy-ev2').textContent).toContain('$6,000');
     expect(screen.getByTestId('buy-signals').textContent).toContain('$18,000');
-    expect(screen.queryByTestId('buy-orchestration')).toBeNull();
+    expect(screen.getByTestId('buy-orchestration').textContent).toContain('$45,000');
   });
 
   it('Buy EV2 is enabled at tier 0 with enough cash, and dispatches verdigris.purchaseTier {siteId, tier: 1}', () => {
@@ -176,6 +176,138 @@ describe('MonitoringPanel — purchase buttons', () => {
 
     expect(store.getState().verdigris.perSite[SITE]?.tier).toBe(1);
     expect(store.getState().economy.cashCents).toBe(cashBefore - BALANCE.verdigrisTierCents.ev2);
+  });
+});
+
+describe('MonitoringPanel — Buy Orchestration (Beta B6.4)', () => {
+  it('is disabled at tier 0 and tier 1, even with enough cash for tier 2', () => {
+    createStore(stateWithTier(0));
+    render(<MonitoringPanel activeSiteId={SITE} />);
+    expect(screen.getByTestId('buy-orchestration').hasAttribute('disabled')).toBe(true);
+
+    cleanup();
+    createStore(stateWithTier(1));
+    render(<MonitoringPanel activeSiteId={SITE} />);
+    expect(screen.getByTestId('buy-orchestration').hasAttribute('disabled')).toBe(true);
+  });
+
+  it('is enabled at tier 2 with enough cash, and dispatches verdigris.purchaseTier {siteId, tier: 3}', () => {
+    const store = createStore(stateWithTier(2));
+    render(<MonitoringPanel activeSiteId={SITE} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    const button = screen.getByTestId('buy-orchestration');
+    expect(button.hasAttribute('disabled')).toBe(false);
+
+    fireEvent.click(button);
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'verdigris.purchaseTier', siteId: SITE, tier: 3 });
+  });
+
+  it('dispatches on both Enter and Space (keyboard-reachable)', () => {
+    for (const key of ['Enter', ' ']) {
+      const store = createStore(stateWithTier(2));
+      render(<MonitoringPanel activeSiteId={SITE} />);
+      const dispatchSpy = vi.spyOn(store, 'dispatch');
+      const button = screen.getByTestId('buy-orchestration');
+
+      button.focus();
+      fireEvent.keyDown(button, { key });
+
+      expect(dispatchSpy).toHaveBeenCalledTimes(1);
+      expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'verdigris.purchaseTier', siteId: SITE, tier: 3 });
+      cleanup();
+    }
+  });
+
+  it('is disabled when cash < BALANCE.verdigrisTierCents.orchestration', () => {
+    const state = stateWithTier(2, { economy: { ...buildTestState().economy, cashCents: BALANCE.verdigrisTierCents.orchestration - 1 } });
+    const store = createStore(state);
+    render(<MonitoringPanel activeSiteId={SITE} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    const button = screen.getByTestId('buy-orchestration');
+    expect(button.hasAttribute('disabled')).toBe(true);
+
+    fireEvent.click(button);
+    expect(dispatchSpy).not.toHaveBeenCalled();
+  });
+
+  it('is enabled at exactly the price (>= not >)', () => {
+    const state = stateWithTier(2, { economy: { ...buildTestState().economy, cashCents: BALANCE.verdigrisTierCents.orchestration } });
+    createStore(state);
+    render(<MonitoringPanel activeSiteId={SITE} />);
+    expect(screen.getByTestId('buy-orchestration').hasAttribute('disabled')).toBe(false);
+  });
+
+  it('is disabled once tier is already 3 (already purchased)', () => {
+    createStore(stateWithTier(3));
+    render(<MonitoringPanel activeSiteId={SITE} />);
+    expect(screen.getByTestId('buy-orchestration').hasAttribute('disabled')).toBe(true);
+  });
+});
+
+describe('MonitoringPanel — tier-3 automation toggles (Beta B6.4)', () => {
+  it('renders no automation section below tier 3', () => {
+    createStore(stateWithTier(2));
+    render(<MonitoringPanel activeSiteId={SITE} />);
+    expect(screen.queryByTestId('toggle-parts-auto-restock')).toBeNull();
+    expect(screen.queryByTestId('toggle-contractor-escalate-repairs')).toBeNull();
+  });
+
+  it('at tier 3, reflects current parts auto-restock state and dispatches parts.setAutoRestock on toggle', () => {
+    const base = buildTestState();
+    const store = createStore({
+      ...stateWithTier(3),
+      workforce: { ...base.workforce, parts: { [SITE]: { stock: 10, pending: [], autoRestock: false, restockThreshold: 5 } } },
+    });
+    render(<MonitoringPanel activeSiteId={SITE} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    const toggle = screen.getByTestId('toggle-parts-auto-restock');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+
+    fireEvent.click(toggle);
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'parts.setAutoRestock', siteId: SITE, enabled: true });
+  });
+
+  it('reflects an already-enabled parts auto-restock, and dispatches enabled:false on toggle', () => {
+    const base = buildTestState();
+    const store = createStore({
+      ...stateWithTier(3),
+      workforce: { ...base.workforce, parts: { [SITE]: { stock: 10, pending: [], autoRestock: true, restockThreshold: 5 } } },
+    });
+    render(<MonitoringPanel activeSiteId={SITE} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    const toggle = screen.getByTestId('toggle-parts-auto-restock');
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.click(toggle);
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'parts.setAutoRestock', siteId: SITE, enabled: false });
+  });
+
+  it('at tier 3, reflects current contractor auto-escalate state per category and dispatches contractor.setAutoEscalate on toggle', () => {
+    const base = buildTestState();
+    const store = createStore({
+      ...stateWithTier(3),
+      workforce: {
+        ...base.workforce,
+        contractorAutoEscalate: { ...base.workforce.contractorAutoEscalate, repairs: true },
+      },
+    });
+    render(<MonitoringPanel activeSiteId={SITE} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    const repairsToggle = screen.getByTestId('toggle-contractor-escalate-repairs');
+    expect(repairsToggle.getAttribute('aria-pressed')).toBe('true');
+    const maintenanceToggle = screen.getByTestId('toggle-contractor-escalate-maintenance');
+    expect(maintenanceToggle.getAttribute('aria-pressed')).toBe('false');
+
+    fireEvent.click(repairsToggle);
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'contractor.setAutoEscalate', category: 'repairs', enabled: false });
+
+    fireEvent.click(maintenanceToggle);
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'contractor.setAutoEscalate', category: 'maintenance', enabled: true });
   });
 });
 

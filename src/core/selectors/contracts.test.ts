@@ -5,8 +5,11 @@
 import { describe, expect, test } from 'vitest';
 import { BALANCE } from '@core/balance';
 import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
-import { contractId, offerId, placementId, rackId, siteId } from '@core/ids';
+import { contractId, offerId, placementId, rackId, roomId, rowId, siteId, slotId } from '@core/ids';
 import type { ActiveContract, Placement } from '@core/domains/contracts';
+import { generateAnchorOffer } from '@core/domains/contracts';
+import type { Rack } from '@core/domains/assets';
+import type { HardwareTier } from '@core/domain-types';
 import type { GameState } from '@core/types';
 import {
   CONTRACTS_FIXTURE_NOW_TICK,
@@ -26,6 +29,7 @@ import {
   selectActiveContracts,
   selectActivePlacements,
   selectAnchorRackIds,
+  selectAnchorRenewalEligible,
   selectBoardOffers,
   selectIsSLAHealthy,
   selectPlacementDrawMW,
@@ -384,6 +388,113 @@ describe('selectBoardOffers', () => {
     expect(offers.map((o) => o.expiresAtTick)).toEqual([...offers.map((o) => o.expiresAtTick)].sort((a, b) => a - b));
     expect(offers.map((o) => o.archetype)).toEqual(['inference', 'inference', 'batch', 'inference']);
     expect(offers.map((o) => o.workloadClass)).toEqual(['cpu', 'cpu', 'gpu', 'gpu']);
+  });
+});
+
+describe('selectAnchorRenewalEligible (Beta B6.4: anchor.renew\'s own gate, exposed read-only)', () => {
+  const SITE = siteId('site-anchor-renewal-test');
+  const RACK_A = rackId('rack-anchor-renewal-a');
+  const RACK_B = rackId('rack-anchor-renewal-b');
+  const SLOT_A = slotId('slot-anchor-renewal-a');
+  const SLOT_B = slotId('slot-anchor-renewal-b');
+  const ROW = rowId('row-anchor-renewal-test');
+  const ROOM = roomId('room-anchor-renewal-test');
+  const CONTRACT = contractId('contract-anchor-renewal-test');
+  const PLACEMENT_A = placementId('placement-anchor-renewal-a');
+  const PLACEMENT_B = placementId('placement-anchor-renewal-b');
+
+  function rackAtTier(id: typeof RACK_A, tier: HardwareTier, slot: typeof SLOT_A): Rack {
+    return {
+      id,
+      tier,
+      condition: 100,
+      ageTicks: 0,
+      purchaseCents: 0,
+      purchasedAtTick: 0,
+      location: { kind: 'slot', slotId: slot },
+      online: true,
+      scheduledFailure: null,
+      history: [],
+    };
+  }
+
+  function stateFor(opts: { anchorBonusStars: 3 | 4 | 5; pairTier: HardwareTier; repPoints: number }): GameState {
+    const offer = generateAnchorOffer(SITE, opts.pairTier, 0);
+    const contract: ActiveContract = {
+      id: CONTRACT,
+      offer: { ...offer, id: offerId('offer-anchor-renewal-signed') },
+      acceptedAtTick: 0,
+      placements: [PLACEMENT_A, PLACEMENT_B],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: 'premium',
+      anchorBonusStars: opts.anchorBonusStars,
+      anchorSignedTier: opts.pairTier,
+    };
+
+    return {
+      ...stubOnlyState,
+      topology: {
+        ...stubOnlyState.topology,
+        sites: { [SITE]: { id: SITE, name: 'Anchor Renewal Test Site', feedCapacityMW: 30, feedUpgradesPurchased: 0 } },
+        rooms: {
+          [ROOM]: {
+            id: ROOM,
+            siteId: SITE,
+            acquisition: 'leased',
+            leasePerDayCents: 0,
+            floorPositions: 10,
+            status: 'active',
+            openedAtTick: 0,
+            isStarterRoom: true,
+            facilityFeedCapacityMW: 6,
+          },
+        },
+        rows: { [ROW]: { id: ROW, roomId: ROOM, floorPosition: 1, breakerLimitMW: 13, breakerUpgrade: 'none', energized: true } },
+        slots: {
+          [SLOT_A]: { id: SLOT_A, rowId: ROW, rackId: RACK_A },
+          [SLOT_B]: { id: SLOT_B, rowId: ROW, rackId: RACK_B },
+        },
+      },
+      assets: {
+        ...stubOnlyState.assets,
+        racks: {
+          [RACK_A]: rackAtTier(RACK_A, opts.pairTier, SLOT_A),
+          [RACK_B]: rackAtTier(RACK_B, opts.pairTier, SLOT_B),
+        },
+      },
+      contracts: {
+        ...stubOnlyState.contracts,
+        active: { [contract.id]: contract },
+        placements: {
+          [PLACEMENT_A]: { id: PLACEMENT_A, contractId: contract.id, rackId: RACK_A, suspended: false, suspendedReason: null },
+          [PLACEMENT_B]: { id: PLACEMENT_B, contractId: contract.id, rackId: RACK_B, suspended: false, suspendedReason: null },
+        },
+        repPoints: { [SITE]: opts.repPoints },
+        anchorSlot: { [SITE]: contract.id },
+      },
+    };
+  }
+
+  test('true when live rep exceeds the stored bonus stars AND the pair tier qualifies for a higher step (3★ -> 4★, G2 pair)', () => {
+    expect(selectAnchorRenewalEligible(stateFor({ anchorBonusStars: 3, pairTier: 'G2', repPoints: 130 }), CONTRACT)).toBe(true);
+  });
+
+  test('false when live rep has not exceeded the stored bonus stars, even though the pair tier would qualify', () => {
+    expect(selectAnchorRenewalEligible(stateFor({ anchorBonusStars: 3, pairTier: 'G2', repPoints: 55 }), CONTRACT)).toBe(false);
+  });
+
+  test('false when the pair tier does not qualify for a higher step, even though live rep is high enough', () => {
+    expect(selectAnchorRenewalEligible(stateFor({ anchorBonusStars: 3, pairTier: 'G1', repPoints: 130 }), CONTRACT)).toBe(false);
+  });
+
+  test('false for a non-anchor contract', () => {
+    expect(selectAnchorRenewalEligible(fixtureState, CONTRACT_ID_CPU_INFERENCE_1)).toBe(false);
+  });
+
+  test('false for an unknown contractId', () => {
+    expect(selectAnchorRenewalEligible(fixtureState, contractId('does-not-exist'))).toBe(false);
   });
 });
 

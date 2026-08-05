@@ -13,6 +13,7 @@
 // to target; only visible copy is graded here.
 import { describe, expect, it } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/preact';
+import { generateAnchorOffer } from '@core/domains/contracts';
 import { SITE_PDX_1 } from '@core/domains/__fixtures__/topology.realistic';
 import { FIXTURE_JOB_INSTALL_ID, FIXTURE_JOB_REPAIR_PENDING_ID, FIXTURE_SITE_ID } from '@core/domains/__fixtures__/workforce.realistic';
 import { gameStateMidgame } from '@core/fixtures/gameState.midgame';
@@ -287,5 +288,46 @@ describe('no-machine-IDs gate', () => {
     expect(screen.getByTestId('parts-stockout-item')).toBeTruthy(); // precondition: the item actually rendered
     const nowPanel = screen.getByTestId('now-panel-slot');
     expect(nowPanel.textContent).not.toMatch(MACHINE_ID_PATTERN);
+  });
+
+  // Beta B6.4 (task-B6.4-brief.md): ContractBoard's new anchor offer card —
+  // real Offer copy (offerLabel/durationFmt, same functions the regular
+  // board rows already use), never a raw offer/rack id.
+  it('the anchor offer card shows no machine ids', () => {
+    const offer = generateAnchorOffer(SITE_PDX_1, 'G1', gameStateMidgame.meta.tick);
+    const withAnchorOffer: GameState = {
+      ...gameStateMidgame,
+      contracts: {
+        ...gameStateMidgame.contracts,
+        board: { ...gameStateMidgame.contracts.board, [offer.id]: offer },
+        anchorOfferState: { ...gameStateMidgame.contracts.anchorOfferState, [SITE_PDX_1]: { eligibleSinceTick: 0, offeredAtTick: gameStateMidgame.meta.tick } },
+      },
+    };
+    createStore(withAnchorOffer);
+    const { container } = render(<App />);
+
+    expect(screen.getByTestId(`anchor-offer-${offer.id}`)).toBeTruthy(); // precondition: the card actually rendered
+    expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
+  });
+
+  // Beta B6.4: MonitoringPanel's tier-3 automation toggles — real
+  // envelopeCategoryLabel copy for every contractor-escalate row, never the
+  // raw EnvelopeCategory string leaking (they happen to already read as
+  // plain English words, but this is graded the same as every other panel).
+  it('the tier-3 automation toggles show no machine ids, with parts auto-restock and one contractor category both enabled', () => {
+    const withOrchestration: GameState = {
+      ...gameStateMidgame,
+      verdigris: { ...gameStateMidgame.verdigris, perSite: { ...gameStateMidgame.verdigris.perSite, [SITE_PDX_1]: { tier: 3, trial: null } } },
+      workforce: {
+        ...gameStateMidgame.workforce,
+        parts: { ...gameStateMidgame.workforce.parts, [FIXTURE_SITE_ID]: { stock: 10, pending: [], autoRestock: true, restockThreshold: 5 } },
+        contractorAutoEscalate: { ...gameStateMidgame.workforce.contractorAutoEscalate, repairs: true },
+      },
+    };
+    createStore(withOrchestration);
+    const { container } = render(<App />);
+
+    expect(screen.getByTestId('toggle-parts-auto-restock')).toBeTruthy(); // precondition: the toggles section actually rendered
+    expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
   });
 });

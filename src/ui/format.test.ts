@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { COOLING_UNIT_1, RACK_AC1_1, RACK_AC1_2 } from '@core/domains/__fixtures__/assets.realistic';
 import { CONTRACT_ID_CPU_INFERENCE_1, contractsRealisticState } from '@core/domains/__fixtures__/contracts.realistic';
 import { ROOM_PDX_1_STARTER, ROW_PDX_1_1, ROW_PDX_1_3 } from '@core/domains/__fixtures__/topology.realistic';
-import { rackId, roomId, slotId } from '@core/ids';
+import { rackId, roomId, slotId, staffId } from '@core/ids';
 import { gameStateMidgame } from '@core/fixtures/gameState.midgame';
 import type { GameState } from '@core/types';
 import {
@@ -40,6 +40,7 @@ import {
   toolEffectCopy,
   toolLabel,
   unacknowledgedIncidentsCopy,
+  workOrderClaimantLabel,
   workOrderCopy,
   workOrderKindLabel,
 } from './format';
@@ -238,6 +239,20 @@ describe('workOrder copy', () => {
     expect(workOrderCopy({ payload: { kind: 'repair', targetAssetId: RACK_AC1_1, costCents: 80_000 }, spendAuth: 'pending' })).toBe(
       'Repair — Awaiting authorization',
     );
+  });
+});
+
+describe('workOrderClaimantLabel', () => {
+  it('reads "Contractor" for a contractor job, regardless of claimedBy/role', () => {
+    expect(workOrderClaimantLabel({ claimedBy: null, contractor: true }, null)).toBe('Contractor');
+  });
+
+  it('reads "Unclaimed" for an in-house job with no claimant', () => {
+    expect(workOrderClaimantLabel({ claimedBy: null, contractor: false }, null)).toBe('Unclaimed');
+  });
+
+  it("reads the claimant's role label for a claimed in-house job", () => {
+    expect(workOrderClaimantLabel({ claimedBy: staffId('staff-technician-1'), contractor: false }, 'technician')).toBe('Technician');
   });
 });
 

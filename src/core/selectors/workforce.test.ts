@@ -19,6 +19,7 @@ import {
   selectBlockedJobs,
   selectContractorPolicy,
   selectFounder,
+  selectPartsAutoRestock,
   selectPartsStock,
   selectPendingPartsOrders,
   selectPmBonusForSite,
@@ -255,6 +256,20 @@ describe('selectPartsStock / selectPendingPartsOrders (task-B3.4-brief.md, §4.4
   });
 });
 
+describe('selectPartsAutoRestock (task-B6.4-brief.md, §4.4)', () => {
+  test('reads the explicit depot entry when one exists', () => {
+    const state: GameState = {
+      ...fixtureState,
+      workforce: { ...workforceRealisticFixture, parts: { [FIXTURE_SITE_ID]: { stock: 7, pending: [], autoRestock: true, restockThreshold: 2 } } },
+    };
+    expect(selectPartsAutoRestock(state, FIXTURE_SITE_ID)).toBe(true);
+  });
+
+  test('lazily defaults to false for a site with no explicit depot entry (matches defaultPartsDepot)', () => {
+    expect(selectPartsAutoRestock(fixtureState, FIXTURE_SITE_ID)).toBe(false);
+  });
+});
+
 describe('selectors never mutate state (freeze test)', () => {
   test('every workforce selector runs clean against a deep-frozen GameState', () => {
     const frozenState = deepFreeze({ ...stubOnlyState, workforce: structuredClone(workforceRealisticFixture) });
@@ -269,6 +284,7 @@ describe('selectors never mutate state (freeze test)', () => {
       selectContractorPolicy(frozenState, 'repairs');
       selectPartsStock(frozenState, FIXTURE_SITE_ID);
       selectPendingPartsOrders(frozenState, FIXTURE_SITE_ID);
+      selectPartsAutoRestock(frozenState, FIXTURE_SITE_ID);
     }).not.toThrow();
 
     // And the frozen source data itself is provably untouched.

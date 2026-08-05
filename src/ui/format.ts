@@ -280,6 +280,22 @@ export function workOrderCopy(order: Pick<WorkOrder, 'payload' | 'spendAuth'>): 
   return `${workOrderKindLabel(order.payload.kind)} — ${spendAuthLabel(order.spendAuth)}`;
 }
 
+// WorkOrderPanel's claimed-by column (routed finding, B3.3's review round):
+// a job converted to external labor (workforce.ts's job.assignContractor /
+// its own auto-escalation step) is progressing — just not by any in-house
+// staff member — so it must never read "Unclaimed" (claimedBy IS null for
+// every contractor job by design, workforce.ts's own comment: "a contractor
+// job never has a claimedBy"). `claimantRole` is the resolved
+// StaffMember.role for a real claim (or null for an unclaimed/unresolvable
+// one) — callers resolve `order.claimedBy` against their own staff map and
+// pass the role through, same "caller already holds the full entity"
+// convention as sceneEntityLabel's staff case above.
+export function workOrderClaimantLabel(order: Pick<WorkOrder, 'claimedBy' | 'contractor'>, claimantRole: StaffRole | null): string {
+  if (order.contractor) return 'Contractor';
+  if (order.claimedBy === null || claimantRole === null) return 'Unclaimed';
+  return staffRoleLabel(claimantRole);
+}
+
 // --- Room acquisition / construction (task-B6.2-brief.md) ------------------
 
 // "42% built" — the underConstruction room's build-progress caption, shared
