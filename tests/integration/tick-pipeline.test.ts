@@ -13,6 +13,31 @@
 //  5. every incident-worthy occurrence (incident.recorded, emitted
 //     alongside its primary domain event — arch §2.10) has a matching
 //     incidents.feed entry.
+//  6. Beta B0.2/B3.4 (§4.4): every known parts depot's stock never goes
+//     negative.
+//  7. Beta B3.1 (§4.5): a build's laborTicksContributed never increases
+//     across a checkpoint unless a claimed 'construction'-kind workforce
+//     order targeted it at either end of that checkpoint's span.
+//  8. Beta B2.2 (§3.4): per site, power's own drCurtailment array never
+//     holds two time-overlapping DR intervals.
+//
+// Invariants 6-8 are Beta additions (task-BI1-brief.md) layered onto the
+// existing 1-5. Each carries an explicit non-vacuous-precondition check
+// (same discipline invariant 5's own "zero incident.recorded events" guard
+// already uses): gameStateMidgame's OWN fixtures already exercise 6 and 8
+// for real (its claimed anchor-repair job completes mid-run and consumes a
+// real part; power.tick() bootstraps a real DR schedule for every known site
+// from its very first tick, no action needed) — verified below, not
+// assumed. Invariant 7 needed one further construction: the midgame
+// fixture's own in-flight build (construction.realistic.ts's build-room-2)
+// has NO crew ever assigned to it in this run (workforce.realistic.ts's
+// queue has no 'construction'-kind order at all), which only ever exercises
+// the negative direction (unclaimed ⇒ frozen) — a genuinely crewed SECOND
+// build (added locally below, self-consistent: a real underConstruction
+// room + Build + staffed crew order, none of it riding on gameStateMidgame's
+// own pre-existing cross-file room/build id mismatch — construction.
+// realistic.ts's build-room-2 targets a room id that topology.realistic.ts
+// never actually defines) is what proves the positive direction too.
 //
 // Uses catchUp() for each 1000-tick span (task-I2-brief.md: "mind the 2s
 // catchup budget... use catchUp for coarse spans where the test intent
@@ -22,14 +47,105 @@
 import { describe, expect, test } from 'vitest';
 import type { DomainModule } from '@core/domain-module';
 import type { DomainEvent } from '@core/domain-events';
+import { BALANCE } from '@core/balance';
 import { catchUp } from '@core/catchup';
+import { FIXTURE_ROOM_BUILD_ID } from '@core/domains/__fixtures__/construction.realistic';
+import { FIXTURE_SITE_ID } from '@core/domains/__fixtures__/workforce.realistic';
+import type { Build } from '@core/domains/construction';
+import type { DrInterval } from '@core/domains/power';
+import type { Room } from '@core/domains/topology';
+import type { StaffMember, WorkOrder } from '@core/domains/workforce';
 import { gameStateMidgame } from '@core/fixtures/gameState.midgame';
+import { buildId, jobId, roomId, staffId } from '@core/ids';
 import { DOMAIN_ORDER, MAX_SETTLE_DEPTH, modules } from '@core/reducer';
 import { selectCashCents, selectMonthlyPL } from '@core/selectors/economy';
 import type { DomainKey, GameState } from '@core/types';
 
 const SIX_HOURS = 6 * 3600;
 const CHECKPOINT_TICKS = 1000;
+
+// --- Beta addition: a genuinely crewed second build (invariant 7's positive
+// direction — see file header) --------------------------------------------
+//
+// A real underConstruction room + Build + staffed 'construction' crew order,
+// added directly to workforce/construction/topology state (never via a
+// dispatched action, so it introduces zero capex/hire spend for the cash
+// equation to reconcile — same "start already staffed" idiom
+// gameState.midgame's own fixtures use for the founder). 1 technician (not
+// the founder — technicians carry no isCatchUp fatigue discount,
+// construction.ts's own crewRate) against BALANCE.roomBuildBaselineTicks
+// (14_400) needs exactly 14_400 real ticks of labor to complete — inside
+// this file's own 21_600-tick (6h) window with margin either side, so this
+// build both STARTS crewed and REACHES 'complete' partway through the run,
+// with genuine labor accrual to check invariant 7's positive direction
+// against.
+const CREWED_ROOM_ID = roomId(`${FIXTURE_SITE_ID}-bi1-crewed-room`);
+const CREWED_BUILD_ID = buildId(`build-${CREWED_ROOM_ID}`);
+const CREWED_STAFF_ID = staffId('staff-bi1-crew-technician');
+const CREWED_JOB_ID = jobId('job-bi1-construction-crew');
+
+function withCrewedBuild(state: GameState): GameState {
+  const room: Room = {
+    id: CREWED_ROOM_ID,
+    siteId: FIXTURE_SITE_ID,
+    acquisition: 'built', // not 'leased' — selectLeasedRooms only ever counts acquisition:'leased' && status:'active' rooms, so this never posts a daily lease charge (moot anyway while status stays 'underConstruction', but explicit)
+    leasePerDayCents: 0,
+    floorPositions: 0,
+    status: 'underConstruction',
+    openedAtTick: state.meta.tick,
+    isStarterRoom: false,
+    facilityFeedCapacityMW: 0,
+  };
+  const build: Build = {
+    id: CREWED_BUILD_ID,
+    targetKind: 'room',
+    targetId: CREWED_ROOM_ID,
+    laborTicksContributed: 0,
+    baselineTicks: BALANCE.roomBuildBaselineTicks,
+    startedAtTick: state.meta.tick,
+    status: 'inProgress',
+    dueAtTick: null,
+  };
+  const technician: StaffMember = {
+    id: CREWED_STAFF_ID,
+    name: 'BI1 Crew Technician',
+    role: 'technician',
+    skill: 1,
+    siteId: FIXTURE_SITE_ID,
+    salaryPerDayCents: BALANCE.technicianSalaryPerDayCents,
+    jobsCompleted: 0,
+  };
+  // requiredTicks: 0 — genuinely unused for 'construction'-kind orders
+  // (workforce.ts's own tickImpl special-cases this payload kind before ever
+  // reading progressTicks/requiredTicks; only the crew SIGNAL — claimedBy
+  // non-null, this same kind — matters, per BALANCE.laborHours.construction
+  // being 0 by design).
+  const crewOrder: WorkOrder = {
+    id: CREWED_JOB_ID,
+    siteId: FIXTURE_SITE_ID,
+    payload: { kind: 'construction', targetKind: 'room', targetId: CREWED_ROOM_ID },
+    priorityBand: 1,
+    claimedBy: CREWED_STAFF_ID,
+    progressTicks: 0,
+    requiredTicks: 0,
+    spendAuth: 'notRequired',
+    dueAtTick: null,
+    spendRequestedAtTick: null,
+    contractor: false,
+    partsBlocked: false,
+  };
+
+  return {
+    ...state,
+    topology: { ...state.topology, rooms: { ...state.topology.rooms, [CREWED_ROOM_ID]: room } },
+    construction: { ...state.construction, builds: { ...state.construction.builds, [CREWED_BUILD_ID]: build } },
+    workforce: {
+      ...state.workforce,
+      staff: { ...state.workforce.staff, [CREWED_STAFF_ID]: technician },
+      queue: [...state.workforce.queue, crewOrder],
+    },
+  };
+}
 
 // --- Structural invariants (1) and (2) --------------------------------------
 
@@ -101,6 +217,99 @@ function assertCashEquation(before: EconomySnapshot, after: EconomySnapshot): vo
   const actualDeltaCents = after.cashCents - before.cashCents;
   expect(actualDeltaCents).toBe(expectedDeltaCents);
   expect(Number.isNaN(after.cashCents)).toBe(false);
+}
+
+// --- Parts stock never negative (6) ------------------------------------------
+
+function findPartsStockViolations(state: GameState): string[] {
+  const violations: string[] = [];
+  for (const [site, depot] of Object.entries(state.workforce.parts)) {
+    if (depot.stock < 0) violations.push(`workforce.parts['${site}'].stock is negative (${String(depot.stock)})`);
+  }
+  return violations;
+}
+
+// --- No build progress without labor (7) -------------------------------------
+
+// The set of build target ids (stringified RoomId|SiteId) with an actively
+// claimed 'construction'-kind workforce order right now — the one thing
+// construction.ts's own crewRate/selectConstructionCrew actually reads
+// (selectors/workforce.ts's selectConstructionCrew), reconstructed here
+// directly off the plain queue array rather than through ctx.selectors
+// (this file has no TickContext to hand it — same "read the plain state
+// shape directly" precedent replay.test.ts's own scriptedPlaythrough uses
+// for racks/rows/offers).
+function crewedBuildTargetIds(state: GameState): Set<string> {
+  const targets = new Set<string>();
+  for (const order of state.workforce.queue) {
+    if (order.payload.kind === 'construction' && order.claimedBy !== null) {
+      targets.add(String(order.payload.targetId));
+    }
+  }
+  return targets;
+}
+
+// Checked once per checkpoint against BOTH ends of the span (before ∪
+// after): a build that completes partway through a checkpoint has its crew
+// released the tick after completion (workforce.ts's own step 0.5, task-B3.1
+// fix round 1), so "crewed at the START of this checkpoint" alone would miss
+// a build that ONLY gets assigned crew partway through (not this run's own
+// scenario, but not something this check should assume never happens
+// elsewhere); "crewed at the END" alone would miss the mirror case (crewed
+// at the start, released before the end). The union is the correct, safe
+// check either way.
+function findBuildProgressViolations(before: GameState, after: GameState): string[] {
+  const violations: string[] = [];
+  const crewedBefore = crewedBuildTargetIds(before);
+  const crewedAfter = crewedBuildTargetIds(after);
+
+  for (const [id, afterBuild] of Object.entries(after.construction.builds)) {
+    const beforeLabor = before.construction.builds[id as keyof typeof before.construction.builds]?.laborTicksContributed ?? 0;
+    if (afterBuild.laborTicksContributed <= beforeLabor) continue;
+
+    const target = String(afterBuild.targetId);
+    if (!crewedBefore.has(target) && !crewedAfter.has(target)) {
+      violations.push(
+        `construction.builds['${id}'] gained labor (${String(beforeLabor)} -> ${String(afterBuild.laborTicksContributed)}) with no claimed 'construction' crew order targeting '${target}' at either end of this checkpoint`,
+      );
+    }
+  }
+  return violations;
+}
+
+// --- DR intervals disjoint per site (8) --------------------------------------
+
+// power.ts's own PowerState comment documents the design invariant directly
+// ("Holds AT MOST one entry per known site at all times") — this checks the
+// STRONGER, more literal reading ("disjoint", task-BI1-brief.md verbatim):
+// pairwise time-overlap across whatever entries a site actually has, rather
+// than just trusting the count-<=1 design note; a regression that let two
+// entries coexist for one site would still be caught here even if it somehow
+// didn't also violate the count invariant.
+function findDrOverlapViolations(state: GameState): string[] {
+  const bySite = new Map<string, DrInterval[]>();
+  for (const interval of state.power.drCurtailment) {
+    const list = bySite.get(interval.siteId) ?? [];
+    list.push(interval);
+    bySite.set(interval.siteId, list);
+  }
+
+  const violations: string[] = [];
+  for (const [site, intervals] of bySite) {
+    const sorted = [...intervals].sort((a, b) => a.startTick - b.startTick);
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1];
+      const cur = sorted[i];
+      if (!prev || !cur) continue;
+      if (cur.startTick < prev.startTick + prev.durationTicks) {
+        violations.push(
+          `power.drCurtailment: site '${site}' has overlapping DR intervals ('${prev.id}' [${String(prev.startTick)},${String(prev.startTick + prev.durationTicks)})` +
+            ` and '${cur.id}' [${String(cur.startTick)},${String(cur.startTick + cur.durationTicks)}))`,
+        );
+      }
+    }
+  }
+  return violations;
 }
 
 // --- Incident-feed coverage (5) ----------------------------------------------
@@ -183,7 +392,8 @@ describe('tick-pipeline invariants over a 6h midgame run (checked every 1000 tic
     const recorded: RecordedKey[] = [];
     const registry = buildIncidentObservingRegistry(recorded);
 
-    let state = gameStateMidgame;
+    const initialState = withCrewedBuild(gameStateMidgame);
+    let state = initialState;
     let economyBefore = snapshotEconomy(state);
     let elapsed = 0;
 
@@ -195,6 +405,7 @@ describe('tick-pipeline invariants over a 6h midgame run (checked every 1000 tic
 
     expect(() => {
       while (elapsed < SIX_HOURS) {
+        const before = state;
         const span = Math.min(CHECKPOINT_TICKS, SIX_HOURS - elapsed);
         state = catchUp(state, span, registry).state;
         elapsed += span;
@@ -205,10 +416,59 @@ describe('tick-pipeline invariants over a 6h midgame run (checked every 1000 tic
         const economyAfter = snapshotEconomy(state);
         assertCashEquation(economyBefore, economyAfter);
         economyBefore = economyAfter;
+
+        const partsViolations = findPartsStockViolations(state);
+        expect(partsViolations).toEqual([]);
+
+        const buildProgressViolations = findBuildProgressViolations(before, state);
+        expect(buildProgressViolations).toEqual([]);
+
+        const drViolations = findDrOverlapViolations(state);
+        expect(drViolations).toEqual([]);
       }
     }).not.toThrow(); // the definitive settle-depth-never-exceeds-2 proof (invariant 4)
 
     expect(state.meta.tick - gameStateMidgame.meta.tick).toBe(SIX_HOURS);
+
+    // Non-vacuous preconditions for invariants 6-8 (same "fails loudly, not
+    // silently vacuous" discipline invariant 5's own zero-incidents guard
+    // below already uses — task-BI1-brief.md's own explicit warning: a span
+    // with no DR interval/build labor/parts consumption would pass
+    // disjointness/no-progress-without-labor/non-negative-stock trivially).
+    // Checked against the FINAL state rather than a running flag: both
+    // workforce.parts entries and power.drCurtailment entries are, by
+    // design, never removed once created (a depot persists once touched;
+    // drCurtailment always carries forward or replaces a site's one entry,
+    // never drops it to zero) — so "populated in the final state" and
+    // "populated at some point during the run" are the same fact here.
+    if (Object.keys(state.workforce.parts).length === 0) {
+      throw new Error(
+        'test sanity check failed: workforce.parts never had a single populated depot across the whole 6h run — invariant 6 would pass vacuously. gameStateMidgame\'s own claimed anchor-repair job (FIXTURE_JOB_REPAIR_ANCHOR_ID) is expected to complete mid-run and consume exactly 1 part, materializing a depot entry — the fixture/run needs adjusting, not this assertion removed.',
+      );
+    }
+    if (state.power.drCurtailment.length === 0) {
+      throw new Error(
+        'test sanity check failed: power.drCurtailment was empty at the end of the 6h run — invariant 8 would pass vacuously. power.tick() is expected to bootstrap a real DR schedule for every known site from its very first tick, well within the fine-resolution window — the fixture/run needs adjusting, not this assertion removed.',
+      );
+    }
+    const crewedBuildFinal = state.construction.builds[CREWED_BUILD_ID];
+    if (!crewedBuildFinal || crewedBuildFinal.laborTicksContributed <= 0) {
+      throw new Error(
+        'test sanity check failed: the deliberately-crewed build never accrued any labor at all across the whole 6h run — invariant 7\'s POSITIVE direction (progress genuinely correlates with an assigned crew) would never be exercised, only the negative (unclaimed ⇒ frozen) direction the orphan fixture build already proves for free.',
+      );
+    }
+    // The positive direction, made concrete: the crewed build actually
+    // reaches completion inside this window (14_400 ticks of labor needed,
+    // 21_600 available) — not just "some nonzero delta happened once".
+    expect(crewedBuildFinal.status).toBe('complete');
+    // The negative direction, made concrete: the fixture's OWN pre-existing,
+    // never-crewed build (construction.realistic.ts's build-room-2) stayed
+    // completely frozen the entire run — proving findBuildProgressViolations
+    // isn't just passing because nothing in construction.builds ever changed
+    // at all.
+    const orphanBuildFinal = state.construction.builds[FIXTURE_ROOM_BUILD_ID];
+    const orphanBuildInitial = gameStateMidgame.construction.builds[FIXTURE_ROOM_BUILD_ID];
+    expect(orphanBuildFinal?.laborTicksContributed).toBe(orphanBuildInitial?.laborTicksContributed);
 
     const missingFeedEntries = findMissingFeedEntries(recorded, state.incidents.feed);
     expect(missingFeedEntries).toEqual([]);
