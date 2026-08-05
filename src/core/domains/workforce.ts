@@ -1160,7 +1160,10 @@ function resolveRackSiteIdForMaintenance(ctx: TickContext, rack: RackForSiteReso
 // synthetic multi-hour/day test run that never reaches tier 3 at all) never
 // pays selectAllRackIds/selectAllCoolingUnitIds' per-tick scan-and-sort cost,
 // let alone this file's own per-asset condition/site/hasOpenOrder checks.
-function autoMaintenanceCandidates(state: WorkforceState, ctx: TickContext): { assetId: RackId | CoolingUnitId; siteId: SiteId }[] {
+function autoMaintenanceCandidates(
+  state: WorkforceState,
+  ctx: TickContext,
+): { assetId: RackId | CoolingUnitId; siteId: SiteId; priorityBand: 0 | 1 }[] {
   const anyAutomationEnabled = ctx.selectors.topology
     .selectAllSiteIds(ctx.prevState)
     .some((site) => ctx.selectors.verdigris.selectAutomationEnabled(ctx.prevState, site));
@@ -1172,7 +1175,16 @@ function autoMaintenanceCandidates(state: WorkforceState, ctx: TickContext): { a
       (order) => (order.payload.kind === 'maintenance' || order.payload.kind === 'repair') && order.payload.targetAssetId === assetId,
     );
 
-  const candidates: { assetId: RackId | CoolingUnitId; siteId: SiteId }[] = [];
+  // Fix round 1 (coordinator-adjudicated MEDIUM): datacenter-v2-design.md:297
+  // elevates ANY repair/maintenance order touching an anchor-carrying rack to
+  // the higher priority band, online and offline, with no auto-vs-manual
+  // carve-out — the workforce.repairJobRequested handler (applyEventImpl,
+  // below) already implements exactly this for repairs. Read once per tick
+  // (not per-candidate) since selectAnchorRackIds returns the same fleet-wide
+  // list for every rack checked this call.
+  const anchorRackIds = ctx.selectors.contracts.selectAnchorRackIds(ctx.prevState);
+
+  const candidates: { assetId: RackId | CoolingUnitId; siteId: SiteId; priorityBand: 0 | 1 }[] = [];
 
   for (const id of ctx.selectors.assets.selectAllRackIds(ctx.prevState)) {
     const rack = ctx.selectors.assets.selectRack(ctx.prevState, id);
@@ -1180,7 +1192,7 @@ function autoMaintenanceCandidates(state: WorkforceState, ctx: TickContext): { a
     const site = resolveRackSiteIdForMaintenance(ctx, rack);
     if (site === null || !ctx.selectors.verdigris.selectAutomationEnabled(ctx.prevState, site)) continue;
     if (hasOpenOrder(id)) continue;
-    candidates.push({ assetId: id, siteId: site });
+    candidates.push({ assetId: id, siteId: site, priorityBand: anchorRackIds.includes(id) ? 0 : 1 });
   }
 
   for (const id of ctx.selectors.assets.selectAllCoolingUnitIds(ctx.prevState)) {
@@ -1189,7 +1201,9 @@ function autoMaintenanceCandidates(state: WorkforceState, ctx: TickContext): { a
     const site = ctx.selectors.topology.selectSiteForRoom(ctx.prevState, unit.roomId);
     if (site === null || !ctx.selectors.verdigris.selectAutomationEnabled(ctx.prevState, site)) continue;
     if (hasOpenOrder(id)) continue;
-    candidates.push({ assetId: id, siteId: site });
+    // Cooling units have no anchor concept (anchorRackIds is rack-only,
+    // contracts.ts) — always band 1, same as an ordinary (non-anchor) rack.
+    candidates.push({ assetId: id, siteId: site, priorityBand: 1 });
   }
 
   return candidates;
@@ -1201,24 +1215,26 @@ function autoMaintenanceCandidates(state: WorkforceState, ctx: TickContext): { a
 // resolves to spendAuth: 'notRequired' and never blocks a claim) for EVERY
 // qualifying candidate this tick — NOT capped fleet-wide the way
 // autoRestockStep/autoEscalateContractorStep's own "one per tick" caps are.
-// The brief's cap is PER-ASSET ("at most one enqueue per asset per tick"),
-// which is true by construction here: each candidate is visited exactly
-// once, and cross-asset enqueues within the SAME tick are explicitly allowed
-// (two different assets both crossing the threshold in the same tick both
-// enqueue, rather than one waiting a full tick behind the other).
+// The per-asset cap ("at most one enqueue per asset per tick") is true by
+// construction here: each candidate is visited exactly once, and cross-asset
+// enqueues within the SAME tick are explicitly allowed (two different assets
+// both crossing the threshold in the same tick both enqueue, rather than one
+// waiting a full tick behind the other). Priority band (0 for an
+// anchor-carrying rack, 1 otherwise) is decided per-candidate by
+// autoMaintenanceCandidates, above (datacenter-v2-design.md:297).
 function autoMaintenanceStep(state: WorkforceState, ctx: TickContext): { state: WorkforceState; events: DomainEvent[] } {
   const candidates = autoMaintenanceCandidates(state, ctx);
   if (candidates.length === 0) return { state, events: [] };
 
   let working = state;
   const events: DomainEvent[] = [];
-  for (const { assetId, siteId } of candidates) {
-    const result = enqueueOrder(working, { kind: 'maintenance', targetAssetId: assetId }, siteId, 1, ctx);
+  for (const { assetId, siteId, priorityBand } of candidates) {
+    const result = enqueueOrder(working, { kind: 'maintenance', targetAssetId: assetId }, siteId, priorityBand, ctx);
     working = result.state;
     events.push(...result.events);
     logger.debug(
       'workforce',
-      { assetId: String(assetId), siteId: String(siteId) },
+      { assetId: String(assetId), siteId: String(siteId), priorityBand: String(priorityBand) },
       'auto-enqueued maintenance order (Orchestration tier)',
       ctx.tick,
     );

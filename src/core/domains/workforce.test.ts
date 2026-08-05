@@ -2626,11 +2626,54 @@ describe('auto-maintenance (workforce.tick, depth-1, task-B3.5-brief.md, §3.10)
     };
   }
 
+  // Fix round 1 (coordinator-adjudicated MEDIUM, datacenter-v2-design.md:297):
+  // an anchor-carrying rack's contract, wired the same way selectAnchorRackIds
+  // (selectors/contracts.ts) reads it — one active contract with a non-null
+  // anchorVariant, one placement pointing at the rack.
+  function amContractsWithAnchor(anchorRack: ReturnType<typeof rackId>): GameState['contracts'] {
+    const CONTRACT_ID = contractId('contract-am-anchor');
+    const PLACEMENT_ID = placementId('placement-am-anchor');
+    const offer: GameState['contracts']['board'][keyof GameState['contracts']['board']] = {
+      id: offerId('offer-am-anchor'),
+      archetype: 'inference',
+      workloadClass: 'cpu',
+      requiredTier: 'AC1',
+      computeSlots: 1,
+      maxDrawMW: 0.3,
+      ratePerHourCents: 4_320,
+      durationTicks: null,
+      slaUptimePct: 99.0,
+      expiresAtTick: 50_000,
+      anchor: true,
+    };
+    return {
+      ...stubOnlyState.contracts,
+      active: {
+        [CONTRACT_ID]: {
+          id: CONTRACT_ID,
+          offer,
+          acceptedAtTick: 0,
+          placements: [PLACEMENT_ID],
+          outages: [],
+          breaches: 0,
+          cancelled: false,
+          anchorVariant: 'standard',
+          anchorBonusStars: null,
+          anchorSignedTier: 'AC1',
+        },
+      },
+      placements: {
+        [PLACEMENT_ID]: { id: PLACEMENT_ID, contractId: CONTRACT_ID, rackId: anchorRack, suspended: false, suspendedReason: null },
+      },
+    };
+  }
+
   function amGameState(overrides: {
     tier?: 0 | 1 | 2 | 3;
     assets?: Partial<GameState['assets']>;
     workforce?: WorkforceState;
     tick?: number;
+    contracts?: GameState['contracts'];
   } = {}): GameState {
     return {
       ...stubOnlyState,
@@ -2639,6 +2682,7 @@ describe('auto-maintenance (workforce.tick, depth-1, task-B3.5-brief.md, §3.10)
       verdigris: amVerdigris(overrides.tier ?? 3),
       assets: amAssets(overrides.assets),
       workforce: overrides.workforce ?? initialWorkforceState(),
+      contracts: overrides.contracts ?? stubOnlyState.contracts,
     };
   }
 
@@ -2669,6 +2713,44 @@ describe('auto-maintenance (workforce.tick, depth-1, task-B3.5-brief.md, §3.10)
     const { state } = workforceRealModule.tick(gs.workforce, makeCtx({ prevState: gs }));
     expect(state.queue).toHaveLength(1);
     expect(state.queue[0]?.payload).toEqual({ kind: 'maintenance', targetAssetId: COOLING_1 });
+  });
+
+  // Fix round 1 (coordinator-adjudicated MEDIUM, datacenter-v2-design.md:297):
+  // ANY repair/maintenance order touching an anchor-carrying rack gets the
+  // higher priority band, online and offline, no auto-vs-manual carve-out —
+  // the workforce.repairJobRequested handler (applyEventImpl) already applies
+  // this exact rule for repairs; auto-maintenance must match it.
+  test('an anchor-carrying rack below threshold auto-enqueues at priority band 0', () => {
+    const gs = amGameState({
+      tier: 3,
+      assets: { racks: { [RACK_1]: makeRackAsset(RACK_1, 40) } },
+      contracts: amContractsWithAnchor(RACK_1),
+    });
+    const { state } = workforceRealModule.tick(gs.workforce, makeCtx({ prevState: gs }));
+    expect(state.queue).toHaveLength(1);
+    expect(state.queue[0]?.payload).toEqual({ kind: 'maintenance', targetAssetId: RACK_1 });
+    expect(state.queue[0]?.priorityBand).toBe(0);
+  });
+
+  test('an ordinary (non-anchor) rack below threshold auto-enqueues at priority band 1', () => {
+    const gs = amGameState({ tier: 3, assets: { racks: { [RACK_1]: makeRackAsset(RACK_1, 40) } } });
+    const { state } = workforceRealModule.tick(gs.workforce, makeCtx({ prevState: gs }));
+    expect(state.queue).toHaveLength(1);
+    expect(state.queue[0]?.priorityBand).toBe(1);
+  });
+
+  test('a cooling unit below threshold always auto-enqueues at priority band 1 (no anchor concept)', () => {
+    // Same anchor contract as above, but pointing a rack elsewhere — proves
+    // the cooling unit's band 1 doesn't depend on whether SOME rack in the
+    // fleet happens to be anchor-carrying.
+    const gs = amGameState({
+      tier: 3,
+      assets: { coolingUnits: { [COOLING_1]: makeCoolingAsset(COOLING_1, 50) }, racks: { [RACK_2]: makeRackAsset(RACK_2, 100) } },
+      contracts: amContractsWithAnchor(RACK_2),
+    });
+    const { state } = workforceRealModule.tick(gs.workforce, makeCtx({ prevState: gs }));
+    const coolingOrder = state.queue.find((o) => o.payload.kind === 'maintenance' && o.payload.targetAssetId === COOLING_1);
+    expect(coolingOrder?.priorityBand).toBe(1);
   });
 
   test('no duplicate while a maintenance order is already open for the same asset', () => {
