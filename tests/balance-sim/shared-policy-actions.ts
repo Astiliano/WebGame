@@ -7,9 +7,10 @@ import { BALANCE } from '@core/balance';
 import type { Rack } from '@core/domains/assets';
 import type { HardwareTier } from '@core/domain-types';
 import { contractId } from '@core/ids';
-import type { RackId, RoomId, SiteId, SlotId } from '@core/ids';
+import type { RackId, RoomId, RowId, SiteId, SlotId } from '@core/ids';
 import { selectBoardOffers, selectPlacementsForRack } from '@core/selectors/contracts';
-import { selectRoomsForSite, selectRowsInRoom, selectSlotsForRow } from '@core/selectors/topology';
+import { selectBreakerTripped } from '@core/selectors/power';
+import { selectOpenFloorPositions, selectRoomsForSite, selectRowsInRoom, selectSlotsForRow } from '@core/selectors/topology';
 import type { Action, GameState } from '@core/types';
 
 const TIER_ORDER: Record<HardwareTier, number> = { AC1: 0, G1: 1, G2: 2, L1: 3 };
@@ -44,6 +45,73 @@ export function findOpenSlot(state: Readonly<GameState>, siteId: SiteId): { slot
   return null;
 }
 
+// Nameplate (max-draw, always-worst-case) megawattage of every ONLINE rack
+// currently installed at a site — the same "worst-case, always-at-peak"
+// convention packing-band.test.ts's own packNaive uses (nominal MW, not the
+// live pattern-modulated instantaneous draw selectSiteDraw reads), which is
+// the right measure for a capacity-PLANNING decision: design §3.5.1's own
+// saturation math is nameplate-based too ("IT draw = 23 MW" is a sum of
+// tiers[tier].maxDrawMW, not a live utilization reading). A rack pending
+// install (still in storage, online: false) draws nothing yet.
+export function nameplateSiteDrawMW(state: Readonly<GameState>, siteId: SiteId): number {
+  let totalMW = 0;
+  for (const room of selectRoomsForSite(state, siteId)) {
+    for (const row of selectRowsInRoom(state, room.id)) {
+      for (const slot of selectSlotsForRow(state, row.id)) {
+        if (!slot.rackId) continue;
+        const rack = state.assets.racks[slot.rackId];
+        if (rack?.online) totalMW += BALANCE.tiers[rack.tier].maxDrawMW;
+      }
+    }
+  }
+  return totalMW;
+}
+
+// Same nameplate convention as nameplateSiteDrawMW, scoped to one row — the
+// figure a row-breaker capacity check (BALANCE.site1.rowBreakerMW /
+// g2RowBreakerMW / l1RowBreakerMW) needs.
+export function nameplateRowDrawMW(state: Readonly<GameState>, rowId: RowId): number {
+  let totalMW = 0;
+  for (const slot of selectSlotsForRow(state, rowId)) {
+    if (!slot.rackId) continue;
+    const rack = state.assets.racks[slot.rackId];
+    if (rack?.online) totalMW += BALANCE.tiers[rack.tier].maxDrawMW;
+  }
+  return totalMW;
+}
+
+// Design §3.5.1's real capacity ceiling, both halves: an open slot whose
+// ROW has enough breaker headroom left for `tier`'s own nameplate draw (a
+// full G1 row fits under the stock 13MW breaker; a G2/L1 rack needs that
+// row's breaker upgraded first, BALANCE.site1.g2RowBreakerMW/l1RowBreakerMW)
+// — replaces the plain findOpenSlot for any tier-aware placement decision
+// (a purchase, or moving a rack in from storage) so a rack is never slotted
+// into a row that can't actually carry its nameplate draw.
+export function findOpenSlotForTier(
+  state: Readonly<GameState>,
+  siteId: SiteId,
+  tier: HardwareTier,
+): { slotId: SlotId; roomId: RoomId; rowId: RowId } | null {
+  const tierMW = BALANCE.tiers[tier].maxDrawMW;
+  for (const room of selectRoomsForSite(state, siteId)) {
+    for (const row of selectRowsInRoom(state, room.id)) {
+      if (nameplateRowDrawMW(state, row.id) + tierMW > row.breakerLimitMW) continue;
+      for (const slot of selectSlotsForRow(state, row.id)) {
+        if (slot.rackId === null) return { slotId: slot.id, roomId: room.id, rowId: row.id };
+      }
+    }
+  }
+  return null;
+}
+
+// Whether `siteId` has any room with floor-position headroom for a new row
+// (design §3.5.1: each row consumes 2 floor positions, paired cooling
+// included) — shared by both policies' row-opening decision.
+export function findRoomWithFloorHeadroom(state: Readonly<GameState>, siteId: SiteId): RoomId | null {
+  const room = selectRoomsForSite(state, siteId).find((candidate) => selectOpenFloorPositions(state, candidate.id) >= 2);
+  return room ? room.id : null;
+}
+
 export function repairActions(state: Readonly<GameState>, siteId: SiteId): Action[] {
   const actions: Action[] = [];
   for (const rack of Object.values(state.assets.racks)) {
@@ -61,7 +129,49 @@ export function repairActions(state: Readonly<GameState>, siteId: SiteId): Actio
   return actions;
 }
 
-export function acceptAndAssignActions(state: Readonly<GameState>): Action[] {
+// Keep-the-lights-on recovery for a tripped row breaker — same "mandatory,
+// never reserve-gated" convention as repairActions above (a tripped row
+// earns literally nothing until it's cleared, so this isn't optional
+// upkeep). Escalates the row's breaker one legal step (none->g2->l1,
+// topology.ts's own strict progression) before attempting the reset, since
+// a reset whose projected draw still exceeds the CURRENT breaker rating is
+// rejected outright (power.ts's own "conservative unscaled draw" admission
+// check) — a row that keeps re-tripping needs more headroom, not more
+// reset attempts. NOTE (flagged, not fixed here — out of this task's
+// balance.ts/policy-only file scope): a real production bug in
+// contracts.ts's anchor.sign was found while building this policy — an
+// anchor's 2 dedicated placements each read the FULL 2-rack
+// `contract.offer.maxDrawMW`/`computeSlots` (`usedComputeSlotsOnRack`
+// reads 8 on a 4-slot G1 rack, confirmed via a scratch trace), rather than
+// each placement's own single-rack share — so signing an anchor can
+// overload and trip its hosting row's breaker immediately, permanently,
+// with no natural recovery. This function is what keeps that recoverable
+// at all (escalating to a bigger breaker) rather than a dead end, but the
+// underlying draw accounting stays wrong until Track 4 fixes it.
+export function breakerRecoveryActions(state: Readonly<GameState>, siteId: SiteId): Action[] {
+  const actions: Action[] = [];
+  for (const room of selectRoomsForSite(state, siteId)) {
+    for (const row of selectRowsInRoom(state, room.id)) {
+      if (!selectBreakerTripped(state, row.id)) continue;
+      if (row.breakerUpgrade === 'none') {
+        actions.push({ kind: 'row.upgradeBreaker', rowId: row.id, level: 'g2' });
+      } else if (row.breakerUpgrade === 'g2') {
+        actions.push({ kind: 'row.upgradeBreaker', rowId: row.id, level: 'l1' });
+      }
+      actions.push({ kind: 'breaker.reset', rowId: row.id });
+    }
+  }
+  return actions;
+}
+
+// `excludeRackIds` (default none): racks this call must never assign an
+// offer to, even if they're online and would otherwise fit — greedy-roi-
+// policy.ts's anchor-reservation logic uses this to keep a small number of
+// top-tier racks genuinely "dedicated" (0 assigned compute slots) ahead of
+// signing the site's anchor contract (design §5.1's own "2 dedicated racks"
+// size floor) — without this, the fleet's own greedy fill-every-offer
+// behavior would never leave 2 racks idle for anchor.sign to ever find.
+export function acceptAndAssignActions(state: Readonly<GameState>, excludeRackIds: ReadonlySet<RackId> = new Set()): Action[] {
   const actions: Action[] = [];
   // A local running tally of each rack's compute-slot usage, seeded from
   // CURRENT state and incremented as this loop hypothetically assigns more
@@ -77,6 +187,7 @@ export function acceptAndAssignActions(state: Readonly<GameState>): Action[] {
     let assigned: Rack | null = null;
     for (const rack of Object.values(state.assets.racks)) {
       if (!rack.online) continue;
+      if (excludeRackIds.has(rack.id)) continue;
       if (TIER_ORDER[rack.tier] < TIER_ORDER[offer.requiredTier]) continue;
       if (usage(rack.id) + offer.computeSlots <= BALANCE.tiers[rack.tier].computeSlots) {
         assigned = rack;
@@ -102,7 +213,13 @@ export function installFromStorageActions(state: Readonly<GameState>, siteId: Si
     if (rack.location.kind !== 'storage') continue;
     const alreadyQueued = state.workforce.queue.some((order) => order.payload.kind === 'install' && order.payload.rackId === rack.id);
     if (alreadyQueued) continue;
-    const slot = findOpenSlot(state, siteId);
+    // Tier-aware (not the plain findOpenSlot): a G2/L1 rack purchased for a
+    // densification swap must never land in a row whose breaker can't
+    // actually carry its nameplate draw (design §3.5.1) — the row-breaker
+    // upgrade, if the swap logic decided one was needed, is enqueued
+    // separately (greedy-roi-policy.ts's densification swap) and lands
+    // before this install job is dispatchable in practice.
+    const slot = findOpenSlotForTier(state, siteId, rack.tier);
     if (!slot) continue;
     actions.push({ kind: 'job.enqueue', siteId, payload: { kind: 'install', rackId: rack.id, slotId: slot.slotId } });
   }

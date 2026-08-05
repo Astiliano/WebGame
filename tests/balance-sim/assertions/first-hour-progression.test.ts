@@ -42,6 +42,7 @@ import { selectTrialRemainingTicks } from '@core/selectors/verdigris';
 import { TICKS_PER_DAY } from '@core/sim-time';
 import type { GameState } from '@core/types';
 import { fixedQueuePolicy } from '../fixed-queue-policy';
+import { hireCount, runBotSim } from '../bot-player';
 import { must } from '../testUtil';
 
 const FIVE_MINUTES_TICKS = 5 * 60; // design §2: "first revenue 5min day 0"
@@ -89,5 +90,33 @@ describe('first-hour progression hits its milestones (design §2/§8.4)', () => 
     expect(ONE_HOUR_TICKS).toBeLessThan(TICKS_PER_DAY);
     expect(selectMilestoneReachedTick(state, 'firstRackPost')).not.toBeNull();
     expect(selectMilestoneReachedTick(state, 'firstContractRevenue')).not.toBeNull();
+  });
+
+  // Beta BI2 extension (task-BI2-brief.md: "first-hour extends through hire
+  // day 3-4", design §2's own "First hire, ~100 min, Day 3-4" beat) — runs
+  // the full fixed-queue bot-sim (not just day-0's own decide() call, this
+  // file's own precondition above) through day 4, since a real hire needs
+  // the workforce queue/hiring pipeline to actually run over several
+  // check-ins, not just t=0's own instantaneous state.
+  describe('extends through the first-hire beat (design §2: Day 3-4)', () => {
+    const { trace } = runBotSim({ policy: fixedQueuePolicy, days: 4 });
+
+    test('the founder-only fleet gains its first paid hire by day 3 — fixed-queue-policy.ts\'s own scripted day-3 staff.hire beat, dispatched for real', () => {
+      const atDay3 = trace.find((entry) => entry.day === 3);
+      expect(atDay3).not.toBeUndefined();
+      expect(atDay3?.hires).toBeGreaterThanOrEqual(1);
+    });
+
+    test('sanity: the hire genuinely lands inside design\'s own day 3-4 window, not earlier (a scripted trigger, not an emergent one) and not later than day 4', () => {
+      const beforeHireDay = trace.find((entry) => entry.day === 2);
+      expect(beforeHireDay?.hires).toBe(0);
+      const atOrAfterDay4 = trace.find((entry) => entry.day === 4);
+      expect(atOrAfterDay4?.hires).toBeGreaterThanOrEqual(1);
+    });
+
+    test('sanity: hireCount reads paid technicians only, not the free founder — a fleet with zero paid staff correctly reads 0, not 1', () => {
+      const day0State = runBotSim({ policy: fixedQueuePolicy, days: 0 }).finalState;
+      expect(hireCount(day0State)).toBe(0);
+    });
   });
 });

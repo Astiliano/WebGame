@@ -40,6 +40,27 @@
 // binds first, so breaker MW is never actually the constraint and the
 // effect this test measures wouldn't show up. G1 (max 2.5MW/rack) is where
 // alpha's own breaker MW realistically binds.
+//
+// Beta BI2 re-assessment (task-BI2-brief.md: "assess packing-band — B4.1
+// flagged it may now be un-gateable with the training sawtooth — un-gate if
+// it passes, report if not"): Beta added a real, board-generated 'training'
+// archetype (§3.6/§8.4 round-8) with its own 60-tick sawtooth pattern
+// (BALANCE.patterns.training), a genuinely different phase shape from
+// inference's smooth curve and batch's 15-on/15-off square wave — a real
+// candidate for the phase-diversity Finding 2's ruling said alpha's
+// 2-archetype board lacked. Re-ran this exact naive-vs-pattern-aware
+// comparison with a 3-archetype pool (inference+batch+training, all real
+// G1 board offers collected over 20 days): the complementary-packing gain
+// is still real but stays modest — ~1.10x (238-offer pool: naive 12
+// accepted/$2,162/hr vs pattern-aware 12 accepted/$2,386/hr) — nowhere near
+// the 3-10x band. Root cause is UNCHANGED from Finding 2: same-tier offers
+// still have IDENTICAL revenue-per-MW regardless of archetype (a formula
+// constant, tierMultiplier(requiredTier) times a fixed power rate), so the
+// gain can only ever come from admitting more nominal MW via non-coinciding
+// peaks, never from a higher-value mix — training's different phase SHAPE
+// doesn't change that ceiling. The 3-10x row (below, in manifest.md) stays
+// ⛔ gated; this file's own re-scoped (packing-density, not per-placement-
+// rate) assertion is what's real, and stays un-gated as it already was.
 import { describe, expect, test } from 'vitest';
 import { BALANCE } from '@core/balance';
 import { catchUp } from '@core/catchup';

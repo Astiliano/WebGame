@@ -9,24 +9,24 @@ file, per task-I5-brief.md's "files exist, `describe.todo` with gate reason").
 
 | Assertion | Alpha-runnable? | Test file |
 |---|---|---|
-| first-hour progression hits its milestones (first revenue 5min day 0, EV2 trial active, tutorialStep advancing, firstContractRevenue + firstRackPost fired, §2/§8.4) | ✅ — added in review round 1 (was missing from this manifest entirely); surfaced and fixed a real `firstContractRevenue` detection bug, see Finding 4 | `first-hour-progression.test.ts` |
+| first-hour progression hits its milestones (first revenue 5min day 0, EV2 trial active, tutorialStep advancing, firstContractRevenue + firstRackPost fired, §2/§8.4) — extended through the first-hire beat (design §2: day 3-4, task-BI2-brief.md) | ✅ — added in review round 1 (was missing from this manifest entirely); surfaced and fixed a real `firstContractRevenue` detection bug, see Finding 4. Beta BI2 extended coverage through the day-3 first-hire beat (fixed-queue-policy.ts's own scripted hire), real and passing. | `first-hour-progression.test.ts` |
 | margin-floor structural (revenue formula never yields negative margin across the multiplier table, including with an active anchor bonus, §5.1) | ✅ | `margin-floor.test.ts` |
 | no runaway exponential (day-over-day revenue growth ratio bounded) | ✅ | `no-runaway-exponential.test.ts` |
 | rep-vs-capacity bound (fill-able offers never starve owned capacity at current rep, §3.7) | ✅ | `rep-vs-capacity.test.ts` |
 | day 0–11 cash floor ≥$4k (loaded scenario) | ✅ | `day0-11-cash-floor.test.ts` |
-| saturation-day bound (day 14–18 / +3) | ✅ real body runs — **still fails, see Finding 3** (Finding 1 resolved by orchestrator ruling; the remaining failure is a genuine day-21+ pacing gap, kept `test.fails`) | `saturation-day-bound.test.ts` |
+| saturation-day bound (day 14–18 / +3) | ✅ real body runs, feed-driven (not floor-driven) — **still fails, see Finding 5** (Beta BI2: the policy now models site-1's feed capacity for real and performs organic G1→G2 densification, closing most of alpha's Finding 3 gap — observed wall ~day 30, down from alpha's ~day 34-36 — but not the full day-21 target; kept `test.fails`) | `saturation-day-bound.test.ts` |
 | tier-window-organic G1 (greedy-ROI buys first G1 in the day 5–7 window) | ✅ **passes** (Finding 1 resolved by orchestrator ruling) — one honest timing note: the bot's first G1 buy lands day 0, earlier than the narrated window, see the test file header | `tier-window-organic-g1.test.ts` |
 | daily check-ins out-earn 3-day gaps (§3.2) | ✅ | `daily-checkins-beat-3-day-gaps.test.ts` |
 | unlucky-run rep recovery (2–3 hazard-driven breaches in week 1 still recover to anchor-eligible rep within a bounded window, §3.7) | ✅ | `unlucky-run-rep-recovery.test.ts` |
 | lease-and-abandon nets worse (habitual speculative lease/abandon vs. planning, §5.3) | ✅ | `lease-and-abandon-nets-worse.test.ts` |
-| packing-band: complementary-peak packing density under one row breaker's fixed MW capacity (re-scoped by orchestrator ruling from the original "3–10× revenue-per-MW" framing — see Finding 2) | ✅ real, positive, reproducible effect (~1.06×, measured on live G1 board offers) | `packing-band.test.ts` |
-| packing-band 3–10× (naive vs. pattern-aware placement revenue-per-MW, original §2 framing) | ⛔ gated (orchestrator ruling, RATIFYING Finding 2 as re-scoped): alpha's two archetypes share phase within an archetype (no phase-offset mechanic — `selectPlacementDrawMW` keys purely off the global tick, so every offer of a given archetype is perfectly phase-locked with every other offer of that archetype); the 3–10× band mathematically needs Beta+ archetype diversity (a training sawtooth, etc.) to create enough complementary-phase variety. Alpha instead asserts the real, smaller, measurable complementary-packing gain in the row above. | *(folded into `packing-band.test.ts`'s file-header note — no separate stub; see Finding 2)* |
-| no-beat-gap >5–6 days anywhere pre-Fleet-Command (§2) | ⛔ gated: the full pacing-table span (day 0–36, through Fleet Command) needs construction (site build, room build), network (fiber links), and the second-site flow — all no-op stubs through alpha (arch §9.1 module table). Alpha's own reachable beats (day 0–18ish, starter site only) are too short a sub-span to meaningfully assert a "gap" bound against a beat list that's mostly Beta/1.0-only content. | `no-beat-gap-5-6-days.test.ts` |
-| tier-window-organic G2→L1 (§8.4 round-8) | ⛔ gated: G2/L1 unlock is reached (per the design's own bot-sim) only via a G1→G2 in-place swap forced by site-1 saturation. Finding 1 (G1 unreachable) is resolved, but G2/L1 still have no unlock code path at all (confirmed by the same grep sweep — only AC1+G1 are alpha-seeded, per the orchestrator's ruling; G2/L1 unlock is explicitly Beta's hardware-generation-launch events system, design §3.6) — still transitively blocked, just by a narrower/expected gap now rather than Finding 1's full scope. | `tier-window-organic-g2-l1.test.ts` |
-| total-to-Fleet-Command (day 31 greedy-ROI / day 33 fixed-queue target) | ⛔ gated: Fleet Command's prerequisites (Orchestration + second site + first fiber link, §5.1) need `network`/`construction` real domains — stubs through alpha. | `total-to-fleet-command.test.ts` |
-| anchor-beat window (3★ rep crossed day 12–15, anchor signed within a 3-day board lag) | ⛔ gated: `anchor.sign`/`anchor.renew` (contracts.ts) are real and unit-tested, but per contract-deltas.md are explicitly "UI-withheld in alpha" — reachable via direct `apply()` in a sim, BUT the board's own 3-day "anchor offer surfaces" lag the design bakes into this specific window is a scripted narrative beat (§2's trace), not a real board-generation mechanic (`generateHashedOffer`/`guaranteedFillableOffer`, contracts.ts, never generates an `anchor: true` offer — `Offer.anchor`'s own comment: "board never generates anchor offers in alpha UI scope"). The window bound can't be measured against a board event that doesn't exist. | `anchor-beat-window.test.ts` |
-| anchor-slot fill-within-window (board's guaranteed-offer floor fills the anchor slot within a bounded window, across seeds, 2nd/3rd sites too) | ⛔ gated: same root cause as anchor-beat-window (no real anchor-offer board generation) plus 2nd/3rd sites (Beta/1.0, `room.build`/`site` unlock stubs). | `anchor-slot-fill.test.ts` |
-| anchor-renewal-reachable-organically (§5.1 round-8: G2+ pair required for the 4★ bonus step, reached via organic G1→G2 saturation swap) | ⛔ gated: `anchor.renew`'s reducer logic and gating (weakest-pair-tier, rep-star ceiling) are real and unit-tested — the ACTION itself is alpha-reachable — but "organically" per the design's own bot-sim means *forced by G1→G2 saturation swap*, which needs G2 ownership; G2 still has no unlock path (Beta's events system, design §3.6) even with Finding 1 (G1) resolved. | `anchor-renewal-reachable-organically.test.ts` |
+| packing-band: complementary-peak packing density under one row breaker's fixed MW capacity (re-scoped by orchestrator ruling from the original "3–10× revenue-per-MW" framing — see Finding 2) | ✅ real, positive, reproducible effect (~1.06×, measured on live G1 board offers) — Beta BI2 re-assessed with the new 3-archetype board (training added), still ~1.10×, see Finding 7 | `packing-band.test.ts` |
+| packing-band 3–10× (naive vs. pattern-aware placement revenue-per-MW, original §2 framing) | ⛔ still gated (Beta BI2 re-checked, RATIFYING Finding 2 again — see Finding 7): Beta's real training archetype (60-tick sawtooth, `BALANCE.patterns.training`) gives genuinely different phase-shape diversity, but the ratio is still ~1.10×, not 3-10× — same root cause as Finding 2 (same-tier offers have identical revenue-per-MW by formula construction, so the gain can only come from admitted nominal MW, never a higher-value mix). | *(folded into `packing-band.test.ts`'s file-header note — no separate stub; see Findings 2 and 7)* |
+| no-beat-gap >5–6 days, day 0–22 (§2) | ✅ un-gated (Beta BI2), scoped to day 0–22 per this task's brief (Fleet Command/second-site/L1 beats stay out of Beta 1.0 scope, global-constraints.md) — **one real violation, see Finding 6**: the day-5→day-13 gap is 8 days (`test.fails`), every other consecutive beat gap in the window is within the 5–6-day bound (real, unwrapped). | `no-beat-gap-5-6-days.test.ts` |
+| tier-window-organic G1→G2 (§8.4 round-8) | ✅ un-gated (Beta BI2) — mechanism is now genuinely reachable (a real densification swap fires, unwrapped test) — **window target still fails, see Finding 5**: swap observed ~day 33 vs. the day 19–22 target, `test.fails`. G2/L1 are purchasable from game start in Beta (`new-game.ts` seeds `unlockedTiers: ALL_HARDWARE_TIERS`), so the alpha-era "no unlock path" blocker no longer applies at all — the remaining gap is purely the same capital-accumulation-pacing finding saturation-day-bound.test.ts documents (the swap is causally downstream of the feed wall). | `tier-window-organic-g2-l1.test.ts` |
+| total-to-Fleet-Command (day 31 greedy-ROI / day 33 fixed-queue target) | ⛔ still gated: Fleet Command's prerequisites (second site + first fiber link) need multi-site, explicitly out of Beta 1.0 scope (global-constraints.md: "multi-site/map/geography ... Fleet Command" stay 1.0-only) — not attempted this round, out of BI2's authorized scope. | `total-to-fleet-command.test.ts` |
+| anchor-beat window (3★ rep crossed day 12–15, anchor signed within a 3-day board lag) | ✅ un-gated (Beta BI2) — the mechanism is real: `anchor.sign` is genuinely dispatched by the policy once the board surfaces a real `anchor: true` offer (Beta B4.2's `updateAnchorOfferForSite`), no longer a scripted `apply()` bypass — **both exact-day targets still fail, see Finding 6**: 3★ crosses ~day 8 (early), signs ~day 22 (late relative to the day-8 crossing); both `test.fails`, mechanism-reachability itself asserted for real. | `anchor-beat-window.test.ts` |
+| anchor-slot fill-within-window (board's guaranteed-offer floor fills the anchor slot within a bounded window, across seeds, 2nd/3rd sites too) | ✅ un-gated (Beta BI2), site 1 only — **real, genuinely passing** across 3 seeds (anchor signs within 30 days every time). 2nd/3rd-site coverage is explicitly out of Beta 1.0 scope (global-constraints.md: multi-site is 1.0-only) — not a gap, a scope boundary; this row's own wording ("a bounded window," no specific day range) is met without weakening. | `anchor-slot-fill.test.ts` |
+| anchor-renewal-reachable-organically (§5.1 round-8: G2+ pair required for the 4★ bonus step, reached via organic G1→G2 saturation swap) | ⛔ still gated — **root cause changed entirely, see Finding 8** (a real Track-4-owned production bug, not a balance/policy question): no domain mechanism exists to change an already-signed anchor's dedicated placements to a new-tier rack (`Rack.tier` immutable, `Placement.rackId` append-only, and `contract.buyout` doesn't clear `anchorSlot` either, blocking even a buyout-and-resign workaround). Alpha's Finding 1 (G1 unreachable) is fully resolved and no longer the blocker. | `anchor-renewal-reachable-organically.test.ts` |
 | anchor-rack offline-failure containment (a single anchor-rack failure during an unstaffed window must not cascade into contract cancellation on a Signals-tier site) | ⛔ gated: requires a signed anchor contract to exist to test containment around it — same root cause as anchor-beat-window (no real board-generated anchor offer path) and, structurally, an anchor pair is normally G1+ dedicated racks, which alpha CAN sign via direct `apply()` (bypassing the board) — but "Signals-tier, staffed site" + "unstaffed window" scenario construction depends on the away-report/catch-up hazard-rolling path for assets (real) interacting with workforce staffing windows in ways this task's runtime budget (<3 min) can't afford to explore properly alongside the other 16 files; deferred with the rest of the anchor-window family for a dedicated follow-up. | `anchor-rack-offline-containment.test.ts` |
 
 ## Finding 1 — RESOLVED (orchestrator ruling)
@@ -174,3 +174,171 @@ MW rating would naively allow — real, positive (~1.06×), and specifically
 proven to never actually trip the breaker** (`peakCombinedMW` of the
 pattern-aware-accepted set stays ≤ the cap, even though its nominal-MW sum
 exceeds it).
+
+## Finding 5 (Beta BI2 — resolved differently than expected: a real capacity model exists, but a policy behavior gap was the actual blocker)
+
+**Original finding (Finding 3, alpha)**: the site's ROW/FLOOR-POSITION
+ceiling (~25-26 racks, day 34-36), not site-1's feed, was the real binding
+constraint — because the alpha-era greedy-ROI policy never modeled feed
+capacity as a purchase constraint at all.
+
+**Investigation (BI2)**: confirmed every `BALANCE.site1` constant
+(floorPositions, rowBreakerMW, stockFeedMW, feedUpgrade1/2,
+rowBreakerUpgradeCents, l1RowBreakerUpgradeCents, coolingUnitCents) already
+matches design §3.5.1's own stated round-8 table exactly, line by line —
+there was no balance.ts value to retune. The domain layer ALSO never
+enforces feed as a purchase gate (`feedCapacityMW` only ever feeds a live
+brownout signal in `power.ts`; `applyRackPurchase`, assets.ts, has no
+capacity check of any kind) — so the fix had to be entirely in the
+policy's own decision logic, exactly the scope task-BI2-brief.md
+authorizes ("extend the policies to Beta actions").
+
+**Fix applied**: `greedy-roi-policy.ts` now computes nameplate (worst-case,
+always-at-peak) site draw and compares it against `feedCapacityMW`
+(`fitsFeed`) before every fresh purchase, and performs a real one-tier-step
+densification swap (`densificationSwapActions`: resell an idle same-tier
+rack, repurchase the next tier into the freed slot, upgrading the row's
+breaker first if needed) once the top-ROI tier structurally can't fit —
+the exact mechanism design §3.5.1 describes. A companion mechanism
+(`swapReserveRackIds`) reserves one extra idle rack specifically as a swap
+candidate, since a fully-utilized ("always fill every slot") fleet never
+naturally has an idle rack to swap otherwise. Two real implementation bugs
+were found and fixed along the way (both confirmed via scratch-
+instrumented traces, not guessed):
+  - The original "try every ROI-ranked tier in order, downgrading on any
+    unaffordable/blocked tier" loop caused the bot to impulse-buy cheap
+    AC1 every time G1 was a day or two out of cash reach, which
+    self-defeatingly PREVENTS cash from ever crossing G1's own threshold
+    (confirmed: fleet converged on an all-AC1 composition, nameplate draw
+    stalled at 20MW/30MW by day 30, never remotely approaching the feed
+    ceiling). Fixed: downgrade-on-affordability is now bootstrap-phase-only
+    (fleet < 7 racks); an established fleet only ever waits for its single
+    top-ranked tier, falling back to a lower tier or a densification swap
+    only on a genuine CAPACITY block (feed/floor), never a cash one.
+  - The swap's own fallback-tier purchase and the swap itself could both
+    fire in the same check-in, each computed against the same stale `cash`
+    snapshot independently — together overspending and pushing cash
+    negative (confirmed: -$2,105.54 in one trace). Fixed: made the two
+    mutually exclusive per check-in.
+
+**Result**: the wall is now genuinely FEED-driven (fleet size at plateau
+stays well under the 25-rack floor ceiling, proven in
+`saturation-day-bound.test.ts`'s own sanity test) — the correct root cause
+per §3.5.1 — and lands around day 30, a large improvement on alpha's day
+34-36 but still short of the day-14-18(+3=21) target. The residual gap is
+NOT reachable by further balance.ts/policy tuning alone (see Finding 6 for
+why) — kept `test.fails` on the exact window in both
+`saturation-day-bound.test.ts` and `tier-window-organic-g2-l1.test.ts`
+(the G1→G2 swap is causally downstream of the same wall), with real,
+unwrapped assertions for the parts that ARE genuinely fixed (mechanism
+reachability, feed-not-floor root cause).
+
+## Finding 6 (Beta BI2 — a real, bounded capital-accumulation-pacing gap, not a missing mechanism)
+
+The anchor mechanic (design §5.1) requires 2 DEDICATED (0 assigned compute
+slots) racks before eligibility even starts accruing. A bot that greedily
+fills every rack's every slot with contract placements never has 2 idle
+racks lying around for `anchor.sign` to find, so `greedy-roi-policy.ts`
+reserves 2 qualifying racks from ordinary contract assignment
+(`anchorReserveRackIds`) — a real revenue tax while it's in effect.
+
+**Three staging strategies were tried, in order, and the failure modes of
+the first two are recorded in `greedy-roi-policy.ts`'s own comment** (not
+repeated in full here): (1) reserving both racks the instant they exist
+starves a still-tiny 2-3-rack fleet of most of its revenue for two
+weeks-plus, delaying the very reputation accrual the anchor depends on
+(confirmed: a 14+ day fleet-growth stall); (2) buying 2 EXTRA
+purpose-built racks instead of diverting existing ones sounds cleaner, but
+while the growth pipeline is cash-starved early on, the "extra" racks end
+up being the fleet's ONLY qualifying racks anyway, reintroducing failure
+mode (1) under a different name (confirmed: the same stall reappeared).
+The strategy that actually holds up (3): 1 rack reserved as soon as any
+G1+ exists, the 2nd only once the fleet has grown to 5+ racks on its own —
+bounds the tax to a modest fraction of capacity rather than a majority of
+a still-tiny fleet.
+
+Even with (3), the reservation's revenue tax is real and delays capital
+accumulation enough that: the anchor signs ~day 22 (target: within a 3-day
+lag of the design's day 12-15 window; observed 3★ crossing is ~day 8,
+itself early relative to the design's window, likely because this
+policy's opening-days pace outruns the design's own reference curve), and
+the fixed-queue policy's own scripted day-5-7 "second G1" beat (design
+§2's own table) isn't affordable that early — cash at day 7 is ~$9,573
+against G1's ~$26k threshold (cost + reserve), a real ~$11.4k shortfall
+confirmed via a scratch-instrumented trace, producing an 8-day gap between
+the day-5 and day-13 scripted beats in `no-beat-gap-5-6-days.test.ts`.
+
+**Assessment**: every `BALANCE` value driving this (starting cash, tier
+costs, `marginMultiplier`, `powerRateCentsPerMWh`) already matches design
+§5.1's own stated price list exactly — there is no tunable to silently
+move without contradicting the spec (the exact honesty-rule line
+task-BI2-brief.md draws). The gap is a genuine interaction between the
+anchor's own dedication requirement and realistic early-game capital
+accumulation that the design's own day-by-day table doesn't itemize as a
+cost. Kept `test.fails` on the exact windows in
+`anchor-beat-window.test.ts` and `no-beat-gap-5-6-days.test.ts`, with real,
+unwrapped assertions proving the mechanisms themselves work (a real anchor
+does get signed; every other beat gap in day 0-22 is within bound).
+
+## Finding 7 (Beta BI2 — packing-band 3-10× re-checked with the real training archetype, ratio unchanged)
+
+Beta added a real, board-generated `training` archetype (design §3.6/§8.4
+round-8) with its own 60-tick sawtooth pattern (`BALANCE.patterns.training`)
+— a genuinely different phase shape from inference's smooth curve and
+batch's 15-on/15-off square wave, flagged by B4.1 as a possible source of
+enough phase diversity to reach the original 3-10× band. Re-ran
+`packing-band.test.ts`'s exact naive-vs-pattern-aware comparison with a
+3-archetype pool (inference+batch+training, 238 real G1 board offers
+collected over 20 days): the complementary-packing gain is still real but
+stays modest — **~1.10×** (naive: 12 accepted, $2,162/hr; pattern-aware: 12
+accepted, $2,386/hr) — nowhere near 3-10×. Root cause is unchanged from
+Finding 2: same-tier offers have identical revenue-per-MW by formula
+construction (`tierMultiplier(requiredTier)` times a fixed power rate), so
+the achievable gain can only ever come from admitting more nominal MW via
+non-coinciding peaks, never from a higher-value mix — training's different
+phase shape doesn't change that ceiling. The 3-10× row stays ⛔ gated,
+RATIFYING Finding 2 a second time under Beta's real archetype set.
+
+## Finding 8 (Beta BI2 — new, real production bugs in contracts.ts, flagged for Track 4, out of this task's file scope to fix)
+
+Found and root-caused while building the anchor-signing/renewal policy
+logic (both confirmed via scratch-instrumented traces reading
+`usedComputeSlotsOnRack`/`state.contracts.anchorSlot` directly, not
+guessed):
+
+1. **Anchor placement draw/compute-slot double-counting.** `anchor.sign`
+   (applyAction's 'anchor.sign' case, contracts.ts) synthesizes ONE offer
+   sized for the FULL 2-rack contract (`computeSlots: tierSpec.computeSlots
+   * 2`, `maxDrawMW: tierSpec.maxDrawMW * 2`) and creates 2 placements that
+   BOTH reference that same offer — so `usedComputeSlotsOnRack` and
+   `selectPlacementDrawMW` each read the full 2-rack figure for EACH
+   individual rack, not each rack's own single-rack half-share (confirmed:
+   `usedComputeSlots` reads 8 on a 4-slot G1 rack immediately after
+   signing). This overloads and trips the anchor's hosting row's breaker
+   the moment the anchor signs, every time, in every trace observed —
+   `greedy-roi-policy.ts`'s `breakerRecoveryActions` (escalating the row's
+   breaker, then resetting) recovers it, but the recovery itself costs real
+   capex and at least one day's downtime, a real, avoidable cost stacking
+   on top of Finding 6's own capital-pacing gap. **Needs**: each anchor
+   placement's own compute-slot/draw share should be the offer's PER-RACK
+   value (half of the stored total), not the full contract total.
+
+2. **`contract.buyout` doesn't clear `anchorSlot`.** Buying out an anchor
+   contract (`applyAction`'s 'contract.buyout' case) closes the contract via
+   `closeContract` but never touches `state.anchorSlot[siteId]` — so
+   `anchor.sign`'s own "one slot per site" guard
+   (`if ((state.anchorSlot[action.siteId] ?? null) !== null) return`)
+   permanently rejects any attempt to sign a fresh anchor at that site for
+   the rest of the run, contradicting `updateAnchorOfferForSite`'s own
+   header comment ("a later buyout/cancellation starts a brand new
+   eligibility episode"). This is what makes anchor-renewal-reachable-
+   organically.test.ts's own gate (below) unworkable even via a
+   buyout-and-resign policy workaround, not just an in-place upgrade.
+
+Both bugs are real, `contracts.ts`-internal, Track-4-owned — out of this
+task's `balance.ts`/policy-only file scope to fix. Combined with the
+immutable-`Rack.tier`/append-only-`Placement.rackId` structural gap (see
+`anchor-renewal-reachable-organically.test.ts`'s own header, and the
+manifest row above), there is currently NO path — using only the
+already-implemented action set — for a signed anchor's bonus step to ever
+advance past its signing tier.
