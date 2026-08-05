@@ -28,15 +28,29 @@
 // rack.resell + rack.purchase(G2) pair, not a scripted trigger).
 //
 // STILL FAILS the design's day 19-22 window: the swap is observed around
-// day 33, the same ~9-11 day slip saturation-day-bound.test.ts's own
-// header documents in detail (the swap can only fire once the site is
-// genuinely feed-blocked, so it's causally downstream of that same delay —
-// see that file for the full root-cause account: the anchor-reservation
-// revenue tax plus a real production bug in anchor.sign's compute-slot/
-// draw accounting, both out of this task's balance.ts/policy-only scope to
-// fully close). Kept `test.fails` for the exact window; the mechanism
-// reachability itself (the part that was structurally impossible in alpha)
-// is asserted for real, unwrapped.
+// day 37 (task-anchor-fix update below), the same slip
+// saturation-day-bound.test.ts's own header documents in detail (the swap
+// can only fire once the site is genuinely feed-blocked, so it's causally
+// downstream of that same delay — see that file for the full root-cause
+// account: the anchor-reservation revenue tax, out of this task's
+// balance.ts/policy-only scope to fully close). Kept `test.fails` for the
+// exact window; the mechanism reachability itself (the part that was
+// structurally impossible in alpha) is asserted for real, unwrapped.
+//
+// task-anchor-fix UPDATE: originally observed swapping around day 33 —
+// RUN_DAYS was 35, just past that. That figure was measured against a real
+// contracts.ts production bug (anchor.sign's 2 dedicated placements each
+// double-counting the FULL contract's compute-slots/draw instead of their
+// own rack's half — see task-BI2-report.md's Finding 8 / this file's own
+// prior "out of this task's ... scope" note), which over-drew the anchor's
+// hosting row and tripped its breaker on/after every sign. Now fixed
+// (task-anchor-fix-report.md): the anchor draws its CORRECT (halved) load,
+// so the site takes a few more days to hit its real feed-capacity ceiling —
+// the swap now lands around day 37. RUN_DAYS bumped to 45 for margin; the
+// exact design-table window below (still `test.fails`, day 19-22) and its
+// root cause are otherwise unchanged — this is strictly a "give the fixed,
+// now-correctly-slower mechanism enough runway to fire" adjustment, not a
+// balance retune.
 import { describe, expect, test } from 'vitest';
 import { runBotSim, traceForDay } from '../bot-player';
 import { greedyRoiPolicy } from '../greedy-roi-policy';
@@ -44,7 +58,7 @@ import { must } from '../testUtil';
 
 const WINDOW_START = 19;
 const WINDOW_END = 22;
-const RUN_DAYS = 35;
+const RUN_DAYS = 45;
 
 describe('tier-window-organic G1->G2 (design §8.4 round-8)', () => {
   const { trace, finalState } = runBotSim({ policy: greedyRoiPolicy, days: RUN_DAYS });
@@ -56,7 +70,7 @@ describe('tier-window-organic G1->G2 (design §8.4 round-8)', () => {
     expect(ownsG2).toBe(true);
   });
 
-  test.fails(`the G1->G2 swap lands inside the design's day ${String(WINDOW_START)}-${String(WINDOW_END)} window — FAILS today: observed around day 33, ~11 days past target (see file header for the full root-cause account, same one saturation-day-bound.test.ts documents)`, () => {
+  test.fails(`the G1->G2 swap lands inside the design's day ${String(WINDOW_START)}-${String(WINDOW_END)} window — FAILS today: observed around day 37, ~15 days past target (see file header for the full root-cause account, same one saturation-day-bound.test.ts documents)`, () => {
     expect(swapDay).toBeGreaterThanOrEqual(WINDOW_START);
     expect(swapDay).toBeLessThanOrEqual(WINDOW_END + 3); // the brief's own realistic-policy slack
   });

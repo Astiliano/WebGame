@@ -19,10 +19,10 @@
 //
 // STILL FAILS the exact day 14-18(+3) window, for a materially different
 // and better-understood reason than Finding 3: the observed wall is
-// ~day 30 (fleet plateaus, last purchase around day 30, a G1->G2 swap
-// around day 33). Root-caused (not guessed) via a scratch-instrumented
-// trace to two real, additive costs the design's own day-by-day table
-// doesn't itemize:
+// ~day 31 (fleet plateaus, last purchase around day 31, a G1->G2 swap
+// around day 37 — task-anchor-fix update below). Root-caused (not guessed)
+// via a scratch-instrumented trace to a real, additive cost the design's
+// own day-by-day table doesn't itemize:
 //   1. The anchor's own "2 dedicated racks" requirement (design §5.1) is a
 //      genuine revenue tax while it's in effect — a bot that greedily fills
 //      every slot with contract placements never has 2 idle racks for
@@ -35,18 +35,25 @@
 //      for the full account). This reservation window (~day 6-22 in the
 //      current trace) directly delays the capital available to keep buying
 //      G1 at the design's implied pace.
-//   2. A genuine PRODUCTION BUG, found and root-caused while building this
-//      policy (flagged, not fixed — out of this task's balance.ts/policy-
-//      only file scope, contracts.ts is Track 4-owned): anchor.sign's 2
+//   2. task-anchor-fix UPDATE (FIXED, was a live 2nd cost when this file was
+//      first written): a real PRODUCTION BUG in anchor.sign — its 2
 //      dedicated placements each read the FULL 2-rack
 //      `contract.offer.maxDrawMW`/`computeSlots` instead of each
-//      placement's own single-rack share (confirmed:
-//      `usedComputeSlotsOnRack` reads 8 on a 4-slot G1 rack immediately
-//      after signing). This overloads and trips the anchor's hosting row's
-//      breaker the moment the anchor signs — greedy-roi-policy.ts's
-//      breakerRecoveryActions recovers it (escalating the row's breaker,
-//      same mechanism a real player would use), but the recovery itself
-//      costs real capex+time, another tax stacked on top of (1).
+//      placement's own single-rack share (confirmed then:
+//      `usedComputeSlotsOnRack` read 8 on a 4-slot G1 rack immediately
+//      after signing), which overloaded and tripped the anchor's hosting
+//      row's breaker the moment the anchor signed. Now fixed
+//      (task-anchor-fix-report.md, contracts.ts's contractPlacementShare):
+//      each placement carries its own rack's correct half, so signing an
+//      anchor no longer trips the breaker at all — greedy-roi-policy.ts's
+//      breakerRecoveryActions (still present, harmless) simply never has
+//      anything to recover from this cause anymore. Removing the bug's
+//      over-draw means the anchor's TRUE (smaller) power footprint takes a
+//      few more days to hit the site's real feed ceiling than the buggy,
+//      over-drawing version did — the plateau moved from ~day 30 to ~day 31
+//      and the G1->G2 swap from ~day 33 to ~day 37, a small, expected,
+//      correctly-directed shift now that cost (2) is gone and only cost (1)
+//      remains.
 // Every BALANCE.site1 constant (floorPositions, rowBreakerMW, stockFeedMW,
 // feedUpgrade1/2, rowBreakerUpgradeCents, l1RowBreakerUpgradeCents,
 // coolingUnitCents) already matches design §3.5.1's own stated round-8

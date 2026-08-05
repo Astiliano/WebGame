@@ -12,6 +12,7 @@ import {
   archetypeRateMultiplier,
   computeRepStars,
   computeUptimePct,
+  contractPlacementShare,
   isAutoAssignEligible,
   selectBestRackForContract,
   weakestPairTier,
@@ -147,9 +148,19 @@ function patternFor(archetype: Archetype): readonly number[] {
   return BALANCE.patterns.inference;
 }
 
-// Pattern step × offer.maxDrawMW — no jitter here. Power's own reducer read
-// path is the one that layers BALANCE.contractJitter on top (frozen
-// signature note, task-T4.1-brief.md).
+// Pattern step × this placement's own share of offer.maxDrawMW — no jitter
+// here. Power's own reducer read path is the one that layers
+// BALANCE.contractJitter on top (frozen signature note, task-T4.1-brief.md).
+//
+// BUG FIX (task-anchor-fix): used to apply the pattern step to the FULL
+// contract.offer.maxDrawMW regardless of how many placements the contract
+// has — correct for a normal 1-placement contract, but an anchor's 2
+// dedicated placements each got the FULL (already-doubled) contract draw
+// instead of their own rack's half, so an anchor's hosting row drew ~2x its
+// real load. contractPlacementShare (domains/contracts.ts) divides evenly
+// across contract.placements.length — exact for anchors since anchor.sign
+// only ever pairs same-tier racks, and a no-op divide-by-1 for every other
+// contract.
 export function selectPlacementDrawMW(s: Readonly<GameState>, placementId: PlacementId, tick: number): number {
   const placement = s.contracts.placements[placementId];
   if (!placement) return 0;
@@ -159,7 +170,7 @@ export function selectPlacementDrawMW(s: Readonly<GameState>, placementId: Place
   const pattern = patternFor(contract.offer.archetype);
   const index = ((tick % pattern.length) + pattern.length) % pattern.length;
   const step = pattern[index] ?? 0;
-  return step * contract.offer.maxDrawMW;
+  return step * contractPlacementShare(contract, contract.offer.maxDrawMW);
 }
 
 // Beta B4.3 (orchestration auto-assign, §3.10, task-B4.3-brief.md's explicit

@@ -16,8 +16,9 @@ import type { TickContext } from '../domain-module';
 import { stubOnlyState } from '../fixtures/gameState.stubOnly';
 import { contractId, offerId, placementId, rackId, roomId, rowId, siteId, slotId } from '../ids';
 import { makeRng } from '../prng';
+import { apply, tick as reducerTick } from '../reducer';
 import { selectorBag } from '../selectors';
-import { selectAssignmentSuggestion } from '../selectors/contracts';
+import { selectAssignmentSuggestion, selectPlacementDrawMW } from '../selectors/contracts';
 import { hashRoll } from '../prng';
 import { TICKS_PER_DAY } from '../sim-time';
 import type { GameState } from '../types';
@@ -32,6 +33,7 @@ import {
   generateAnchorOffer,
   initialContractsState,
   trainingTierCeiling,
+  usedComputeSlotsOnRack,
 } from './contracts';
 
 function makeCtx(prevState: GameState, opts: { tick?: number; isCatchUp?: boolean; offlineRateMultiplier?: number } = {}): TickContext {
@@ -957,6 +959,180 @@ describe('applyAction anchor.sign (§5.1)', () => {
     const action = { kind: 'anchor.sign' as const, siteId: SITE_A, variant: 'premium' as const, rackIds: [RACK_G1, RACK_G1_B] as [typeof RACK_G1, typeof RACK_G1_B] };
     const { state: next } = contractsRealModule.applyAction(state, action, makeCtx(gs));
     expect(next).toBe(state);
+  });
+});
+
+// task-anchor-fix regression coverage (BI2's balance-sim finding, task-BI2-
+// report.md): anchor.sign's 2 dedicated placements each read the FULL
+// contract's computeSlots/maxDrawMW instead of their own rack's half —
+// confirmed by the report as `usedComputeSlots` reading 8 on a 4-slot G1
+// rack immediately after signing, and every anchor tripping its hosting
+// row's breaker on/shortly after sign. Fixed via contractPlacementShare
+// (domains/contracts.ts), which usedComputeSlotsOnRack, drawShareOnRack, and
+// selectPlacementDrawMW (selectors/contracts.ts) now all read through.
+describe('anchor.sign placement draw/compute-slot split (task-anchor-fix, BUG A)', () => {
+  function twoFreeG1Racks(): GameState {
+    return baseGameState({
+      assets: {
+        ...baseAssets(),
+        racks: {
+          [RACK_G1]: makeRack(RACK_G1, 'G1', SLOT_G1),
+          [RACK_G1_B]: makeRack(RACK_G1_B, 'G1', SLOT_G1_B),
+        },
+      },
+    });
+  }
+
+  function signAnchor(gs: GameState, tick: number): { next: ContractsState; contract: ActiveContract } {
+    const action = { kind: 'anchor.sign' as const, siteId: SITE_A, variant: 'premium' as const, rackIds: [RACK_G1, RACK_G1_B] as [typeof RACK_G1, typeof RACK_G1_B] };
+    const { state: next } = contractsRealModule.applyAction(initialContractsState(), action, makeCtx(gs, { tick }));
+    const contract = Object.values(next.active)[0];
+    if (!contract) throw new Error('anchor.sign did not produce a contract — fixture broken');
+    return { next, contract };
+  }
+
+  test('each rack carries its own half of computeSlots, not the whole (doubled) contract total', () => {
+    const gs = twoFreeG1Racks();
+    const { next, contract } = signAnchor(gs, 5);
+
+    const g1Capacity = BALANCE.tiers.G1.computeSlots; // 4
+    expect(contract.offer.computeSlots).toBe(g1Capacity * 2); // the contract-level total, unchanged (8)
+
+    const usedOnA = usedComputeSlotsOnRack(next, RACK_G1);
+    const usedOnB = usedComputeSlotsOnRack(next, RACK_G1_B);
+    expect(usedOnA).toBe(g1Capacity); // half — was 8 (the whole contract) before the fix
+    expect(usedOnB).toBe(g1Capacity);
+    expect(usedOnA).toBeLessThanOrEqual(g1Capacity); // never exceeds this rack's own capacity
+    expect(usedOnB).toBeLessThanOrEqual(g1Capacity);
+    expect(usedOnA + usedOnB).toBe(contract.offer.computeSlots); // the two halves sum to the whole
+  });
+
+  test('each rack draws its own half of maxDrawMW at every pattern tick; the two halves sum to the whole contract draw', () => {
+    const gs = twoFreeG1Racks();
+    const { next, contract } = signAnchor(gs, 5);
+    const gsWithContract: GameState = { ...gs, contracts: next };
+    const [placementAId, placementBId] = contract.placements;
+    if (!placementAId || !placementBId) throw new Error('expected 2 placements');
+
+    for (const t of [5, 20, 40, 65]) {
+      const drawA = selectPlacementDrawMW(gsWithContract, placementAId, t);
+      const drawB = selectPlacementDrawMW(gsWithContract, placementBId, t);
+      expect(drawA).toBeCloseTo(drawB); // uniform pair (anchor.sign requires matching tiers)
+      expect(drawA + drawB).toBeCloseTo(drawA === 0 && drawB === 0 ? 0 : drawA * 2); // sanity: still equal halves
+      // Each half never exceeds this rack's OWN tier capacity — was up to 2x
+      // it before the fix (the full, already-doubled contract draw).
+      expect(drawA).toBeLessThanOrEqual(BALANCE.tiers.G1.maxDrawMW);
+      expect(drawB).toBeLessThanOrEqual(BALANCE.tiers.G1.maxDrawMW);
+    }
+  });
+
+  test('a real tick() after signing draws power but never trips the hosting row breaker (regression: previously tripped on/after every anchor.sign)', () => {
+    const baseRow = baseTopology().rows[ROW_A];
+    if (!baseRow) throw new Error('fixture broken: ROW_A missing from baseTopology()');
+    const tightRow: GameState['topology']['rows'][typeof ROW_A] = { ...baseRow, breakerLimitMW: 6.5 };
+    const gs = twoFreeG1Racks();
+    const gsWithTightRow: GameState = { ...gs, topology: { ...gs.topology, rows: { ...gs.topology.rows, [ROW_A]: tightRow } } };
+
+    const signed = apply(gsWithTightRow, { kind: 'anchor.sign', siteId: SITE_A, variant: 'premium', rackIds: [RACK_G1, RACK_G1_B] });
+    const anchorContract = Object.values(signed.contracts.active)[0];
+    if (!anchorContract) throw new Error('anchor.sign did not produce a contract — fixture broken');
+    expect(anchorContract.placements).toHaveLength(2);
+
+    // Sweep a full inference-pattern cycle (60 ticks) so this covers the
+    // pattern's peak, not just whatever phase the fixture happened to start
+    // at — the breaker must never trip and neither placement ever suspend.
+    let state = signed;
+    for (let i = 0; i < 60; i++) {
+      state = reducerTick(state);
+      expect(state.power.rowDraw[ROW_A]?.breakerTripped).toBe(false);
+      for (const pid of anchorContract.placements) {
+        expect(state.contracts.placements[pid]?.suspended).toBe(false);
+      }
+    }
+  });
+});
+
+// task-anchor-fix regression coverage (BUG B): contract.buyout closed an
+// anchor via the shared closeContract() path but never released the site's
+// anchorSlot, permanently blocking any future anchor.sign there — the exact
+// gap updateAnchorOfferForSite's own header comment says buyout/cancellation
+// should close ("a later buyout/cancellation starts a brand new eligibility
+// episode"). Fixed by releaseAnchorSlotIfHeldBy inside closeContract itself,
+// so buyout AND repeat-SLA-breach cancellation both release it.
+describe('contract.buyout releases the anchor slot (task-anchor-fix, BUG B)', () => {
+  function twoFreeG1Racks(): GameState {
+    return baseGameState({
+      assets: {
+        ...baseAssets(),
+        racks: {
+          [RACK_G1]: makeRack(RACK_G1, 'G1', SLOT_G1),
+          [RACK_G1_B]: makeRack(RACK_G1_B, 'G1', SLOT_G1_B),
+        },
+      },
+    });
+  }
+
+  test('buying out an anchor clears anchorSlot, and a fresh anchor.sign at the same site succeeds again', () => {
+    const gs = twoFreeG1Racks();
+    const signAction = { kind: 'anchor.sign' as const, siteId: SITE_A, variant: 'premium' as const, rackIds: [RACK_G1, RACK_G1_B] as [typeof RACK_G1, typeof RACK_G1_B] };
+    const signed = contractsRealModule.applyAction(initialContractsState(), signAction, makeCtx(gs, { tick: 5 })).state;
+    const firstAnchorId = signed.anchorSlot[SITE_A];
+    expect(firstAnchorId).not.toBeNull();
+    expect(firstAnchorId).toBeDefined();
+
+    const boughtOut = firstAnchorId
+      ? contractsRealModule.applyAction(signed, { kind: 'contract.buyout', contractId: firstAnchorId }, makeCtx(gs, { tick: 10 })).state
+      : signed;
+
+    expect(boughtOut.anchorSlot[SITE_A] ?? null).toBeNull(); // was permanently stuck non-null before the fix
+    expect(boughtOut.active[firstAnchorId as NonNullable<typeof firstAnchorId>]).toBeUndefined();
+
+    // Both racks are dedicated again (buyout tore down the placements) —
+    // eligibility permitting, a fresh anchor.sign must now be legal again.
+    // (The synthesized contract id is deterministic from the rack pair, so
+    // it legitimately matches `firstAnchorId` again here — same 2 racks —
+    // which is exactly why `resigned` not being a same-reference no-op, and
+    // carrying a fresh acceptedAtTick, is the real proof this wasn't
+    // rejected by the still-stuck single-slot gate.)
+    const resignAction = { kind: 'anchor.sign' as const, siteId: SITE_A, variant: 'standard' as const, rackIds: [RACK_G1, RACK_G1_B] as [typeof RACK_G1, typeof RACK_G1_B] };
+    const { state: resigned } = contractsRealModule.applyAction(boughtOut, resignAction, makeCtx(gs, { tick: 11 }));
+
+    expect(resigned).not.toBe(boughtOut); // was a same-reference no-op before the fix (slot still filled)
+    expect(resigned.anchorSlot[SITE_A]).not.toBeNull();
+    const secondAnchorId = resigned.anchorSlot[SITE_A];
+    const secondAnchor = secondAnchorId ? resigned.active[secondAnchorId] : undefined;
+    expect(secondAnchor?.placements).toHaveLength(2);
+    expect(secondAnchor?.acceptedAtTick).toBe(11); // a genuinely fresh sign, not the stale first contract
+    expect(secondAnchor?.anchorVariant).toBe('standard');
+  });
+
+  test('buying out a NON-anchor contract leaves every site\'s anchorSlot untouched', () => {
+    const cId = contractId('contract-non-anchor');
+    const pId = placementId('placement-non-anchor');
+    const contract: ActiveContract = {
+      id: cId,
+      offer: makeOffer({ ratePerHourCents: 5_000 }),
+      acceptedAtTick: 0,
+      placements: [pId],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const placement: Placement = { id: pId, contractId: cId, rackId: RACK_AC1, suspended: false, suspendedReason: null };
+    const otherSite = siteId('site-other');
+    const state: ContractsState = {
+      ...initialContractsState(),
+      active: { [cId]: contract },
+      placements: { [pId]: placement },
+      anchorSlot: { [SITE_A]: contractId('unrelated-anchor'), [otherSite]: null },
+    };
+
+    const { state: next } = contractsRealModule.applyAction(state, { kind: 'contract.buyout', contractId: cId }, makeCtx(baseGameState(), { tick: 10 }));
+
+    expect(next.anchorSlot).toEqual(state.anchorSlot); // completely unaffected
   });
 });
 

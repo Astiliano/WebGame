@@ -282,12 +282,33 @@ export function computeUptimePct(outages: readonly OutageInterval[], now: number
 
 // --- Reducer-local helpers ---
 
+// BUG FIX (task-anchor-fix, found by BI2's balance-sim): `offer.computeSlots`/
+// `offer.maxDrawMW` quantify the WHOLE contract — for a normal, 1-placement
+// contract that whole IS the single rack's share, but an anchor contract's 2
+// dedicated placements (anchor.sign) were each reading the FULL contract
+// total instead of their own rack's half, double-counting both compute-slot
+// usage (usedComputeSlotsOnRack) and live power draw (drawShareOnRack,
+// selectPlacementDrawMW in selectors/contracts.ts) on EACH of the anchor's 2
+// racks — e.g. a 4-slot G1 rack showed 8 used slots immediately after
+// signing, and every anchor's row drew ~2x its real load, tripping the
+// breaker on (or shortly after) every anchor.sign. Splitting the contract's
+// totals evenly across `contract.placements.length` is exact, not an
+// approximation: anchor.sign only ever pairs same-tier racks (rackA.tier ===
+// rackB.tier is enforced there), so an anchor's 2 placements are always a
+// genuinely uniform pair. For any 1-placement contract this divides by 1 —
+// unchanged behavior. Exported so selectPlacementDrawMW (selectors/
+// contracts.ts) uses the exact same split instead of re-deriving it.
+export function contractPlacementShare(contract: Pick<ActiveContract, 'placements'>, wholeContractQuantity: number): number {
+  const placementCount = contract.placements.length;
+  return placementCount > 0 ? wholeContractQuantity / placementCount : wholeContractQuantity;
+}
+
 export function usedComputeSlotsOnRack(state: ContractsState, rackId: RackId): number {
   let used = 0;
   for (const placement of Object.values(state.placements)) {
     if (placement.rackId !== rackId) continue;
     const contract = state.active[placement.contractId];
-    if (contract && !contract.cancelled) used += contract.offer.computeSlots;
+    if (contract && !contract.cancelled) used += contractPlacementShare(contract, contract.offer.computeSlots);
   }
   return used;
 }
@@ -395,7 +416,7 @@ function drawShareOnRack(state: ContractsState, rackId: RackId, capacityMaxDrawM
   for (const placement of Object.values(state.placements)) {
     if (placement.rackId !== rackId) continue;
     const contract = state.active[placement.contractId];
-    if (contract && !contract.cancelled) drawMW += contract.offer.maxDrawMW;
+    if (contract && !contract.cancelled) drawMW += contractPlacementShare(contract, contract.offer.maxDrawMW);
   }
   return drawMW / capacityMaxDrawMW;
 }
@@ -493,6 +514,29 @@ function pushHistory(state: ContractsState, entry: ContractHistoryEntry): Pick<C
   return { history, lifetime };
 }
 
+// BUG FIX (task-anchor-fix, found by BI2's balance-sim): this is the ONE
+// shared close path every contract termination routes through (buyout,
+// repeat-SLA-breach cancellation, fixed-term completion) — but it never
+// released the site's anchorSlot when the closing contract was the one
+// occupying it, contradicting updateAnchorOfferForSite's own header comment
+// ("a later buyout/cancellation starts a brand new eligibility episode").
+// The gap silently and PERMANENTLY blocked any future anchor.sign at that
+// site (anchor.sign's own single-slot gate never clears itself). Fixed here,
+// once, for every close path at once, rather than patching each call site
+// separately — a scan (not a lookup by known siteId) because callers close a
+// contract before/without always having its site handy (siteOfContract
+// resolves via a placement's rack, which this function is busy deleting),
+// and anchorSlot is small (one entry per site).
+function releaseAnchorSlotIfHeldBy(state: ContractsState, closingContractId: ContractId): ContractsState['anchorSlot'] {
+  let anchorSlot = state.anchorSlot;
+  for (const [site, heldContractId] of Object.entries(anchorSlot) as [SiteId, ContractId | null][]) {
+    if (heldContractId === closingContractId) {
+      anchorSlot = { ...anchorSlot, [site]: null };
+    }
+  }
+  return anchorSlot;
+}
+
 function closeContract(
   state: ContractsState,
   contract: ActiveContract,
@@ -504,6 +548,7 @@ function closeContract(
   Reflect.deleteProperty(active, contract.id);
   const placements = { ...state.placements };
   for (const pid of contract.placements) Reflect.deleteProperty(placements, pid);
+  const anchorSlot = releaseAnchorSlotIfHeldBy(state, contract.id);
 
   const { history, lifetime } = pushHistory(state, {
     contractId: contract.id,
@@ -514,7 +559,7 @@ function closeContract(
     breaches: contract.breaches,
   });
 
-  return { ...state, active, placements, history, lifetime };
+  return { ...state, active, placements, anchorSlot, history, lifetime };
 }
 
 // Opens a new outage on `placement` (suspends it), returning the updated
