@@ -8,6 +8,15 @@
 // simultaneously-claimable jobs) exercising workforce.ts's hash-auction
 // claimJobs — the one place multiple entities compete over the same tick's
 // hashed rng draws (task-T3.2-brief.md's "atomic claim, replay-tested §4.3").
+//
+// Beta BI1: the script gains three more spans the alpha-era version never
+// touched — room.build (construction), parts.order/parts.setAutoRestock
+// (workforce's parts depot + auto-restock step), and the DR span comes for
+// free: power.tick() bootstraps a drCurtailment interval for every known
+// site from its very first tick with no player action needed at all, purely
+// a hashRoll(seed, ...) derivation — so a deterministic replay's own
+// finalState.power.drCurtailment already IS a real, seed-sensitive DR
+// schedule, asserted directly below rather than needing a dedicated action.
 import { describe, expect, test } from 'vitest';
 import { hashRoll } from '@core/prng';
 import { apply, diffGameState, tick } from '@core/reducer';
@@ -73,23 +82,23 @@ function scriptedPlaythrough(seed: string): { finalState: GameState; actionCount
       const offers = sortedById(Object.values(state.contracts.board));
       const contracts = sortedById(Object.values(state.contracts.active).filter((c) => !c.cancelled));
 
-      if (kindRoll < 0.18) {
+      if (kindRoll < 0.15) {
         const offer = pick(offers);
         if (offer) dispatch({ kind: 'contract.accept', offerId: offer.id });
-      } else if (kindRoll < 0.34) {
+      } else if (kindRoll < 0.28) {
         const contract = pick(contracts);
         const rack = pick(racks.filter((r) => r.online));
         if (contract && rack) dispatch({ kind: 'contract.assign', contractId: contract.id, rackId: rack.id });
-      } else if (kindRoll < 0.5) {
+      } else if (kindRoll < 0.4) {
         const tier = roll('tier') < 0.5 ? ('AC1' as const) : ('G1' as const);
         dispatch({ kind: 'rack.purchase', tier, siteId: MINIMAL_SITE_ID });
-      } else if (kindRoll < 0.66) {
+      } else if (kindRoll < 0.52) {
         const rack = pick(racks);
         if (rack) dispatch({ kind: 'job.enqueue', payload: { kind: 'maintenance', targetAssetId: rack.id }, siteId: MINIMAL_SITE_ID });
-      } else if (kindRoll < 0.82) {
+      } else if (kindRoll < 0.64) {
         const row = pick(rows);
         if (row) dispatch({ kind: 'breaker.reset', rowId: row.id });
-      } else {
+      } else if (kindRoll < 0.76) {
         const rack = pick(racks);
         if (rack) {
           dispatch({
@@ -98,6 +107,22 @@ function scriptedPlaythrough(seed: string): { finalState: GameState; actionCount
             siteId: MINIMAL_SITE_ID,
           });
         }
+      } else if (kindRoll < 0.88) {
+        // Beta BI1: room.build/construction span — the script previously
+        // never touched construction at all. Repeated calls simply queue
+        // the site's NEXT room (topology's own nextRoomId derivation) —
+        // harmless even if an earlier one is still underConstruction.
+        dispatch({ kind: 'room.build', siteId: MINIMAL_SITE_ID });
+      } else if (roll('partsKind') < 0.5) {
+        // Beta BI1: parts span — a manual order of a small, seeded quantity.
+        const qty = 1 + Math.floor(roll('partsQty') * 5);
+        dispatch({ kind: 'parts.order', siteId: MINIMAL_SITE_ID, qty });
+      } else {
+        // Beta BI1: parts span — toggling auto-restock on/off with a seeded
+        // threshold exercises the auto-restock step for the rest of the run.
+        const enabled = roll('autoRestockEnabled') < 0.7;
+        const threshold = 1 + Math.floor(roll('autoRestockThreshold') * 4);
+        dispatch({ kind: 'parts.setAutoRestock', siteId: MINIMAL_SITE_ID, enabled, threshold });
       }
     }
   }
@@ -117,6 +142,15 @@ describe('replay determinism (design §8.4)', { timeout: 30_000 }, () => {
 
     const diffs = diffGameState(runA.finalState, runB.finalState);
     expect(diffs).toEqual([]);
+
+    // Beta BI1 sanity: the new spans actually fired, in both runs identically
+    // (diffGameState above already proves the FULL state matches — these
+    // just prove the new mechanics weren't silent no-ops the whole run).
+    expect(Object.keys(runA.finalState.construction.builds).length).toBeGreaterThan(0);
+    expect(runA.finalState.power.drCurtailment.length).toBeGreaterThan(0); // bootstrapped automatically, no action needed
+    expect(runA.finalState.power.drCurtailment).toEqual(runB.finalState.power.drCurtailment);
+    const partsTouched = Object.keys(runA.finalState.workforce.parts).length > 0;
+    expect(partsTouched).toBe(true);
   });
 
   test('two different seeds produce different final states (the script is actually seed-sensitive, not vacuously deterministic)', () => {

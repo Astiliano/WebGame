@@ -160,7 +160,25 @@ function findMissingFeedEntries(recorded: readonly RecordedKey[], feed: readonly
   return missing;
 }
 
-describe('tick-pipeline invariants over a 6h midgame run (checked every 1000 ticks)', () => {
+// Flake hardening (task-BI1-brief.md added scope): this file's own 6h-
+// simulation case was the recurring (~1-in-3 FULL-suite runs) transient
+// failure — it carries NO explicit per-test timeout, so it inherits
+// vitest's 5_000ms default (vitest.config.ts sets no override). The run
+// itself does real work every one of the 22 catchUp() checkpoints (each
+// wraps EVERY domain's tick/applyEvent via buildIncidentObservingRegistry,
+// on top of catchUp()'s own event-jump loop) — comfortably under 5s in
+// isolation, but under parallel-worker CPU contention (many integration
+// files' own heavy runs — replay.test.ts's ~500-action script,
+// power-catchup.test.ts's multi-thousand-tick fine loops, etc. — all
+// competing for the same CPU cores) it can occasionally cross that default
+// budget with no correctness issue at all, exactly the flake profile
+// reported (never reproduces in isolation, only under full-suite load).
+// Fixed the same way replay.test.ts's own multi-thousand-action script
+// already is (that file's two describe blocks each carry `{ timeout:
+// 30_000 }`) — an explicit, generous per-suite timeout budget for the one
+// genuinely long-running case, not a blind global bump that would mask a
+// real hang anywhere else in the suite.
+describe('tick-pipeline invariants over a 6h midgame run (checked every 1000 ticks)', { timeout: 30_000 }, () => {
   test('no invariant violation across the full 6h run', () => {
     const recorded: RecordedKey[] = [];
     const registry = buildIncidentObservingRegistry(recorded);
