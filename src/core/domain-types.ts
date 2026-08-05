@@ -61,4 +61,12 @@ export type MilestoneKind =
   | 'firstMegawatt'
   | 'fiveNines'
   | 'threeSites'
-  | 'firstSiteConstruction';
+  | 'firstSiteConstruction'
+  // 1.0 C0.2 (task-C0.2-brief.md's milestones1_0 table row) — append-only;
+  // detection for all 4 is C6.6's, not this task's (see progression.ts's
+  // MILESTONE_CHECKS entries, mirroring the firstSiteConstruction
+  // hardcoded-false precedent above until C6.6 lands the real checks).
+  | 'secondSiteOnline'
+  | 'firstFiberLink'
+  | 'firstDistributedContract'
+  | 'fleetCommandUnlocked';

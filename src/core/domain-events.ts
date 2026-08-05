@@ -195,6 +195,24 @@ export interface EconomyDrPaymentEarnedEvent {
   readonly amountCents: number;
 }
 
+// 1.0 C0.2 refund scaffold (Beta debt — see task-C0.2-brief.md): owner-
+// declared here so workforce can emit it without touching the economy
+// region — C3.1's workforce.ts wires the emitting side (an in-flight
+// half-paid parts order explicitly cancelled via the new parts.cancelOrder
+// action); economy.applyEvent credits cash, decrements
+// spendThisMonthCents[category] (floored at 0), and posts a NEGATIVE to the
+// matching P&L line via closeMonth's category->line mapping (the inverse of
+// economy.spendRequested's own posting) — recorded decision: a refund
+// posts to the CURRENT live month's line, even when the original charge
+// closed in an earlier month; cross-month refunds legitimately show as a
+// negative line item on the refund's own month — simplest honest books.
+export interface EconomySpendRefundedEvent {
+  readonly kind: 'economy.spendRefunded';
+  readonly category: EnvelopeCategory;
+  readonly amountCents: number;
+  readonly refId: string;
+}
+
 // === network region — owner: network — append-only ===
 export interface NetworkFiberLinkActivatedEvent {
   readonly kind: 'network.fiberLinkActivated';
@@ -254,6 +272,7 @@ export type DomainEvent =
   | ContractsPlacementResumedEvent
   | EconomySpendRequestedEvent
   | EconomyDrPaymentEarnedEvent
+  | EconomySpendRefundedEvent
   | EconomySpendAuthorizedEvent
   | EconomySpendRejectedEvent
   | NetworkFiberLinkActivatedEvent
@@ -296,6 +315,7 @@ export const KNOWN_EVENT_KINDS = [
   // economy
   'economy.spendRequested',
   'economy.drPaymentEarned',
+  'economy.spendRefunded',
   // network
   'network.fiberLinkActivated',
   // events

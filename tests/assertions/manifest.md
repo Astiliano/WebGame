@@ -21,7 +21,7 @@ file, per task-I5-brief.md's "files exist, `describe.todo` with gate reason").
 | lease-and-abandon nets worse (habitual speculative lease/abandon vs. planning, §5.3) | ✅ — Beta reconciliation fix wave (2026-08-05, see Finding 10): the day-11 final comparison (test 1) moved from `netWorthCents` to `operatingNetCents`, same capex-timing-immune metric test 2 already uses, after row.leaseOpen's $4,000 capex shifted the purchase-timing confound onto the window's own final day. | `lease-and-abandon-nets-worse.test.ts` |
 | packing-band: complementary-peak packing density under one row breaker's fixed MW capacity (re-scoped by orchestrator ruling from the original "3–10× revenue-per-MW" framing — see Finding 2) | ✅ real, positive, reproducible effect (~1.06×, measured on live G1 board offers) — Beta BI2 re-assessed with the new 3-archetype board (training added), still ~1.10×, see Finding 7 | `packing-band.test.ts` |
 | packing-band 3–10× (naive vs. pattern-aware placement revenue-per-MW, original §2 framing) | ⛔ still gated (Beta BI2 re-checked, RATIFYING Finding 2 again — see Finding 7): Beta's real training archetype (60-tick sawtooth, `BALANCE.patterns.training`) gives genuinely different phase-shape diversity, but the ratio is still ~1.10×, not 3-10× — same root cause as Finding 2 (same-tier offers have identical revenue-per-MW by formula construction, so the gain can only come from admitted nominal MW, never a higher-value mix). | *(folded into `packing-band.test.ts`'s file-header note — no separate stub; see Findings 2 and 7)* |
-| no-beat-gap >5–6 days, day 0–22 (§2, revised) | ✅ un-gated (Beta BI2; **fully un-gated task C0.1, 1.0**), scoped to day 0–22 per this task's brief (Fleet Command/second-site/L1 beats stay out of Beta 1.0 scope, global-constraints.md) — **task C0.1 (1.0, design-table revision, owner-ratified)**: §2 now names the day 5→13 span the deliberate "first consolidation trough" (cash rebuilds from the day-5 G1 purchase toward the day-13 second-row beat — trace evidence: $6,053.60 after the day-5 purchase, $20,750.43 by day 13), with a measured tolerance band (6–10 days) replacing the bare 5–6-day bound for this one named pair only. Re-verified on this branch: the beat calendar is unchanged (day 0, 1, 3, 5, 13, 15, 17), the trough is still exactly 8 days — inside its own 6–10-day tolerance. `test.fails` removed; every other consecutive beat gap in the window keeps the unchanged 5–6-day bound. | `no-beat-gap-5-6-days.test.ts` |
+| no-beat-gap >5–6 days, day 0–22 (§2, revised) | ✅ un-gated (Beta BI2; fully un-gated task C0.1, 1.0; **"first consolidation trough" CLOSED by task C0.2, 1.0 — see Finding 12**), scoped to day 0–22 per task C0.1's brief (Fleet Command/second-site/L1 beats stay out of Beta 1.0 scope, global-constraints.md). Beat calendar as of task C0.2: day 0, 1, 3, 5, **9** (new), 13, 15, 21 — a real double-lease-charge bug fix in `catchup.ts`'s event-jump "due" branch (economy.ts's `daysCrossedIn`, task-C0.2-report.md) gave the policy more real cash sooner during offline catch-up, closing the day 5→13 gap to 4 days (day 5→9). The 6–10-day trough tolerance carve-out is removed; every consecutive beat pair now uses the same general 5–6-day bound, unwrapped, real, passing. | `no-beat-gap-5-6-days.test.ts` |
 | tier-window-organic G1→G2 (§8.4 round-8, revised window) | ✅ un-gated (Beta BI2; **fully un-gated task C0.1, 1.0**) — mechanism is genuinely reachable (a real densification swap fires, unwrapped test) — **task C0.1 (1.0, design-table revision, owner-ratified)**: §2's day 19-22 window is retired; §2 now states the measured window directly (day 29-35 = measured day 32 ± 10%). A fresh re-run on this branch (RUN_DAYS=45) found the swap at day 32 — earlier than the manifest's own prior prose (~day 37), confirming that prose had drifted. G2/L1 are purchasable from game start in Beta (`new-game.ts` seeds `unlockedTiers: ALL_HARDWARE_TIERS`), so the alpha-era "no unlock path" blocker doesn't apply at all; `test.fails` removed, the file now asserts the revised window directly. | `tier-window-organic-g2-l1.test.ts` |
 | total-to-Fleet-Command (day 31 greedy-ROI / day 33 fixed-queue target) | ⛔ still gated: Fleet Command's prerequisites (second site + first fiber link) need multi-site, explicitly out of Beta 1.0 scope (global-constraints.md: "multi-site/map/geography ... Fleet Command" stay 1.0-only) — not attempted this round. **task C0.1 note (1.0)**: §2's own table marks the Fleet Command beat and everything causally downstream of it (4★, second room/5★, anchor-renewed-4★, second site+fiber, L1) "pending — CI2 re-measures with 1.0 mechanics" rather than inventing day numbers; this row un-gates once CI2's multi-site mechanics let the bot-sim actually exercise it. | `total-to-fleet-command.test.ts` |
 | anchor-beat window (3★ rep crossed, anchor signed — revised windows) | ✅ un-gated (Beta BI2; **fully un-gated task C0.1, 1.0**) — the mechanism is real: `anchor.sign` is genuinely dispatched by the policy once the board surfaces a real `anchor: true` offer (Beta B4.2's `updateAnchorOfferForSite`), no longer a scripted `apply()` bypass. **task C0.1 (1.0, design-table revision, owner-ratified)**: §2's day 12-15 (3★) and day 16-17 (anchor-signed, "3-day lag from crossing") windows are retired; §2 now states measured windows directly (3★: day 7-11 = measured day 9 ± 10%; anchor-signed: day 18-22 = measured day 20 ± 10%, an absolute window rather than a tight relative lag from 3★ — the true eligibility-to-signing lag is longer than the board's own 3-day surfacing constant, per Finding 6 below). A fresh re-run on this branch confirmed 3★ at day 9 and anchor-sign at day 20 (the manifest's prior prose, ~day 8/~day 22, had drifted slightly — within the revised tolerance either way). `test.fails` removed on both; the board's own 3-day offer-lag constant is still asserted separately as a domain fact, unchanged. | `anchor-beat-window.test.ts` |
@@ -535,3 +535,58 @@ causally-downstream tail. `anchor-renewal-reachable-organically.test.ts`
 stays ⛔ gated, unchanged (a structural mechanism gap, Finding 8 — deferred
 to C4.3 per BI3 decision 2, a different family from the four pacing rows
 this task closes).
+
+## Finding 12 (task C0.2, 1.0 — a real double-lease-charge bug fix closes the "first consolidation trough" Finding 11 named)
+
+While wiring `nextScheduledEventTick`'s new day-boundary candidate
+(economy.ts scaffold B, task-C0.2-brief.md), a throwaway reproduction
+proved `catchup.ts`'s event-jump loop's "due" branch was double-charging
+daily lease/salary whenever a scheduled candidate's real firing tick was
+itself a day boundary — true of EVERY month-boundary jump (30 days is
+always day-aligned) even before this task, and would have become true of
+nearly every catch-up jump once the day-boundary candidate landed, since
+that candidate's whole point is to make the loop stop exactly at each day
+boundary. Root cause: `advanceContinuousAll(fromTick, toTick - 1)` is
+always immediately followed by a discrete `tick()` call whose `ctx.tick`
+is that SAME `toTick - 1` — `daysCrossedIn`'s old inclusive-of-`toTick`
+convention folded that boundary's charge once, then the discrete `tick()`
+call's own `ctx.tick % TICKS_PER_DAY === 0` check applied it a second time.
+Fixed by making `daysCrossedIn` exclusive of `toTick` (matching
+`exactRevenueCentsOverRange`'s existing `[fromTick, toTick)` convention in
+the same file) — verified via a direct reproduction: a real `catchUp()`
+spanning a month boundary with an active leased room charged 2x the
+correct lease amount before the fix, exactly the correct amount after.
+
+**Consequence for `fixedQueuePolicy`'s bot-sim trace**: `bot-player.ts`
+checks in across exactly the multi-day gaps this bug affected
+(`checkinIntervalDays`), so every prior trace was silently over-taxed
+during offline catch-up. With the bug fixed, the policy has more real cash
+sooner — a new beat (day 9, `verdigris.purchaseTier`) now fits inside what
+Finding 11 named the "first consolidation trough" (day 5→13), closing it
+to 4 days (day 5→9), comfortably inside the general 6-day bound.
+`no-beat-gap-5-6-days.test.ts`'s `TROUGH_*` special-case is removed —
+re-verified via a fresh `RUN_DAYS=45` trace on this branch (full
+beat-by-beat printout in task-C0.2-report.md).
+
+**Known residual gap (documented, not fixed, out of C0.2's scope):**
+`economy.ts`'s `nextScheduledEventTick` doc comment (the "KNOWN RESIDUAL
+GAP" section) records a narrower, separate coincidence — a candidate's
+real firing tick landing exactly on `catchup.ts`'s own bucket-edge/72h-cap/
+budget cutoff — where the event-jump loop's `>` comparison still defers to
+continuous-only draining, occasionally under-charging one day's lease by a
+narrow, bounded, self-correcting amount (never double-charging). A general
+fix requires comparing a candidate's real firing tick (not its "+1"'d
+form) against `noEventSpanEnd` in `catchup.ts`, which was tried and
+reverted — it regressed the exact 72h-cap and exact-`awaySeconds`
+invariants several OTHER domains' tests depend on (`catchup.test.ts`'s 72h
+cap test, `catchup-perf.test.ts`, `contracts.test.ts`'s anchor-lag
+catch-up test, `power-catchup.test.ts`'s tod-pricing exactness test — all
+four failed by exactly 1 tick with the broader fix in place). Flagged for
+a dedicated follow-up task, not attempted again here.
+
+**Flagged for the design doc's own narrative** (out of this task's file
+scope — `design.md` §2's "first consolidation trough" prose, written by
+task C0.1, is not touched by C0.2): the trough it names no longer exists
+under corrected economics. The design-doc owner should decide whether to
+retire that naming or reinterpret it, the same "measured reality" judgment
+call C0.1 itself established as the governing process for this table.

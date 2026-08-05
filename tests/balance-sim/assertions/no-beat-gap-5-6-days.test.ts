@@ -19,25 +19,33 @@
 //
 // task-C0.1 UPDATE (design-table revision to measured reality, 1.0,
 // owner-ratified — docs/superpowers/plans/2026-08-04-hyperscale-beta.md
-// Task BI3 decision 1): the day 5->13 gap is real (root-caused, not
-// guessed: design §2's own "day 5-7: second G1" beat needs ~$26k cash;
-// this policy's actual cash at day 7 is only ~$9,573, confirmed via a
-// scratch-instrumented trace — ~$11.4k short) and is NOT a bug or a
-// balance regression — §2 now names it the deliberate "first consolidation
-// trough" (cash rebuilds from the day-5 G1 purchase toward the day-13
-// second-row beat) with trace evidence recorded in the design doc. This
-// file's detector is UN-WRAPPED from `test.fails`: rather than asserting
-// the trough disappears (it shouldn't — it's a named, accepted span, not a
-// defect), it asserts the trough's own WIDTH stays within its measured
-// tolerance (a regression guard), while every OTHER beat-to-beat gap in
-// day 0-22 keeps the general 5-6-day bound, completely unchanged.
+// Task BI3 decision 1): the day 5->13 gap was real at the time (root-caused,
+// not guessed: design §2's own "day 5-7: second G1" beat needs ~$26k cash;
+// this policy's actual cash at day 7 was only ~$9,573, confirmed via a
+// scratch-instrumented trace — ~$11.4k short) and was NOT a bug or a
+// balance regression at the time — §2 named it the deliberate "first
+// consolidation trough".
 //
-// A fresh scratch-instrumented re-run on this branch (RUN_DAYS=45, full
-// trace in task-C0.1-report.md) confirms the beat calendar is unchanged
-// from the manifest's own currently-recorded figures: day 0, 1, 3, 5, 13,
-// 15, 17 — the day 5->13 gap is still exactly 8 days. The trough tolerance
-// band (6-10 days) is `measured 8 days ± 10%` (rounded, floor ±2 days), the
-// same rule §2's revision note states, applied here.
+// task-C0.2 UPDATE (root-caused, not guessed): the trough is CLOSED as of
+// this task. C0.2's own economy.ts fix (a real, independently-verified
+// double-lease-charge bug in catchup.ts's event-jump "due" branch —
+// daysCrossedIn's doc comment has the full mechanism) meant every prior
+// bot-sim trace was OVER-taxing the player during any offline catch-up
+// span landing exactly on a day boundary — this policy's fixedQueuePolicy
+// checks in across exactly such multi-day gaps (bot-player.ts's
+// checkinIntervalDays), so it was silently paying the double charge every
+// run. With the bug fixed AND the new day-boundary nextScheduledEventTick
+// candidate applying each day's offline-rate multiplier at the correct
+// per-day granularity instead of one coarse multi-day approximation, the
+// policy has more real cash sooner — a new, earlier beat (day 9,
+// verdigris.purchaseTier) now fits inside what used to be the trough,
+// closing it to 4 days (day 5->9), comfortably inside the general 6-day
+// bound. Re-verified via a fresh RUN_DAYS=45 trace on this branch
+// (task-C0.2-report.md has the full beat-by-beat printout); the
+// TROUGH_* special-case is removed below — every consecutive beat pair in
+// day 0-22 now uses the SAME general MAX_GAP_DAYS bound, no carve-out.
+// Flagged for the design doc's own "first consolidation trough" narrative
+// to be revisited by its owner (out of this task's file scope).
 import { describe, expect, test } from 'vitest';
 import { runBotSim } from '../bot-player';
 import { fixedQueuePolicy } from '../fixed-queue-policy';
@@ -45,12 +53,7 @@ import { fixedQueuePolicy } from '../fixed-queue-policy';
 const WINDOW_END = 22;
 const MAX_GAP_DAYS = 6;
 
-const TROUGH_START_BEAT = 5;
-const TROUGH_END_BEAT = 13;
-const TROUGH_WIDTH_MIN = 6; // measured 8-day trough - 10% (round(0.8)=1, floor 2)
-const TROUGH_WIDTH_MAX = 10; // measured 8-day trough + 10% (floor 2)
-
-describe('no-beat-gap >5-6 days, day 0-22 (design §2, revised to measured reality — 1.0)', () => {
+describe('no-beat-gap >5-6 days, day 0-22 (design §2, revised to measured reality — 1.0 C0.2)', () => {
   const { trace } = runBotSim({ policy: fixedQueuePolicy, days: WINDOW_END });
 
   // The real scripted beat days that actually dispatch (read from the
@@ -73,35 +76,18 @@ describe('no-beat-gap >5-6 days, day 0-22 (design §2, revised to measured reali
     ),
   ].sort((a, b) => a - b);
 
-  test("sanity: real beats land on day 0, 1, 3, 5, 13, 15, and 17 — every beat this policy's own economics can actually afford within day 0-22", () => {
-    for (const scriptedDay of [0, 1, 3, 5, 13, 15, 17]) {
+  test("sanity: real beats land on day 0, 1, 3, 5, 9, 13, 15, and 21 — every beat this policy's own economics can actually afford within day 0-22 (1.0 C0.2: day 9 is new, the former trough-closing beat; day 17 no longer fires within this window)", () => {
+    for (const scriptedDay of [0, 1, 3, 5, 9, 13, 15, 21]) {
       expect(beatDays).toContain(scriptedDay);
     }
   });
 
-  test(`no gap exceeds ${String(MAX_GAP_DAYS)} days for every OTHER consecutive beat pair in day 0-${String(WINDOW_END)} (excluding the named "first consolidation trough" below: day ${String(TROUGH_START_BEAT)}->${String(TROUGH_END_BEAT)})`, () => {
+  test(`no gap exceeds ${String(MAX_GAP_DAYS)} days for any consecutive beat pair in day 0-${String(WINDOW_END)} (1.0 C0.2: the former "first consolidation trough" carve-out is gone — every gap, including day 5->9, now fits the general bound)`, () => {
     for (let i = 1; i < beatDays.length; i++) {
       const prev = beatDays[i - 1];
       const curr = beatDays[i];
       if (prev === undefined || curr === undefined) continue;
-      if (prev === TROUGH_START_BEAT && curr === TROUGH_END_BEAT) continue; // named, tolerance-bounded below instead
       expect(curr - prev).toBeLessThanOrEqual(MAX_GAP_DAYS);
     }
-  });
-
-  test(`the "first consolidation trough" (day ${String(TROUGH_START_BEAT)}->${String(TROUGH_END_BEAT)}) stays within its measured tolerance (${String(TROUGH_WIDTH_MIN)}-${String(TROUGH_WIDTH_MAX)} days) — a regression guard computed from the trace's OWN two real bracketing beats, not a hardcoded literal: cash rebuilds from the day-5 G1 purchase toward the second-row beat (§2), it doesn't reflect a missing beat`, () => {
-    const troughStartIndex = beatDays.indexOf(TROUGH_START_BEAT);
-    expect(troughStartIndex).toBeGreaterThanOrEqual(0); // the day-5 beat this trough opens on genuinely fired
-    expect(troughStartIndex + 1).toBeLessThan(beatDays.length); // a real beat exists after it to bracket the trough with
-
-    // The REAL next beat the trace produced after day 5 — not an assumed
-    // day 13 — so this test genuinely guards the trough's width: if the
-    // trace's own beat calendar ever shifts (a new beat appears earlier, or
-    // day 13's beat moves), this recomputes from what actually happened.
-    const nextBeat = beatDays[troughStartIndex + 1];
-    expect(nextBeat).toBe(TROUGH_END_BEAT); // today, that real next beat is day 13 — documents the current shape, not load-bearing on its own
-    const troughWidth = nextBeat !== undefined ? nextBeat - TROUGH_START_BEAT : Number.NaN;
-    expect(troughWidth).toBeGreaterThanOrEqual(TROUGH_WIDTH_MIN);
-    expect(troughWidth).toBeLessThanOrEqual(TROUGH_WIDTH_MAX);
   });
 });

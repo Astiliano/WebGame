@@ -373,6 +373,84 @@ const BALANCE_UNFROZEN = {
     costMultipleOfDailyRevenue: 3,
     repPointsLost: 3,
   },
+
+  // --- 1.0 C0.2 additions (task-C0.2-brief.md's balance-constants table) ---
+
+  // §3.3/§4.5/§5.1: up to 3 sites (v2.0 cap); $150k capex and 24h baseline
+  // build per §5.1's back-half note (SPEC-GIVEN, not tunable); fictional
+  // location names per §3.3 (coords are abstract map-space units, tunable).
+  sites: {
+    max: 3,
+    buildCents: 15_000_000,
+    buildBaselineTicks: 86_400,
+    locations: [
+      { id: 'PDX-1', x: 12, y: 28 },
+      { id: 'DFW-2', x: 55, y: 62 },
+      { id: 'RIC-1', x: 88, y: 34 },
+    ],
+  },
+
+  // §4.2: travel time = manhattan distance x ticksPerUnit before work
+  // starts.
+  geography: {
+    travelTicksPerUnit: 60,
+    defaultCoverageRange: 40,
+    homeRelocateCents: 100_000,
+  },
+
+  // §4.1: network technician role, unfolds from the alpha/Beta technician
+  // in 1.0.
+  networkTech: {
+    salaryPerDayCents: 60_000,
+    hireCents: 300_000,
+  },
+
+  // §3.9/§5.1: $25k link cost per §5.1's back-half note (SPEC-GIVEN); 8h
+  // build baseline; cuts hazard-rolled at roughly 1/link/3wk.
+  fiber: {
+    linkCostCents: 2_500_000,
+    buildBaselineTicks: 28_800,
+    bandwidthGbps: 100,
+    cutMeanIntervalTicks: 1_814_400,
+    cutRepairLaborHours: 4,
+  },
+
+  // §3.9: bandwidth requirements validated against link capacity.
+  distributed: {
+    trainingBandwidthGbps: 60,
+    geoInferenceBandwidthGbps: 25,
+    geoInferencePremium: 0.2,
+  },
+
+  // §3.11: ~1 event/site/week; 6-24h heat wave; 30-50% resale-price drop
+  // during a GPU glut; 24h contract-flood board bonus.
+  events: {
+    meanIntervalTicksPerSite: 604_800,
+    heatWave: { minTicks: 21_600, maxTicks: 86_400, ambientDeltaC: 8 },
+    gpuGlut: { priceFactorMin: 0.5, priceFactorMax: 0.7, durationTicks: 259_200 },
+    contractFlood: { durationTicks: 86_400, bonusOffers: 6 },
+  },
+
+  // §7.2: the auto-router only ever places offers below this hourly-rate
+  // threshold and within envelope caps; anchors are categorically excluded
+  // regardless of size/value.
+  fleetRouter: {
+    sizeValueThresholdCentsPerHour: 15_000,
+  },
+
+  // §4.6.
+  blueprints: {
+    maxSaved: 5,
+  },
+
+  // §6.3: placement.remap downtime = placement's slot share x base x scope
+  // multiplier — same-room 1x (implicit, no multiplier needed), cross-room
+  // 1.5x here, cross-site reuses the existing move.crossSiteDurationMultiplier
+  // above (NOT duplicated on this object — task-C0.2-brief.md).
+  remap: {
+    baseDowntimeTicksPerSlot: 450,
+    crossRoomMultiplier: 1.5,
+  },
 } as const;
 
 export const BALANCE = deepFreeze(BALANCE_UNFROZEN);

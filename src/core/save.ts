@@ -13,7 +13,7 @@ export interface SaveFile<V extends number = number> {
   state: unknown;
 }
 
-export const CURRENT_VERSION = 2;
+export const CURRENT_VERSION = 3;
 
 export class SaveMigrationError extends Error {
   constructor(message: string) {

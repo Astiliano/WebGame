@@ -20,6 +20,7 @@ import { realisticTopologyFixture } from '@core/domains/__fixtures__/topology.re
 import { verdigrisRealisticFixture } from '@core/domains/__fixtures__/verdigris.realistic';
 import { workforceRealisticFixture } from '@core/domains/__fixtures__/workforce.realistic';
 import saveV1MinimalFixture from '@core/save/__fixtures__/save-v1-minimal.json';
+import saveV2MinimalFixture from '@core/save/__fixtures__/save-v2-minimal.json';
 import type { AssetsState } from '@core/domains/assets';
 import type { ContractsState } from '@core/domains/contracts';
 import type { IncidentsState } from '@core/domains/incidents';
@@ -146,6 +147,35 @@ describe('save-v1-minimal.json fixture (task-B0.2-brief.md Step 2 — NEVER chan
       capex: false,
       salaries: false,
     });
+  });
+});
+
+describe('save-v2-minimal.json fixture (task-C0.2-brief.md Step 2 — NEVER changes again)', () => {
+  test('genuinely version-2-shaped as checked in', () => {
+    expect(saveV2MinimalFixture.version).toBe(2);
+  });
+
+  test('migrates + deserializes cleanly under CURRENT_VERSION, with meta.saveVersion updated to CURRENT_VERSION', () => {
+    // Loud-failure canary (global-constraints.md): any later 1.0 task that
+    // adds a required persisted field without a domain migrations[2] filler
+    // breaks this test, since this fixture is a real v2 save (generated
+    // from the pre-C0.2 serializer, immutable from here on) and is never
+    // regenerated.
+    const migrated = migrate(saveV2MinimalFixture);
+    expect(migrated.version).toBe(CURRENT_VERSION);
+
+    const state = deserialize(migrated);
+    expect(state.meta.saveVersion).toBe(CURRENT_VERSION);
+    // 1.0 C0.2: same loud-failure canary for progression's own
+    // migrations[2] — the fixture's raw JSON milestones record predates
+    // the 4 new 1.0 MilestoneKind entries entirely.
+    expect(state.progression.milestones.secondSiteOnline).toBeNull();
+    expect(state.progression.milestones.firstFiberLink).toBeNull();
+    expect(state.progression.milestones.firstDistributedContract).toBeNull();
+    expect(state.progression.milestones.fleetCommandUnlocked).toBeNull();
+    // Every pre-existing milestone field survives the migration untouched.
+    expect(state.progression.milestones.firstContractRevenue).toBeNull();
+    expect(state.progression.tutorialStep).toBe('acceptStarterContract');
   });
 });
 

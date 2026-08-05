@@ -16,6 +16,10 @@ export const progressionRealisticFixture: ProgressionState = {
     fiveNines: null,
     threeSites: null,
     firstSiteConstruction: null,
+    secondSiteOnline: null,
+    firstFiberLink: null,
+    firstDistributedContract: null,
+    fleetCommandUnlocked: null,
   },
   tutorialStep: 'tripBreaker',
 };

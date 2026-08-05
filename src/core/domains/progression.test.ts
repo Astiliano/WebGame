@@ -199,6 +199,30 @@ describe('milestone detection', () => {
     expect(progression.milestones.fiveNines).toBeNull();
     expect(progression.milestones.firstSiteConstruction).toBeNull();
   });
+
+  // 1.0 C0.2 (task-C0.2-brief.md's milestones1_0 table row): same
+  // structurally-present-but-hardcoded-false shape as fiveNines/
+  // firstSiteConstruction above — real detection is C6.6's task, not
+  // this one's.
+  test('secondSiteOnline, firstFiberLink, firstDistributedContract, fleetCommandUnlocked never fire yet (1.0 C0.2 — detection lands in C6.6)', () => {
+    const gs: GameState = {
+      ...stubOnlyState,
+      topology: realisticTopologyFixture,
+      assets: assetsRealisticFixture,
+      power: powerRealisticFixture,
+      contracts: contractsRealisticState,
+      economy: { ...stubOnlyState.economy, trailing30dRevenueCents: 999_999_999 },
+    };
+    let progression = initialProgressionState();
+    for (let tick = 0; tick < 20; tick++) {
+      progression = progressionRealModule.tick(progression, makeCtx(gs, { tick })).state;
+    }
+
+    expect(progression.milestones.secondSiteOnline).toBeNull();
+    expect(progression.milestones.firstFiberLink).toBeNull();
+    expect(progression.milestones.firstDistributedContract).toBeNull();
+    expect(progression.milestones.fleetCommandUnlocked).toBeNull();
+  });
 });
 
 describe('no-double-fire', () => {
@@ -285,5 +309,39 @@ describe('DomainModule contract', () => {
     const ctx = makeCtx(stubOnlyState, { tick: 100, isCatchUp: true });
     const result = progressionRealModule.advanceContinuous(progressionRealisticFixture, 0, 100, ctx);
     expect(result).toBe(progressionRealisticFixture);
+  });
+});
+
+describe('migrations[2] (v2 -> v3, 1.0 C0.2)', () => {
+  test('fills the 4 new MilestoneKind entries with null on a v2 slice, leaving every existing entry untouched', () => {
+    const migration = progressionRealModule.migrations?.[2];
+    expect(migration).toBeDefined();
+    if (!migration) return;
+
+    const v2Slice = {
+      milestones: {
+        firstContractRevenue: 500,
+        firstRackPost: 100,
+        firstPreventedFailure: null,
+        firstMillionMonth: null,
+        firstMegawatt: 200,
+        fiveNines: null,
+        threeSites: null,
+        firstSiteConstruction: null,
+      },
+      tutorialStep: 'buyEv2',
+    };
+
+    const migrated = migration(v2Slice) as ProgressionState;
+
+    expect(migrated.milestones.secondSiteOnline).toBeNull();
+    expect(migrated.milestones.firstFiberLink).toBeNull();
+    expect(migrated.milestones.firstDistributedContract).toBeNull();
+    expect(migrated.milestones.fleetCommandUnlocked).toBeNull();
+    // Every pre-existing field survives untouched.
+    expect(migrated.milestones.firstContractRevenue).toBe(500);
+    expect(migrated.milestones.firstRackPost).toBe(100);
+    expect(migrated.milestones.firstMegawatt).toBe(200);
+    expect(migrated.tutorialStep).toBe('buyEv2');
   });
 });

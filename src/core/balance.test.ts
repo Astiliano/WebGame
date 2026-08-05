@@ -418,6 +418,80 @@ describe('Beta B0.2 balance constants', () => {
   });
 });
 
+describe('1.0 C0.2 balance constants', () => {
+  test('sites', () => {
+    expect(BALANCE.sites).toEqual({
+      max: 3,
+      buildCents: 15_000_000,
+      buildBaselineTicks: 86_400,
+      locations: [
+        { id: 'PDX-1', x: 12, y: 28 },
+        { id: 'DFW-2', x: 55, y: 62 },
+        { id: 'RIC-1', x: 88, y: 34 },
+      ],
+    });
+  });
+
+  test('geography', () => {
+    expect(BALANCE.geography).toEqual({
+      travelTicksPerUnit: 60,
+      defaultCoverageRange: 40,
+      homeRelocateCents: 100_000,
+    });
+  });
+
+  test('networkTech', () => {
+    expect(BALANCE.networkTech).toEqual({
+      salaryPerDayCents: 60_000,
+      hireCents: 300_000,
+    });
+  });
+
+  test('fiber', () => {
+    expect(BALANCE.fiber).toEqual({
+      linkCostCents: 2_500_000,
+      buildBaselineTicks: 28_800,
+      bandwidthGbps: 100,
+      cutMeanIntervalTicks: 1_814_400,
+      cutRepairLaborHours: 4,
+    });
+  });
+
+  test('distributed', () => {
+    expect(BALANCE.distributed).toEqual({
+      trainingBandwidthGbps: 60,
+      geoInferenceBandwidthGbps: 25,
+      geoInferencePremium: 0.2,
+    });
+  });
+
+  test('events', () => {
+    expect(BALANCE.events).toEqual({
+      meanIntervalTicksPerSite: 604_800,
+      heatWave: { minTicks: 21_600, maxTicks: 86_400, ambientDeltaC: 8 },
+      gpuGlut: { priceFactorMin: 0.5, priceFactorMax: 0.7, durationTicks: 259_200 },
+      contractFlood: { durationTicks: 86_400, bonusOffers: 6 },
+    });
+  });
+
+  test('fleetRouter', () => {
+    expect(BALANCE.fleetRouter).toEqual({ sizeValueThresholdCentsPerHour: 15_000 });
+  });
+
+  test('blueprints', () => {
+    expect(BALANCE.blueprints).toEqual({ maxSaved: 5 });
+  });
+
+  // §6.3: cross-site scope reuses BALANCE.move.crossSiteDurationMultiplier —
+  // deliberately NOT duplicated on this object (task-C0.2-brief.md).
+  test('remap', () => {
+    expect(BALANCE.remap).toEqual({
+      baseDowntimeTicksPerSlot: 450,
+      crossRoomMultiplier: 1.5,
+    });
+  });
+});
+
 describe('frozen', () => {
   test('BALANCE is deep-frozen', () => {
     expect(Object.isFrozen(BALANCE)).toBe(true);

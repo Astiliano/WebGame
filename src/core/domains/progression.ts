@@ -32,6 +32,12 @@ export function initialProgressionState(): ProgressionState {
       fiveNines: null,
       threeSites: null,
       firstSiteConstruction: null,
+      // 1.0 C0.2 additions — see MILESTONE_CHECKS below for why these are
+      // hardcoded-false today.
+      secondSiteOnline: null,
+      firstFiberLink: null,
+      firstDistributedContract: null,
+      fleetCommandUnlocked: null,
     },
     tutorialStep: 'acceptStarterContract',
   };
@@ -134,6 +140,21 @@ const MILESTONE_CHECKS: Record<MilestoneKind, MilestoneCheck> = {
   // constraints.md: alpha ships exactly 1 site). Structurally present;
   // never fires in alpha.
   firstSiteConstruction: () => false,
+
+  // 1.0 C0.2 (task-C0.2-brief.md's milestones1_0 table row): these 4 kinds
+  // are landed here ONLY as MilestoneKind entries + this structural
+  // placeholder shape — real detection (a second site reaching 'active'
+  // status, a fiber link finishing construction, a distributed-training/
+  // geo-inference contract's first placement, Fleet Command's unlock gate)
+  // is explicitly C6.6's task, not this one's (task-C0.2-brief.md: "you
+  // land only the kinds + any MILESTONE_CHECKS placeholder shape the
+  // existing pattern requires"). Same hardcoded-false precedent as
+  // firstSiteConstruction/fiveNines above — structurally present, never
+  // fires until C6.6 replaces these bodies with real selector reads.
+  secondSiteOnline: () => false,
+  firstFiberLink: () => false,
+  firstDistributedContract: () => false,
+  fleetCommandUnlocked: () => false,
 };
 
 // Stable, deterministic order (object literal declaration order — JS
@@ -236,4 +257,35 @@ export const progressionRealModule: DomainModule<ProgressionState> = {
   // Identity (task-T6.3-brief.md) — see file header for the accepted
   // "one tick late post-catchup" consequence.
   advanceContinuous: (state) => state,
+
+  // global-constraints.md save-migration mechanism: v2 -> v3 (1.0 C0.2)
+  // fills the 4 new MilestoneKind entries (secondSiteOnline, firstFiberLink,
+  // firstDistributedContract, fleetCommandUnlocked) with null on a v2
+  // slice's milestones record — a v2 save predates these kinds entirely and
+  // never recorded any of them (they're all hardcoded-false/unreachable
+  // pending C6.6 regardless, so null is also simply correct: "not yet
+  // reached").
+  migrations: {
+    // `prev` typed `| undefined` (not just cast) — save.test.ts's synthetic
+    // v0->v1 chaining test feeds a partial save missing whole domain keys
+    // entirely, same defensive shape workforce.ts's own migrations[1]
+    // already uses for the identical reason.
+    2: (prev: unknown): ProgressionState => {
+      const v2 = prev as
+        | (Omit<ProgressionState, 'milestones'> & {
+            milestones?: Omit<ProgressionState['milestones'], 'secondSiteOnline' | 'firstFiberLink' | 'firstDistributedContract' | 'fleetCommandUnlocked'>;
+          })
+        | undefined;
+      return {
+        ...(v2 as ProgressionState),
+        milestones: {
+          ...v2?.milestones,
+          secondSiteOnline: null,
+          firstFiberLink: null,
+          firstDistributedContract: null,
+          fleetCommandUnlocked: null,
+        },
+      } as ProgressionState;
+    },
+  },
 };

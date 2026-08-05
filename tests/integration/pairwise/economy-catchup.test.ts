@@ -80,6 +80,46 @@ describe('economy x catchup pairwise — event-jump boundary off-by-ones (T4.3 f
     expect(after.incidents.feed.some((incident) => incident.kind === 'budget.breach' && incident.refId === ROOM_STARTER)).toBe(true);
   });
 
+  test('1.0 C0.2: the new day-boundary candidate gives EXACT negativeCashSinceTick, not the old bulk-jump approximation', () => {
+    // Before this task, a long offline gap with no other economy event due
+    // had NOTHING to stop the event-jump loop at day granularity — the
+    // whole remaining span (bounded only by the 24h/72h bucket edges and
+    // the requested duration) drained in one advanceContinuousAll call,
+    // whose "best-effort" negative-cash bookkeeping (economy.ts's own
+    // advanceContinuous, file header note 4) approximates the crossing tick
+    // as `fromTick` — the START of that jump, not the real day the lease
+    // charge actually tipped cash negative. With the day-boundary candidate
+    // wired in, the loop now stops at every daily posting via a genuine
+    // discrete tick() call, so the crossing is detected with the SAME
+    // precision live play would give.
+    //
+    // departureTick (1000) is deliberately NOT day-aligned — economy.ts's
+    // own "KNOWN RESIDUAL GAP" comment documents a narrow, separately-
+    // tracked coincidence (a candidate's real firing tick landing exactly
+    // on catchup.ts's bucket-edge/cap/budget cutoff) that a day-aligned
+    // departure could trigger; this test is about the precision fix, not
+    // that residual gap, so it avoids the coincidence entirely.
+    const departureTick = 1000;
+    const state: GameState = {
+      ...stubOnlyState,
+      meta: { ...stubOnlyState.meta, tick: departureTick },
+      topology: starterRoomTopology(), // leasePerDayCents 15_000
+      economy: { ...initialEconomyState(), cashCents: 20_000 },
+    };
+
+    // Day 1's absolute boundary (tick 86_400, elapsed-offline 85_400s —
+    // still inside the 24h full-rate bucket) leaves cash at
+    // 20_000 - 15_000 = 5_000 (still positive). Day 2's boundary (tick
+    // 172_800, elapsed-offline 171_800s — now inside the 24-72h HALF-rate
+    // bucket, design §3.2) charges only 7_500, taking cash to
+    // 5_000 - 7_500 = -2_500 — THAT exact tick is the real crossing point
+    // this test asserts on, not the (irrelevant to this test) exact amount.
+    const { state: after } = catchUp(state, 200_000);
+
+    expect(after.economy.cashCents).toBe(-2_500);
+    expect(after.economy.negativeCashSinceTick).toBe(172_800);
+  });
+
   test('a synthetic month boundary inside the catch-up gap closes the month via the event-jump path', () => {
     // Seed plHistory to length 1 (the real starting shape) but depart just
     // 10,000 ticks shy of the resulting month boundary — proves

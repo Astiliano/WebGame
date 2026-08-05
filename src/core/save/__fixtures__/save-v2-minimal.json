@@ -1,0 +1,304 @@
+{
+  "version": 2,
+  "seed": "minimal-alpha",
+  "state": {
+    "meta": {
+      "seed": "minimal-alpha",
+      "saveVersion": 2,
+      "tick": 0
+    },
+    "topology": {
+      "sites": {
+        "site-pdx-1": {
+          "id": "site-pdx-1",
+          "name": "PDX-1",
+          "feedCapacityMW": 30,
+          "feedUpgradesPurchased": 0
+        }
+      },
+      "rooms": {
+        "site-pdx-1-room-1": {
+          "id": "site-pdx-1-room-1",
+          "siteId": "site-pdx-1",
+          "acquisition": "leased",
+          "leasePerDayCents": 15000,
+          "floorPositions": 10,
+          "status": "active",
+          "openedAtTick": 0,
+          "isStarterRoom": true,
+          "facilityFeedCapacityMW": 6
+        }
+      },
+      "rows": {
+        "site-pdx-1-room-1-row-1": {
+          "id": "site-pdx-1-room-1-row-1",
+          "roomId": "site-pdx-1-room-1",
+          "floorPosition": 1,
+          "breakerLimitMW": 13,
+          "breakerUpgrade": "none",
+          "energized": true
+        }
+      },
+      "slots": {
+        "site-pdx-1-room-1-row-1-slot-1": {
+          "id": "site-pdx-1-room-1-row-1-slot-1",
+          "rowId": "site-pdx-1-room-1-row-1",
+          "rackId": "rack-ac1-1"
+        },
+        "site-pdx-1-room-1-row-1-slot-2": {
+          "id": "site-pdx-1-room-1-row-1-slot-2",
+          "rowId": "site-pdx-1-room-1-row-1",
+          "rackId": null
+        },
+        "site-pdx-1-room-1-row-1-slot-3": {
+          "id": "site-pdx-1-room-1-row-1-slot-3",
+          "rowId": "site-pdx-1-room-1-row-1",
+          "rackId": null
+        },
+        "site-pdx-1-room-1-row-1-slot-4": {
+          "id": "site-pdx-1-room-1-row-1-slot-4",
+          "rowId": "site-pdx-1-room-1-row-1",
+          "rackId": null
+        },
+        "site-pdx-1-room-1-row-1-slot-5": {
+          "id": "site-pdx-1-room-1-row-1-slot-5",
+          "rowId": "site-pdx-1-room-1-row-1",
+          "rackId": null
+        }
+      }
+    },
+    "verdigris": {
+      "perSite": {
+        "site-pdx-1": {
+          "tier": 0,
+          "trial": {
+            "remainingTicks": 1800
+          }
+        }
+      }
+    },
+    "assets": {
+      "racks": {
+        "rack-ac1-1": {
+          "id": "rack-ac1-1",
+          "tier": "AC1",
+          "condition": 100,
+          "ageTicks": 0,
+          "purchaseCents": 800000,
+          "purchasedAtTick": 0,
+          "location": {
+            "kind": "slot",
+            "slotId": "site-pdx-1-room-1-row-1-slot-1"
+          },
+          "online": true,
+          "scheduledFailure": null,
+          "history": [
+            {
+              "atTick": 0,
+              "kind": "installed"
+            }
+          ]
+        }
+      },
+      "coolingUnits": {},
+      "tools": {},
+      "preventedFailureCount": 0,
+      "unlockedTiers": [
+        "AC1"
+      ],
+      "lifetimeAggregates": {
+        "failures": 0,
+        "repairs": 0,
+        "maintenances": 0
+      },
+      "overTempRooms": {},
+      "nextAssetSeq": 2,
+      "generationLaunches": {
+        "fired": []
+      }
+    },
+    "power": {
+      "rowDraw": {},
+      "facilityDraw": {},
+      "siteBrownoutUntilTick": {},
+      "surges": [],
+      "energyBilledCents": 0,
+      "drCurtailment": []
+    },
+    "thermal": {
+      "roomTempC": {},
+      "overTemp": {},
+      "coolingThrottle": {}
+    },
+    "workforce": {
+      "staff": {
+        "staff-founder": {
+          "id": "staff-founder",
+          "name": "Founder",
+          "role": "founder",
+          "skill": 3,
+          "siteId": "site-pdx-1",
+          "salaryPerDayCents": 0,
+          "jobsCompleted": 0
+        }
+      },
+      "queue": [],
+      "history": {},
+      "blueprints": [],
+      "contractorAutoEscalate": {
+        "repairs": false,
+        "maintenance": false,
+        "freight": false,
+        "contractors": false,
+        "capex": false,
+        "salaries": false
+      },
+      "parts": {},
+      "partsOrdersInFlight": {}
+    },
+    "construction": {
+      "builds": {}
+    },
+    "contracts": {
+      "board": {},
+      "active": {
+        "contract-cpu-inf-1": {
+          "id": "contract-cpu-inf-1",
+          "offer": {
+            "id": "offer-active-cpu-inf-1",
+            "archetype": "inference",
+            "workloadClass": "cpu",
+            "requiredTier": "AC1",
+            "computeSlots": 1,
+            "maxDrawMW": 0.3,
+            "ratePerHourCents": 4320,
+            "durationTicks": null,
+            "slaUptimePct": 99,
+            "expiresAtTick": 50000,
+            "anchor": false
+          },
+          "acceptedAtTick": 0,
+          "placements": [
+            "placement-1"
+          ],
+          "outages": [],
+          "breaches": 0,
+          "cancelled": false,
+          "anchorVariant": null,
+          "anchorBonusStars": null,
+          "anchorSignedTier": null
+        }
+      },
+      "placements": {
+        "placement-1": {
+          "id": "placement-1",
+          "contractId": "contract-cpu-inf-1",
+          "rackId": "rack-ac1-1",
+          "suspended": false,
+          "suspendedReason": null
+        }
+      },
+      "repPoints": {
+        "site-pdx-1": 0
+      },
+      "anchorSlot": {
+        "site-pdx-1": null
+      },
+      "history": [],
+      "lifetime": {
+        "completed": 0,
+        "cancelled": 0,
+        "breached": 0
+      },
+      "nextBoardRefreshTick": {},
+      "nextRepAccrualTick": null,
+      "pendingBreachEvaluation": [],
+      "anchorOfferState": {}
+    },
+    "economy": {
+      "cashCents": 4500000,
+      "envelopes": {
+        "repairs": {
+          "shareOfFleetTrailing30dRevenue": 0.15,
+          "floorCents": 300000
+        },
+        "maintenance": {
+          "shareOfFleetTrailing30dRevenue": 0.1,
+          "floorCents": 300000
+        },
+        "freight": {
+          "shareOfFleetTrailing30dRevenue": 0.05,
+          "floorCents": 100000
+        },
+        "contractors": {
+          "shareOfFleetTrailing30dRevenue": 0.1,
+          "floorCents": 100000
+        },
+        "capex": {
+          "shareOfFleetTrailing30dRevenue": 0.35,
+          "floorCents": 100000
+        },
+        "salaries": {
+          "shareOfFleetTrailing30dRevenue": 0.25,
+          "floorCents": 100000
+        }
+      },
+      "trailing30dRevenueCents": 0,
+      "plHistory": [
+        {
+          "monthIndex": 0,
+          "revenueCents": 0,
+          "powerCents": 0,
+          "leasesCents": 0,
+          "salariesCents": 0,
+          "maintenanceCents": 0,
+          "repairsCents": 0,
+          "freightCents": 0,
+          "contractorCents": 0,
+          "depreciationCents": 0,
+          "drPaymentsCents": 0
+        }
+      ],
+      "negativeCashSinceTick": null,
+      "spendThisMonthCents": {
+        "repairs": 0,
+        "maintenance": 0,
+        "freight": 0,
+        "contractors": 0,
+        "capex": 0,
+        "salaries": 0
+      }
+    },
+    "network": {
+      "links": {}
+    },
+    "events": {
+      "scheduled": []
+    },
+    "progression": {
+      "milestones": {
+        "firstContractRevenue": null,
+        "firstRackPost": null,
+        "firstPreventedFailure": null,
+        "firstMillionMonth": null,
+        "firstMegawatt": null,
+        "fiveNines": null,
+        "threeSites": null,
+        "firstSiteConstruction": null
+      },
+      "tutorialStep": "acceptStarterContract"
+    },
+    "incidents": {
+      "feed": [],
+      "aggregates": {
+        "rack.failed": 0,
+        "cooling.failed": 0,
+        "breaker.tripped": 0,
+        "power.brownout": 0,
+        "contract.slaBreached": 0,
+        "budget.breach": 0,
+        "link.cut": 0
+      }
+    }
+  }
+}

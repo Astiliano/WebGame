@@ -175,6 +175,7 @@ export const EVENT_OWNER: Record<DomainEvent['kind'], DomainKey> = {
   // === economy region — append-only ===
   'economy.spendRequested': 'economy',
   'economy.drPaymentEarned': 'economy',
+  'economy.spendRefunded': 'economy',
   // === network region — append-only ===
   'network.fiberLinkActivated': 'network',
   // === events region — append-only ===

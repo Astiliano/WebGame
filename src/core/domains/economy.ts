@@ -469,6 +469,29 @@ export const economyRealModule: DomainModule<EconomyState> = {
       return { state: { ...next, cashCents: next.cashCents + event.amountCents }, events: [] };
     }
 
+    // 1.0 C0.2 refund scaffold (Beta debt): the inverse of
+    // economy.spendRequested's own posting just below — cash INCREASES by
+    // amountCents (never negative for a refund, unlike spendRequested's
+    // dual-purpose amountCents), spendThisMonthCents[category] DECREASES by
+    // the same amount, floored at 0 (recorded decision, this file's
+    // domain-events.ts EconomySpendRefundedEvent doc comment has the full
+    // cross-month reasoning). No envelope/cap semantics and no emitted
+    // events — same shape as economy.drPaymentEarned above, since a refund
+    // is unconditional income too, just attributed to an existing category
+    // rather than a dedicated P&L line.
+    if (event.kind === 'economy.spendRefunded') {
+      const { category, amountCents } = event;
+      const spentSoFar = state.spendThisMonthCents[category];
+      return {
+        state: {
+          ...state,
+          cashCents: state.cashCents + amountCents,
+          spendThisMonthCents: { ...state.spendThisMonthCents, [category]: Math.max(0, spentSoFar - amountCents) },
+        },
+        events: [],
+      };
+    }
+
     if (event.kind !== 'economy.spendRequested') return { state, events: [] };
     const { category, amountCents, refId } = event;
 
@@ -584,21 +607,45 @@ export const economyRealModule: DomainModule<EconomyState> = {
     return next;
   },
 
-  // Derivable candidates only (see file header note 3 / this file's
-  // day-boundary discussion): the negative-cash abandonment deadline
-  // (directly stored) and the next month boundary (derived from
-  // plHistory.length — see note 1). No day-boundary candidate: even with
-  // `now` widening (task-BI0 — DomainModule.nextScheduledEventTick(state,
-  // now) could in principle derive "next day boundary after now" from `now`
-  // alone), EconomyState still has no stored "last processed tick" anchor,
-  // and adding a brand-new candidate here is out of this task's scope
-  // (widening exists to filter STALE existing candidates, not to add new
-  // ones) — daily postings still land correctly because advanceContinuous
-  // folds every day boundary crossed within its own range into one exact
-  // aggregate (daysCrossedIn), and tick() posts them per-tick during
-  // live/fine-resolution play; only a *dedicated* wake-up-exactly-at-each-
-  // day-boundary stop is unavailable pending a stored anchor field —
-  // flagged in task-T4.3-report.md.
+  // ADDED (1.0 C0.2, "scaffold B"): a day-boundary candidate, closing the
+  // T4.3-era gap this comment used to document (see task-T4.3-report.md and
+  // the git history of this comment for the prior reasoning) — derived
+  // straight from `now` (task-BI0's own widened signature already makes
+  // this possible with no stored anchor field: `nextDayBoundaryAfter(now)`
+  // is the smallest multiple of TICKS_PER_DAY strictly greater than `now`,
+  // same "+1" convention as the other two candidates below). This makes the
+  // event-jump loop actually STOP at every daily salary/lease posting
+  // during offline catch-up, rather than relying solely on
+  // advanceContinuous's own daysCrossedIn folding (which still exists and
+  // still matters — see below).
+  //
+  // Interaction with daysCrossedIn (IMPORTANT, read before touching either):
+  // catchup.ts's "due" branch always calls `advanceContinuousAll(fromTick,
+  // toTick - 1)` immediately followed by a discrete `tick()` whose
+  // `ctx.tick` is that SAME `toTick - 1` — so whenever a candidate's real
+  // firing tick is itself a day boundary (guaranteed for month-boundary,
+  // now also true for this new candidate whenever it wins), daysCrossedIn
+  // must NOT also fold that same boundary, or the daily charge posts
+  // twice. daysCrossedIn is exclusive of its own `toTick` for exactly this
+  // reason (see its own doc comment) — verified against a real catchUp()
+  // spanning a month boundary with an active leased room, which charged 2x
+  // before that fix (task-C0.2-report.md).
+  //
+  // KNOWN RESIDUAL GAP (documented, not fixed here — same "best-effort"
+  // tolerance this file already accepts for negative-cash tracking across a
+  // bulk jump, file header note 4): when this candidate's real firing tick
+  // coincides EXACTLY with catchup.ts's own bucket edge/72h cap/remaining-
+  // budget cutoff (`noEventSpanEnd`), the event-jump loop's `>` comparison
+  // treats it as "nothing due within this span" and drains continuously up
+  // to (but excluding, per the fix above) that tick — that one day's charge
+  // is then never independently owned by either call and is skipped for
+  // this catch-up (never double-charged, occasionally under-charged by one
+  // day in this narrow coincidence). Fixing this generally requires
+  // catchup.ts to compare a candidate's real firing tick rather than its
+  // "+1"'d form against `noEventSpanEnd`, which regressed several OTHER
+  // domains' exact-boundary invariants (72h cap overshoot, exact-awaySeconds
+  // tests) when tried — out of this task's scope; flagged in
+  // task-C0.2-report.md for a dedicated follow-up.
   // Note 5 (file header, RESOLVED): both candidates are the tick BEFORE the
   // one tick() actually gets called at during an event-jump (catchup.ts
   // calls tick() with ctx.tick = toTick − 1) — returned + 1 so toTick − 1
@@ -612,7 +659,7 @@ export const economyRealModule: DomainModule<EconomyState> = {
   // `now` — filtered to `> now` before the min, so a stale one can never
   // mask the other still-live candidate.
   nextScheduledEventTick(state, now) {
-    const candidates: number[] = [state.plHistory.length * TICKS_PER_MONTH + 1];
+    const candidates: number[] = [state.plHistory.length * TICKS_PER_MONTH + 1, nextDayBoundaryAfter(now) + 1];
     if (state.negativeCashSinceTick !== null) {
       candidates.push(state.negativeCashSinceTick + BALANCE.abandonment.negativeCashSeconds + 1);
     }
@@ -686,10 +733,51 @@ function exactRevenueCentsOverRange(ctx: TickContext, fromTick: number, toTick: 
   return total;
 }
 
-// Count of TICKS_PER_DAY multiples in (fromTick, toTick] — matches tick()'s
-// own `ctx.tick % TICKS_PER_DAY === 0` firing convention (a boundary
-// exactly at toTick counts; one exactly at fromTick doesn't, since it would
-// already have been handled by whichever call produced fromTick).
+// Count of TICKS_PER_DAY multiples in [fromTick, toTick) — exclusive of
+// BOTH ends (1.0 C0.2 fix, see below), matching exactRevenueCentsOverRange's
+// own `[fromTick, toTick)` convention just above rather than the inclusive-
+// of-toTick convention this used to document.
+//
+// FIXED (1.0 C0.2, discovered while wiring nextScheduledEventTick's new
+// day-boundary candidate — scaffold B): the OLD inclusive-of-toTick formula
+// (`floor(toTick/D) - floor(fromTick/D)`) double-charges lease/salary
+// whenever catchup.ts's event-jump loop's "due" branch fires for a
+// candidate whose real firing tick IS itself a day boundary — true of
+// EVERY month-boundary jump (30 days is always day-aligned) even before
+// this task, and would become true of nearly every jump once a dedicated
+// day-boundary candidate exists (this task). The due branch always calls
+// `advanceContinuousAll(s, fromTick, toTick - 1, ...)` immediately followed
+// by a discrete `tick()` call whose `ctx.tick` is exactly that same
+// `toTick - 1` — so whichever tick the due branch's continuous call ends
+// on is ALSO the exact tick the following discrete tick() processes.
+// Revenue/power already avoid this because exactRevenueCentsOverRange is
+// exclusive of its own `toTick` (the discrete tick() call computes that
+// tick's revenue/power itself, via tickRevenueCents/tickPowerCostCents,
+// with no overlap) — daysCrossedIn was the one holdout using the opposite
+// (right-inclusive) convention, verified by a throwaway reproduction: a
+// real catchUp() spanning a month boundary with an active leased room
+// charged 2x the correct lease amount before this fix (task-C0.2-report.md).
+// Left-exclusive stays: a boundary exactly at fromTick was already charged
+// by whichever call produced that fromTick (chain continuity — each call's
+// toTick becomes the next call's fromTick, so both ends being exclusive
+// keeps every real boundary tick counted by AT MOST one call in the chain,
+// with no double-count). The one remaining gap — a boundary landing exactly
+// on catchup.ts's own bucket-edge/72h-cap/budget cutoff, where no call ever
+// owns it — is the documented, accepted residual (nextScheduledEventTick's
+// own "KNOWN RESIDUAL GAP" comment above has the full reasoning for why
+// fixing catchup.ts's side of this turned out to be out of scope).
 function daysCrossedIn(fromTick: number, toTick: number): number {
-  return Math.floor(toTick / TICKS_PER_DAY) - Math.floor(fromTick / TICKS_PER_DAY);
+  if (toTick <= fromTick) return 0;
+  return Math.floor((toTick - 1) / TICKS_PER_DAY) - Math.floor(fromTick / TICKS_PER_DAY);
+}
+
+// Smallest multiple of TICKS_PER_DAY strictly greater than `now` — the raw
+// (not yet "+1"'d) day boundary nextScheduledEventTick's new candidate is
+// built from. `now` itself may or may not already be a multiple; either way
+// this returns the NEXT one, never `now` itself (tick()'s own day-boundary
+// condition already gates `ctx.tick > 0`, so there's no tick-0 edge case to
+// special-case here either — the smallest possible return value is
+// TICKS_PER_DAY itself, when now is anywhere in [0, TICKS_PER_DAY)).
+function nextDayBoundaryAfter(now: number): number {
+  return (Math.floor(now / TICKS_PER_DAY) + 1) * TICKS_PER_DAY;
 }

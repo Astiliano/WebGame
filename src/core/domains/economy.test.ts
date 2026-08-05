@@ -407,10 +407,17 @@ describe('dailySalaryCents sums the full staff roster (task-B4.4-brief.md, coord
     const expectedSalary = FOUNDER_SALARY + TECHNICIAN_SALARY + ELECTRICIAN_SALARY + PM_SALARY;
     const state = initialEconomyState();
 
+    // FIXED (1.0 C0.2, daysCrossedIn exclusive-of-toTick): a span ending
+    // EXACTLY on a day boundary (3 * TICKS_PER_DAY here) charges only the 2
+    // FULLY-CONTAINED days — the boundary at toTick itself is deferred to
+    // whichever discrete tick() call a real catchup.ts caller always makes
+    // immediately afterward at that exact tick (economy.ts's daysCrossedIn
+    // doc comment). Direct calls like this one, with no such follow-up
+    // tick(), correctly see 2, not 3.
     const jumped = economyRealModule.advanceContinuous(state, 0, 3 * TICKS_PER_DAY, makeCtx(gs));
 
-    expect(state.cashCents - jumped.cashCents).toBe(3 * (15_000 + expectedSalary));
-    expect(jumped.spendThisMonthCents.salaries).toBe(3 * expectedSalary);
+    expect(state.cashCents - jumped.cashCents).toBe(2 * (15_000 + expectedSalary));
+    expect(jumped.spendThisMonthCents.salaries).toBe(2 * expectedSalary);
   });
 });
 
@@ -740,6 +747,69 @@ describe('economy.drPaymentEarned (Beta B0.2 DR-payment scaffold)', () => {
   });
 });
 
+describe('economy.spendRefunded (1.0 C0.2 refund scaffold — Beta debt)', () => {
+  test('credits cash exactly by amountCents (the inverse of spendRequested\'s debit)', () => {
+    const state: EconomyState = { ...initialEconomyState(), spendThisMonthCents: { ...ZEROED_SPEND, freight: 20_000 } };
+    const event: DomainEvent = { kind: 'economy.spendRefunded', category: 'freight', amountCents: 5_000, refId: 'wo-refund-1' };
+
+    const { state: next, events } = economyRealModule.applyEvent(state, event, makeCtx(stubOnlyState));
+
+    expect(next.cashCents).toBe(state.cashCents + 5_000);
+    expect(events).toEqual([]);
+  });
+
+  test('decrements spendThisMonthCents[category] by amountCents — the inverse of spendRequested\'s increment', () => {
+    const state: EconomyState = { ...initialEconomyState(), spendThisMonthCents: { ...ZEROED_SPEND, freight: 20_000 } };
+    const event: DomainEvent = { kind: 'economy.spendRefunded', category: 'freight', amountCents: 5_000, refId: 'wo-refund-2' };
+
+    const { state: next } = economyRealModule.applyEvent(state, event, makeCtx(stubOnlyState));
+
+    expect(next.spendThisMonthCents.freight).toBe(15_000);
+    // every OTHER category's accumulator stays untouched.
+    expect(next.spendThisMonthCents.repairs).toBe(0);
+  });
+
+  // Recorded decision (task-C0.2-brief.md): a refund for a charge posted in
+  // an EARLIER (already-closed) month still decrements the CURRENT live
+  // month's spendThisMonthCents[category] — floored at 0, never negative in
+  // storage (a "spent so far" cap-tracking accumulator going negative isn't
+  // meaningful) — so a refund exceeding this month's own spend in that
+  // category simply zeroes out this month's contribution to that category's
+  // eventual P&L line via closeMonth's existing mapping, rather than
+  // borrowing against a month that already closed.
+  test('floors spendThisMonthCents[category] at 0 — a refund larger than this month\'s own spend in that category never goes negative', () => {
+    const state: EconomyState = { ...initialEconomyState(), spendThisMonthCents: { ...ZEROED_SPEND, freight: 3_000 } };
+    const event: DomainEvent = { kind: 'economy.spendRefunded', category: 'freight', amountCents: 10_000, refId: 'wo-refund-cross-month' };
+
+    const { state: next } = economyRealModule.applyEvent(state, event, makeCtx(stubOnlyState));
+
+    expect(next.cashCents).toBe(state.cashCents + 10_000); // cash still credited in full
+    expect(next.spendThisMonthCents.freight).toBe(0); // floored, not -7_000
+  });
+
+  test('the eventual P&L line reflects the refund via the SAME closeMonth mapping spendRequested already posts through — no separate write path', () => {
+    const state: EconomyState = { ...initialEconomyState(), spendThisMonthCents: { ...ZEROED_SPEND, repairs: 25_000 } };
+    const refunded = economyRealModule.applyEvent(
+      state,
+      { kind: 'economy.spendRefunded', category: 'repairs', amountCents: 10_000, refId: 'wo-refund-3' },
+      makeCtx(stubOnlyState),
+    ).state;
+
+    const { state: closed } = economyRealModule.tick(refunded, makeCtx(stubOnlyState, { tick: TICKS_PER_MONTH }));
+    expect(closed.plHistory[0]?.repairsCents).toBe(15_000);
+  });
+
+  test('accumulates across multiple refund events within the same open month', () => {
+    const state: EconomyState = { ...initialEconomyState(), spendThisMonthCents: { ...ZEROED_SPEND, contractors: 30_000 } };
+    const ctx = makeCtx(stubOnlyState);
+    const first = economyRealModule.applyEvent(state, { kind: 'economy.spendRefunded', category: 'contractors', amountCents: 4_000, refId: 'wo-r1' }, ctx);
+    const second = economyRealModule.applyEvent(first.state, { kind: 'economy.spendRefunded', category: 'contractors', amountCents: 6_000, refId: 'wo-r2' }, ctx);
+
+    expect(second.state.cashCents).toBe(state.cashCents + 10_000);
+    expect(second.state.spendThisMonthCents.contractors).toBe(20_000);
+  });
+});
+
 // task-B4.4-brief.md Part 1 — "verification with teeth": synthetic
 // authorized spends proving category 'contractors' -> contractorCents,
 // 'freight' -> freightCents, 'repairs' -> repairsCents at authorization
@@ -909,10 +979,14 @@ describe('advanceContinuous (exact aggregates, not averaged)', () => {
     expect(Math.abs(jumped.cashCents - stepped.cashCents)).toBeLessThanOrEqual(10);
   });
 
-  test('folds every day-boundary lease charge exactly across a multi-day jump', () => {
+  test('folds every FULLY-CONTAINED day-boundary lease charge across a multi-day jump (1.0 C0.2: exclusive of toTick)', () => {
+    // A span ending exactly at 3 * TICKS_PER_DAY only fully contains 2 day
+    // boundaries — the one exactly AT toTick is deferred to a follow-up
+    // discrete tick() (see daysCrossedIn's doc comment; no such call
+    // happens in this direct, standalone invocation).
     const state = initialEconomyState();
     const jumped = economyRealModule.advanceContinuous(state, 0, 3 * TICKS_PER_DAY, makeCtx(gameStateWithStarterRoom));
-    expect(jumped.cashCents).toBe(state.cashCents - 3 * 15_000);
+    expect(jumped.cashCents).toBe(state.cashCents - 2 * 15_000);
   });
 
   // task-I2-report.md finding: advanceContinuous moved cashCents for
@@ -933,16 +1007,22 @@ describe('advanceContinuous (exact aggregates, not averaged)', () => {
     expect(plDelta).toBe(cashDelta);
   });
 
-  test('credits the open plHistory month (leases) exactly across a multi-day jump', () => {
+  test('credits the open plHistory month (leases) exactly across a multi-day jump (1.0 C0.2: exclusive of toTick)', () => {
     const state = initialEconomyState();
     const jumped = economyRealModule.advanceContinuous(state, 0, 3 * TICKS_PER_DAY, makeCtx(gameStateWithStarterRoom));
-    expect(jumped.plHistory[0]?.leasesCents).toBe(3 * 15_000);
+    expect(jumped.plHistory[0]?.leasesCents).toBe(2 * 15_000);
   });
 
   test('offlineRateMultiplier scales the aggregate the same way tick() does', () => {
+    // Span width 2 * TICKS_PER_DAY so the ONE day boundary being tested
+    // (at TICKS_PER_DAY) is strictly inside [fromTick, toTick), not sitting
+    // exactly at toTick itself — daysCrossedIn is now exclusive of toTick
+    // (1.0 C0.2), so a span ending exactly at TICKS_PER_DAY would (correctly)
+    // charge zero here, same reason the "folds every FULLY-CONTAINED
+    // day-boundary" test above lost its 3rd day.
     const state = initialEconomyState();
-    const full = economyRealModule.advanceContinuous(state, 0, TICKS_PER_DAY, makeCtx(gameStateWithStarterRoom, { offlineRateMultiplier: 1.0 }));
-    const half = economyRealModule.advanceContinuous(state, 0, TICKS_PER_DAY, makeCtx(gameStateWithStarterRoom, { offlineRateMultiplier: 0.5 }));
+    const full = economyRealModule.advanceContinuous(state, 0, 2 * TICKS_PER_DAY, makeCtx(gameStateWithStarterRoom, { offlineRateMultiplier: 1.0 }));
+    const half = economyRealModule.advanceContinuous(state, 0, 2 * TICKS_PER_DAY, makeCtx(gameStateWithStarterRoom, { offlineRateMultiplier: 0.5 }));
     expect(state.cashCents - full.cashCents).toBe(15_000);
     expect(state.cashCents - half.cashCents).toBe(7500);
   });
@@ -967,12 +1047,22 @@ describe('nextScheduledEventTick', () => {
   // tick AHEAD of the tick the strict-equality check actually fires on, or
   // the jump lands exactly one tick short and the transition is silently
   // skipped (economy.ts's file-header note 5).
-  test('with no negative-cash streak, returns the next month boundary derived from plHistory.length, plus 1', () => {
+  test('with a fresh game (now = 0) and no negative-cash streak, the day boundary wins — it is always sooner than a month away', () => {
     const state = initialEconomyState(); // plHistory has 1 (open) entry
-    expect(economyRealModule.nextScheduledEventTick(state, 0)).toBe(TICKS_PER_MONTH + 1);
+    expect(economyRealModule.nextScheduledEventTick(state, 0)).toBe(TICKS_PER_DAY + 1);
   });
 
-  test('after N closed months, returns (N+1) * TICKS_PER_MONTH, plus 1', () => {
+  // now = TICKS_PER_MONTH − 1 (the last tick of month 0) — a month is
+  // exactly 30 days, so the next day boundary and the next month boundary
+  // are the SAME real tick here, isolating the month-boundary formula
+  // itself from the day-boundary candidate that would otherwise dominate
+  // (previous test) at an earlier `now`.
+  test('on the final tick of a month, the (coinciding) day and month boundaries both return plHistory.length * TICKS_PER_MONTH, plus 1', () => {
+    const state = initialEconomyState(); // plHistory has 1 (open) entry
+    expect(economyRealModule.nextScheduledEventTick(state, TICKS_PER_MONTH - 1)).toBe(TICKS_PER_MONTH + 1);
+  });
+
+  test('after N closed months, on the final tick of that Nth month, returns (N+1) * TICKS_PER_MONTH, plus 1', () => {
     const zeroedMonth = (monthIndex: number) => ({
       monthIndex,
       revenueCents: 0,
@@ -990,11 +1080,32 @@ describe('nextScheduledEventTick', () => {
       ...initialEconomyState(),
       plHistory: [zeroedMonth(0), zeroedMonth(1), zeroedMonth(2)],
     };
-    expect(economyRealModule.nextScheduledEventTick(state, 0)).toBe(3 * TICKS_PER_MONTH + 1);
+    expect(economyRealModule.nextScheduledEventTick(state, 3 * TICKS_PER_MONTH - 1)).toBe(3 * TICKS_PER_MONTH + 1);
   });
 
-  test('a near-term negative-cash deadline wins over a distant month boundary, plus 1', () => {
-    const state: EconomyState = { ...initialEconomyState(), negativeCashSinceTick: 1000 };
-    expect(economyRealModule.nextScheduledEventTick(state, 0)).toBe(1000 + BALANCE.abandonment.negativeCashSeconds + 1);
+  test('a near-term negative-cash deadline wins over both the month boundary and the day boundary, plus 1', () => {
+    // The streak started on the PREVIOUS calendar day (tick 50_000, day 0)
+    // relative to `now` (tick 100_000, day 1) — its 24h deadline
+    // (50_000 + negativeCashSeconds) lands before `now`'s own next day
+    // boundary (day 2's start), so it wins despite the day-boundary
+    // candidate now always being in play.
+    const state: EconomyState = { ...initialEconomyState(), negativeCashSinceTick: 50_000 };
+    expect(economyRealModule.nextScheduledEventTick(state, 100_000)).toBe(50_000 + BALANCE.abandonment.negativeCashSeconds + 1);
+  });
+
+  describe('1.0 C0.2 — day-boundary candidate', () => {
+    test('returns the smallest multiple of TICKS_PER_DAY strictly greater than `now`, plus 1', () => {
+      const state = initialEconomyState();
+      expect(economyRealModule.nextScheduledEventTick(state, 50_000)).toBe(TICKS_PER_DAY + 1);
+      expect(economyRealModule.nextScheduledEventTick(state, TICKS_PER_DAY)).toBe(2 * TICKS_PER_DAY + 1);
+      expect(economyRealModule.nextScheduledEventTick(state, TICKS_PER_DAY + 1)).toBe(2 * TICKS_PER_DAY + 1);
+    });
+
+    test('never returns a candidate <= now, even right at a day boundary', () => {
+      const state = initialEconomyState();
+      // now = TICKS_PER_DAY (exactly day 1's boundary) — the NEXT one
+      // (day 2's), not day 1's own boundary again, per the "> now" contract.
+      expect(economyRealModule.nextScheduledEventTick(state, TICKS_PER_DAY)).toBe(2 * TICKS_PER_DAY + 1);
+    });
   });
 });
