@@ -942,38 +942,77 @@ function updateAnchorOfferForSite(next: ContractsState, ctx: TickContext, site: 
 // alone) and not yet expired as of `nowTick` (an offer whose TTL already
 // elapsed this same tick is about to be purged by tick()'s own step 2, which
 // runs AFTER this function — counting it here would needlessly suppress a
-// refresh that has genuine room).
-function countLiveNonAnchorOffersForSite(board: ContractsState['board'], site: SiteId, nowTick: number): number {
+// refresh that has genuine room). Returns the offers themselves (not just a
+// count) so refreshBoardForSite can derive BOTH the cap check and the
+// fillable-offer check from one scan.
+function liveNonAnchorOffersForSite(board: ContractsState['board'], site: SiteId, nowTick: number): Offer[] {
   const prefix = `offer-${site}-`;
-  let count = 0;
+  const result: Offer[] = [];
   for (const offer of Object.values(board)) {
     if (offer.anchor) continue;
     if (offer.expiresAtTick <= nowTick) continue;
     if (!offer.id.startsWith(prefix)) continue;
-    count++;
+    result.push(offer);
   }
-  return count;
+  return result;
+}
+
+// Orchestrator correction round (post-item-6, "the crowd-out fix"): the
+// §8.4 guarantee this exists to serve is "a fillable offer always exists
+// on the board", NOT "generate one brand-new guaranteed offer every single
+// refresh cycle" — those were equivalent before the cap existed (nothing
+// else constrained how many offers could pile up), but once
+// guaranteedFillableOffer's own output counts toward the SAME cap it's
+// exempt from gating (required for the cap's own steady-state math to hold
+// — excluding it from the count would let the board settle well above
+// cap+1), an unconditional new one every cycle perpetually eats most of the
+// cap budget for itself (its own TTL, guaranteedFillableOfferTicks =
+// 10_800 = 6 refresh cycles, is comparable to the cap), crowding out hashed
+// (G1/G2/L1/training/researchCpu/batch) variety almost entirely at steady
+// state — confirmed empirically (827 AC1/guaranteed vs. 70 G1 offers over a
+// 15-day passive board simulation) and the direct cause of 3 real
+// balance-sim regressions (day0-11-cash-floor, saturation-day-bound,
+// packing-band) once the naive "always generate" cap landed.
+// Fix: generate the guaranteed offer only when no LIVE offer already
+// satisfies the same "trivially fillable" shape it exists to guarantee —
+// exactly guaranteedFillableOffer's own output shape (AC1, 1 compute slot,
+// within AC1's own max draw), so a hashed offer that happens to roll the
+// identical shape also satisfies the guarantee, same as a guaranteed offer
+// would. This keeps the §8.4 floor property intact (checked every refresh,
+// not just once) while letting hashed variety actually use the cap budget
+// once one fillable offer is already live.
+function isGuaranteedFillableShape(offer: Offer): boolean {
+  return !offer.anchor && offer.requiredTier === 'AC1' && offer.computeSlots <= 1 && offer.maxDrawMW <= BALANCE.tiers.AC1.maxDrawMW;
 }
 
 function refreshBoardForSite(state: ContractsState, seed: string, site: SiteId, nowTick: number, highestOwnedTier: HardwareTier | null): ContractsState {
   const periodIndex = Math.floor(nowTick / BALANCE.board.refreshTicks);
   const newOffers: Offer[] = [];
+  const liveBefore = liveNonAnchorOffersForSite(state.board, site, nowTick);
   // Beta final-review item 6: skip HASHED generation once the site is
-  // already at/above the cap — guaranteedFillableOffer below stays
-  // unconditional (it's the legality backstop: without it, a fleet that
-  // can't yet meet any hashed offer's requirements has literally nothing
-  // fillable on the board). Since the guaranteed offer is itself non-anchor
-  // and counts toward next refresh's total, the steady state settles at
-  // approximately cap (not cap - 1): a cycle that pushes the count to
-  // exactly the cap via the guaranteed offer alone still lets the NEXT
-  // refresh's hashed pair through once enough TTLs lapse, so the bound is
-  // cap + 1, not a hard ceiling of cap.
-  if (countLiveNonAnchorOffersForSite(state.board, site, nowTick) < BALANCE.board.maxLiveNonAnchorOffersPerSite) {
+  // already at/above the cap — guaranteedFillableOffer below stays the
+  // legality backstop (a fleet that can't yet meet any hashed offer's
+  // requirements must always have SOMETHING fillable on the board), just no
+  // longer unconditionally regenerated every cycle (see
+  // isGuaranteedFillableShape's own comment). Since the guaranteed offer,
+  // when it does generate, is itself non-anchor and counts toward next
+  // refresh's total, the steady state settles at approximately cap (not
+  // cap - 1): a cycle that pushes the count to exactly the cap still lets
+  // the NEXT refresh's hashed pair through once enough TTLs lapse, so the
+  // bound is cap + 1, not a hard ceiling of cap.
+  if (liveBefore.length < BALANCE.board.maxLiveNonAnchorOffersPerSite) {
     for (let slot = 0; slot < OFFERS_PER_REFRESH; slot++) {
       newOffers.push(generateHashedOffer(seed, site, periodIndex, slot, nowTick, highestOwnedTier));
     }
   }
-  newOffers.push(guaranteedFillableOffer(site, periodIndex, nowTick));
+  // Checked against liveBefore AND this cycle's own freshly-generated
+  // hashed offers — a hashed offer rolled THIS same cycle that happens to
+  // land on the fillable shape already satisfies the guarantee, so no
+  // redundant guaranteed offer is added on top of it.
+  const alreadyFillable = liveBefore.some(isGuaranteedFillableShape) || newOffers.some(isGuaranteedFillableShape);
+  if (!alreadyFillable) {
+    newOffers.push(guaranteedFillableOffer(site, periodIndex, nowTick));
+  }
 
   const board = { ...state.board };
   for (const offer of newOffers) board[offer.id] = offer;

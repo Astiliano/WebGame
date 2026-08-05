@@ -307,9 +307,13 @@ describe('tick — deterministic board refresh (§3.7)', () => {
 // Beta final-review item 6 (beta-final-review.md §C, the "teal wall"):
 // BALANCE.board.maxLiveNonAnchorOffersPerSite caps refreshBoardForSite's
 // HASHED offer generation once the site's live non-anchor offer count is
-// at/above the cap; guaranteedFillableOffer stays unconditional (the
-// legality backstop) and anchor offers are exempt entirely (a wholly
-// separate code path, updateAnchorOfferForSite).
+// at/above the cap; anchor offers are exempt entirely (a wholly separate
+// code path, updateAnchorOfferForSite). guaranteedFillableOffer remains the
+// §8.4 legality backstop but — orchestrator correction round, after the
+// naive "always generate" cap crowded out hashed variety and broke 3
+// balance-sim assertions — is now generated only when no LIVE offer
+// (hashed or guaranteed) already satisfies the same trivially-fillable
+// shape (isGuaranteedFillableShape's own comment, domains/contracts.ts).
 describe('board-offer cap (Beta final-review item 6, §C "teal wall")', () => {
   // Simulates one tick() call exactly on each refresh boundary — TTL expiry
   // (tick()'s own step 2) and the cap check both only evaluate inside a
@@ -330,6 +334,67 @@ describe('board-offer cap (Beta final-review item 6, §C "teal wall")', () => {
   function liveNonAnchorCount(state: ContractsState, atTick: number): number {
     return Object.values(state.board).filter((o) => !o.anchor && o.expiresAtTick > atTick).length;
   }
+
+  // Same "trivially fillable" predicate isGuaranteedFillableShape checks
+  // (domains/contracts.ts) and the pre-existing "every refresh always
+  // contains at least 1 guaranteed fill-able offer" test above already use
+  // — inlined here too since the domain function isn't exported.
+  function isFillableShape(o: Offer): boolean {
+    return o.requiredTier === 'AC1' && o.computeSlots <= 1 && o.maxDrawMW <= BALANCE.tiers.AC1.maxDrawMW;
+  }
+
+  test('a hashed offer that already satisfies the guaranteed-fillable shape suppresses a redundant guaranteed regeneration (orchestrator correction round: the crowd-out fix)', () => {
+    const gs = baseGameState();
+    // Injected directly into the board (rather than relying on a hashed
+    // roll, which isn't controllable from a test) — same site-id-prefixed
+    // shape refreshBoardForSite's own live-offer scan requires
+    // (`offer-${site}-...`), non-anchor, matching isFillableShape, live well
+    // past this refresh.
+    const existingFillable: Offer = makeOffer({ id: offerId('offer-site-a-9999-0'), requiredTier: 'AC1', computeSlots: 1, maxDrawMW: 0.2, anchor: false, expiresAtTick: 50_000 });
+    const state: ContractsState = { ...initialContractsState(), board: { [existingFillable.id]: existingFillable } };
+
+    const { state: next } = contractsRealModule.tick(state, makeCtx(gs, { tick: 0 }));
+
+    // guaranteedFillableOffer's own deterministic id shape for this refresh
+    // (periodIndex 0, slot OFFERS_PER_REFRESH = 2, contracts.ts's own
+    // private const) — must NOT have been generated, since a live fillable
+    // offer already existed.
+    const guaranteedId = offerId('offer-site-a-0-2');
+    expect(next.board[guaranteedId]).toBeUndefined();
+    // The pre-existing fillable offer itself is untouched (still satisfies
+    // the guarantee on its own).
+    expect(next.board[existingFillable.id]).toEqual(existingFillable);
+    expect(Object.values(next.board).some(isFillableShape)).toBe(true); // the guarantee itself still holds
+  });
+
+  test('§8.4 floor property: when the only live fillable offer expires exactly at a refresh boundary, that same refresh regenerates one (no gap)', () => {
+    const gs = baseGameState();
+    // Expires the tick BEFORE the refresh fires — by the time
+    // refreshBoardForSite's live-offer scan runs (nowTick ===
+    // BALANCE.board.refreshTicks), this offer's own expiresAtTick <=
+    // nowTick, so the live-offer filter (liveNonAnchorOffersForSite's own
+    // `expiresAtTick > nowTick` check) already treats it as gone — exactly
+    // the "only fillable offer expires mid-cycle" edge the fix must not
+    // leave a gap on.
+    const expiringFillable: Offer = makeOffer({
+      id: offerId('offer-site-a-expiring-0'),
+      requiredTier: 'AC1',
+      computeSlots: 1,
+      maxDrawMW: 0.2,
+      anchor: false,
+      expiresAtTick: BALANCE.board.refreshTicks - 1,
+    });
+    const state: ContractsState = {
+      ...initialContractsState(),
+      board: { [expiringFillable.id]: expiringFillable },
+      nextBoardRefreshTick: { [SITE_A]: BALANCE.board.refreshTicks },
+    };
+
+    const { state: next } = contractsRealModule.tick(state, makeCtx(gs, { tick: BALANCE.board.refreshTicks }));
+
+    const liveFillable = Object.values(next.board).filter((o) => isFillableShape(o) && o.expiresAtTick > BALANCE.board.refreshTicks);
+    expect(liveFillable.length).toBeGreaterThanOrEqual(1); // the floor property holds: a fillable offer exists again the very refresh the old one lapsed
+  });
 
   test('board saturates at the cap over many refresh cycles (steady-state <= cap + 1, the guaranteed offer)', () => {
     const gs = baseGameState();
@@ -372,8 +437,8 @@ describe('board-offer cap (Beta final-review item 6, §C "teal wall")', () => {
     });
     let state: ContractsState = { ...initialContractsState(), repPoints: { [SITE_A]: 55 } }; // 3-star eligibility from tick 0 (2 qualifying G1 racks)
     let tick = 0;
-    // 150 cycles: comfortably saturates the non-anchor cap (well within the
-    // first 60, per the saturation test above) AND crosses
+    // 150 cycles: well within the first 60 the saturation test above needs
+    // to exercise the cap machinery, AND crosses
     // BALANCE.anchorBoard.offerLagTicks (259_200 / 1800 = 144 cycles) so the
     // anchor offer actually surfaces within this same run.
     for (let i = 0; i < 150; i++) {
@@ -383,9 +448,20 @@ describe('board-offer cap (Beta final-review item 6, §C "teal wall")', () => {
     }
 
     const live = liveNonAnchorCount(state, tick);
-    expect(live).toBeGreaterThanOrEqual(BALANCE.board.maxLiveNonAnchorOffersPerSite); // confirms the cap was actually reached, not a vacuous pass
+    // Orchestrator correction round: guaranteedFillableOffer is no longer
+    // unconditional (isGuaranteedFillableShape's own comment) — a hashed
+    // offer occasionally rolls the same trivially-fillable shape and
+    // suppresses that cycle's guaranteed offer, so the exact cap ceiling
+    // isn't hit on every seed/fixture anymore (that's the fix working as
+    // intended, not a regression: this specific run settles at 7, one under
+    // cap). What this test still needs is confirmation that many cycles of
+    // real generation genuinely ran (not a vacuous near-empty board) and
+    // stayed within the cap+1 bound — exact saturation is the DEDICATED
+    // "board saturates" test's job, above.
+    expect(live).toBeGreaterThan(BALANCE.board.maxLiveNonAnchorOffersPerSite / 2);
+    expect(live).toBeLessThanOrEqual(BALANCE.board.maxLiveNonAnchorOffersPerSite + 1);
     const anchorOffers = Object.values(state.board).filter((o) => o.anchor);
-    expect(anchorOffers).toHaveLength(1); // surfaced despite the non-anchor board sitting at/over cap
+    expect(anchorOffers).toHaveLength(1); // surfaced despite the non-anchor board sitting at/near cap
   });
 
   test('determinism preserved: same seed, same refresh-cycle sequence, produces the exact same board with the cap active', () => {
