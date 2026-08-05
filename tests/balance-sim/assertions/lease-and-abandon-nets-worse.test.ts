@@ -37,6 +37,32 @@
 //    is the SHORTER, cleaner window, not the longer, noisier one: it
 //    isolates the actual mechanism being tested instead of getting
 //    swamped by a confound that has nothing to do with lease-and-abandon.
+//
+// 3. RE-MEASURED (Beta reconciliation fix wave, 2026-08-05, after
+//    row.leaseOpen's $4,000 capex — BALANCE.rowFitOutCents — merged
+//    alongside the board-offer-cap fix): the purchase-timing confound
+//    documented in #2 above no longer stays clear of the day-11 FINAL
+//    comparison either. .superpowers/sdd/2026-08-04-hyperscale-beta/
+//    investigation-lease-dr.md previously found the confound's onset at
+//    day 10 and judged test 1's single day-11 endpoint safe ("by day 11
+//    the purchase-timing noise has fully resolved either way"). Re-run
+//    honestly (a fresh scratch day-by-day trace dump): with the $4,000
+//    row-open capex now also drawing down cash, baseline's 7th-rack
+//    purchase now lands exactly ON day 11 (fleet 6->7), while churn's own
+//    7th-rack purchase doesn't land until day 12 (still fleet 6 at day
+//    11). Baseline's fresh rack posts at 50% book value on ITS OWN
+//    purchase day, so baseline's day-11 netWorthCents (4,037,147)
+//    transiently reads LOWER than churn's (4,332,147), even though churn
+//    is genuinely worse off operationally — the exact inversion mechanism
+//    #2 describes, now landing on the window's own final day instead of
+//    resolving before it. Applying the
+//    same established remedy as test 2 (operatingNetCents — capex-timing-
+//    immune by construction): baseline's operatingNetCents (2,587,147) is
+//    strictly greater than churn's (2,482,147) at day 11, confirming
+//    lease-and-abandon is still strictly worse operationally — the
+//    inversion is confound noise, not a real economics reversal. Test 1
+//    below now asserts on operatingNetCents too, for the same reason test
+//    2 already does.
 import { describe, expect, test } from 'vitest';
 import { BALANCE } from '@core/balance';
 import type { RoomId } from '@core/ids';
@@ -89,9 +115,16 @@ describe('lease-and-abandon nets worse (design §5.3)', () => {
   const churnFinal = must(traceForDay(churn.trace, DAYS), 'churn day-11 entry');
   const baselineFinal = must(traceForDay(baseline.trace, DAYS), 'baseline day-11 entry');
 
-  test('by day 11, a habitual lease-and-abandon churner has strictly less net worth than the planning baseline (the lease fees are a pure cost with no offsetting revenue)', () => {
+  // Asserts operatingNetCents, not netWorthCents — see file header point 3:
+  // a capex-purchase-timing confound (baseline's 7th rack posting at 50%
+  // book value on day 11 itself) now lands squarely on this window's final
+  // day, so the point-in-time balance-sheet comparison is no longer safe
+  // here either. operatingNetCents is immune to that by construction and
+  // asserts exactly the claim this test makes ("the lease fees are a pure
+  // cost with no offsetting revenue"), same metric test 2 below already uses.
+  test('by day 11, a habitual lease-and-abandon churner has strictly worse operating economics than the planning baseline (the lease fees are a pure cost with no offsetting revenue)', () => {
     expect(churn.trace.some((entry) => entry.events.includes('room.lease'))).toBe(true); // sanity: churn actually happened
-    expect(baselineFinal.netWorthCents).toBeGreaterThan(churnFinal.netWorthCents);
+    expect(baselineFinal.operatingNetCents).toBeGreaterThan(churnFinal.operatingNetCents);
   });
 
   // Asserts operatingNetCents (revenue + DR payments minus operating costs),

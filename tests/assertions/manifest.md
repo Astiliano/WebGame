@@ -18,10 +18,10 @@ file, per task-I5-brief.md's "files exist, `describe.todo` with gate reason").
 | tier-window-organic G1 (greedy-ROI buys first G1 in the day 5–7 window) | ✅ **passes** (Finding 1 resolved by orchestrator ruling) — one honest timing note: the bot's first G1 buy lands day 0, earlier than the narrated window, see the test file header | `tier-window-organic-g1.test.ts` |
 | daily check-ins out-earn 3-day gaps (§3.2) | ✅ | `daily-checkins-beat-3-day-gaps.test.ts` |
 | unlucky-run rep recovery (2–3 hazard-driven breaches in week 1 still recover to anchor-eligible rep within a bounded window, §3.7) | ✅ | `unlucky-run-rep-recovery.test.ts` |
-| lease-and-abandon nets worse (habitual speculative lease/abandon vs. planning, §5.3) | ✅ | `lease-and-abandon-nets-worse.test.ts` |
+| lease-and-abandon nets worse (habitual speculative lease/abandon vs. planning, §5.3) | ✅ — Beta reconciliation fix wave (2026-08-05, see Finding 10): the day-11 final comparison (test 1) moved from `netWorthCents` to `operatingNetCents`, same capex-timing-immune metric test 2 already uses, after row.leaseOpen's $4,000 capex shifted the purchase-timing confound onto the window's own final day. | `lease-and-abandon-nets-worse.test.ts` |
 | packing-band: complementary-peak packing density under one row breaker's fixed MW capacity (re-scoped by orchestrator ruling from the original "3–10× revenue-per-MW" framing — see Finding 2) | ✅ real, positive, reproducible effect (~1.06×, measured on live G1 board offers) — Beta BI2 re-assessed with the new 3-archetype board (training added), still ~1.10×, see Finding 7 | `packing-band.test.ts` |
 | packing-band 3–10× (naive vs. pattern-aware placement revenue-per-MW, original §2 framing) | ⛔ still gated (Beta BI2 re-checked, RATIFYING Finding 2 again — see Finding 7): Beta's real training archetype (60-tick sawtooth, `BALANCE.patterns.training`) gives genuinely different phase-shape diversity, but the ratio is still ~1.10×, not 3-10× — same root cause as Finding 2 (same-tier offers have identical revenue-per-MW by formula construction, so the gain can only come from admitted nominal MW, never a higher-value mix). | *(folded into `packing-band.test.ts`'s file-header note — no separate stub; see Findings 2 and 7)* |
-| no-beat-gap >5–6 days, day 0–22 (§2) | ✅ un-gated (Beta BI2), scoped to day 0–22 per this task's brief (Fleet Command/second-site/L1 beats stay out of Beta 1.0 scope, global-constraints.md) — **two real violations, see Finding 6 and Finding 9**: the day-5→day-13 gap is 8 days and the day-15→day-22 gap is 7 days (both `test.fails`), every other consecutive beat gap in the window is within the 5–6-day bound (real, unwrapped). | `no-beat-gap-5-6-days.test.ts` |
+| no-beat-gap >5–6 days, day 0–22 (§2) | ✅ un-gated (Beta BI2), scoped to day 0–22 per this task's brief (Fleet Command/second-site/L1 beats stay out of Beta 1.0 scope, global-constraints.md) — **one real violation, see Finding 6** (Finding 9's second violation was closed by a later merge, see Finding 10): the day-5→day-13 gap is 8 days (`test.fails`), every other consecutive beat gap in the window (real beat calendar: day 0, 1, 3, 5, 13, 15, 17) is within the 5–6-day bound (real, unwrapped). | `no-beat-gap-5-6-days.test.ts` |
 | tier-window-organic G1→G2 (§8.4 round-8) | ✅ un-gated (Beta BI2) — mechanism is now genuinely reachable (a real densification swap fires, unwrapped test) — **window target still fails, see Finding 5**: swap observed ~day 33 vs. the day 19–22 target, `test.fails`. G2/L1 are purchasable from game start in Beta (`new-game.ts` seeds `unlockedTiers: ALL_HARDWARE_TIERS`), so the alpha-era "no unlock path" blocker no longer applies at all — the remaining gap is purely the same capital-accumulation-pacing finding saturation-day-bound.test.ts documents (the swap is causally downstream of the feed wall). | `tier-window-organic-g2-l1.test.ts` |
 | total-to-Fleet-Command (day 31 greedy-ROI / day 33 fixed-queue target) | ⛔ still gated: Fleet Command's prerequisites (second site + first fiber link) need multi-site, explicitly out of Beta 1.0 scope (global-constraints.md: "multi-site/map/geography ... Fleet Command" stay 1.0-only) — not attempted this round, out of BI2's authorized scope. | `total-to-fleet-command.test.ts` |
 | anchor-beat window (3★ rep crossed day 12–15, anchor signed within a 3-day board lag) | ✅ un-gated (Beta BI2) — the mechanism is real: `anchor.sign` is genuinely dispatched by the policy once the board surfaces a real `anchor: true` offer (Beta B4.2's `updateAnchorOfferForSite`), no longer a scripted `apply()` bypass — **both exact-day targets still fail, see Finding 6**: 3★ crosses ~day 8 (early), signs ~day 22 (late relative to the day-8 crossing); both `test.fails`, mechanism-reachability itself asserted for real. | `anchor-beat-window.test.ts` |
@@ -384,3 +384,53 @@ for 1.0's balance work"), this new gap joins the same disposition as
 Finding 6's day-5→day-13 gap: kept `test.fails` in `no-beat-gap-5-6-
 days.test.ts` (now two detectors, one per gap), bound UNCHANGED, policy
 UNCHANGED — measured and documented, not closed.
+
+## Finding 10 (Beta reconciliation fix wave, 2026-08-05 — Finding 9's gap closed by a later merge; a second confound re-surfaces in lease-and-abandon-nets-worse.test.ts)
+
+Two independently-green fix waves — the board-offer-cap + guaranteed-offer
+dedupe of Finding 9 above, and a separate growth-UI wave that wired
+`row.leaseOpen` to a real `BALANCE.rowFitOutCents` ($4,000) capex charge
+(finding A1 fix-now follow-on, see `saturation-day-bound.test.ts`'s own
+manifest row) — merged together and were re-measured honestly rather than
+assumed compatible:
+
+1. **`no-beat-gap-5-6-days.test.ts`**: Finding 9's day-15→day-22 gap is
+   GONE. The $4,000 row-open capex shifts `fixed-queue-policy.ts`'s cash
+   trajectory just enough that the same organic G1 purchase Finding 9
+   describes now lands on day 17 instead of day 22 — day15→day17 is 2
+   days, comfortably inside the 5-6-day bound. Re-verified via a fresh
+   trace dump (not assumed): the real beat calendar is now day 0, 1, 3, 5,
+   13, 15, 17. Only Finding 6's original day-5→day-13 gap (8 days) remains
+   a real violation; the file's pin/detector/manifest text above is
+   updated to match. This is a genuine, if serendipitous, side effect of
+   the merge — not a tuning change to either fix.
+
+2. **`lease-and-abandon-nets-worse.test.ts`**: the SAME capex-purchase-
+   timing confound `.superpowers/sdd/2026-08-04-hyperscale-beta/
+   investigation-lease-dr.md` already diagnosed for test 2 (the monotonic
+   operating-net-gap test) re-surfaced on test 1 (the single day-11 FINAL
+   net-worth comparison), which that investigation had judged safe at day
+   11 ("the purchase-timing noise has fully resolved either way"). With
+   the $4,000 row-open capex also drawing down cash, baseline's 7th-rack
+   purchase now lands exactly ON day 11 instead of day 10 — squarely on
+   the window's own final-comparison day — so baseline's day-11
+   `netWorthCents` transiently reads lower than churn's purely from the
+   fresh rack's 50%-book-value haircut, even though churn is genuinely
+   worse off operationally (confirmed: baseline's `operatingNetCents`,
+   2,587,147, is strictly greater than churn's, 2,482,147, at day 11 — the
+   lease-fee drain never reversed). Applied the same established remedy as
+   test 2, consistently: test 1 now asserts `operatingNetCents` instead of
+   `netWorthCents`. Not a threshold tweak — the metric swap isolates the
+   exact claim the test already makes, using a field the domain already
+   tracks for this purpose, same as investigation-lease-dr.md's original
+   recommended fix for test 2.
+
+3. **`tests/e2e/hire-build-return.spec.ts`**: initially appeared to fail
+   (the "Open Row" control's `data-testid` missing from the DOM entirely).
+   Root-caused as a test-environment artifact, not an app or test bug: a
+   stale `vite preview` server from before this merge was still listening
+   on port 4173, and `playwright.config.ts`'s `reuseExistingServer:
+   !process.env.CI` reused it without rebuilding, so the suite ran against
+   pre-merge UI code that never had row-leasing wired in at all. Killing
+   the stale server and letting Playwright rebuild fixed it with zero
+   source changes — the spec passes clean against a fresh build.
