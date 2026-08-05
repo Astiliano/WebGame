@@ -23,12 +23,41 @@ import { describe, expect, test } from 'vitest';
 import { BALANCE } from '@core/balance';
 import { catchUp } from '@core/catchup';
 import { ALL_HARDWARE_TIERS } from '@core/domains/assets';
+import type { Offer } from '@core/domains/contracts';
 import { trainingTierCeiling } from '@core/domains/contracts';
 import { gameStateMinimal, MINIMAL_OCCUPIED_SLOT_ID, MINIMAL_RACK_ID, MINIMAL_SITE_ID } from '@core/fixtures/gameState.minimal';
-import { apply } from '@core/reducer';
+import { apply, tick } from '@core/reducer';
 import { selectBookValueCents, selectHighestOwnedTier, selectTierSuperseded } from '@core/selectors/assets';
 import type { GameState } from '@core/types';
 import { must } from './testUtil';
+
+// Beta final-review item 6 (BALANCE.board.maxLiveNonAnchorOffersPerSite): once
+// the cap is reached, refreshBoardForSite skips hashed generation until TTL
+// expiry frees room again — so the RATE of distinct new offers generated per
+// period drops sharply after an initial burst (measured: ~1 new distinct
+// offer/period at steady state, not the pre-cap 2/period), and sampling only
+// the FINAL board snapshot (the original approach) under-samples even more
+// (most of what WAS generated has already expired or been evicted by the
+// time catchUp() returns). Stepping one refresh period at a time (same
+// direct-clock-jump idiom contracts.test.ts's own "board archetype mix"
+// tests already use, `contractsRealModule.tick()` via a fixed `ctx.tick` —
+// this is the same trick at the full-GameState-reducer level, since this
+// pairwise file drives the real `tick()`/`apply()` pipeline, not the bare
+// domain module) and unioning every board snapshot's offer ids recovers a
+// true "every offer ever generated over this many periods" sample,
+// independent of how many are simultaneously live. periodsToSample (300,
+// matching contracts.test.ts's own tier-ceiling coverage magnitude) is sized
+// for the cap-throttled generation rate, not the pre-cap 100-draw estimate.
+function accumulateBoardOffersAcrossPeriods(startState: GameState, periods: number): { state: GameState; seen: Offer[] } {
+  let state = startState;
+  const seen = new Map<string, Offer>();
+  for (let i = 0; i < periods; i++) {
+    const targetTick = state.meta.tick + BALANCE.board.refreshTicks;
+    state = tick({ ...state, meta: { ...state.meta, tick: targetTick - 1 } });
+    for (const offer of Object.values(state.contracts.board)) seen.set(offer.id, offer);
+  }
+  return { state, seen: [...seen.values()] };
+}
 
 const G2_LAUNCH = must(BALANCE.generations.launches[0], 'BALANCE.generations.launches[0] (G2)');
 
@@ -65,18 +94,20 @@ describe('assets <-> contracts: the board\'s training-offer tier ceiling widens 
     expect(selectHighestOwnedTier(gameStateMinimal)).toBe('AC1');
     expect(trainingTierCeiling('AC1')).toBe('G1'); // sanity: the pure formula agrees with the fixture's own starting tier
 
-    // 50 board-refresh periods (100 random offer-slot draws, OFFERS_PER_REFRESH
-    // = 2 per period) — pickArchetype's own ~15% training rate makes
-    // P(zero training draws in 100 tries) ≈ 0.85^100 ≈ 1.4e-6, so "at least
-    // one training offer shows up" below is a statistical certainty in
-    // practice, not a coin flip (a smaller sample, 15 periods/30 draws, was
-    // tried first and one seed genuinely rolled zero training offers —
-    // P ≈ 0.76% for that sample size, confirmed by hand — this is the fix,
-    // not a re-roll of the seed).
-    const periodsToSample = 50;
-    const { state: preState } = catchUp(gameStateMinimal, periodsToSample * BALANCE.board.refreshTicks);
+    // 300 board-refresh periods (Beta final-review item 6: the board-offer
+    // cap throttles generation to ~1 new distinct offer/period at steady
+    // state once BALANCE.board.maxLiveNonAnchorOffersPerSite is reached,
+    // down from the pre-cap 2/period — accumulateBoardOffersAcrossPeriods's
+    // own comment has the measured rate — so this needed raising from the
+    // pre-cap 50 periods/100 draws to keep "at least one training offer
+    // shows up" a practical statistical certainty rather than a coin flip;
+    // matches contracts.test.ts's own "board archetype mix" tests' 200-300
+    // period magnitude for the identical class of statistical-coverage
+    // check).
+    const periodsToSample = 300;
+    const { state: preState, seen: seenBefore } = accumulateBoardOffersAcrossPeriods(gameStateMinimal, periodsToSample);
 
-    const trainingOffersBefore = Object.values(preState.contracts.board).filter((o) => o.archetype === 'training');
+    const trainingOffersBefore = seenBefore.filter((o) => o.archetype === 'training');
     expect(trainingOffersBefore.length).toBeGreaterThan(0); // sanity: the archetype mix actually produced some over this many refreshes
     for (const offer of trainingOffersBefore) {
       expect(offer.requiredTier).toBe('G1'); // ceiling === floor === G1 with no tier above AC1 owned yet
@@ -99,15 +130,14 @@ describe('assets <-> contracts: the board\'s training-offer tier ceiling widens 
     expect(selectHighestOwnedTier(afterPurchase)).toBe('G1');
     expect(trainingTierCeiling('G1')).toBe('G2');
 
-    const { state: postState } = catchUp(afterPurchase, periodsToSample * BALANCE.board.refreshTicks);
-    // No extra "generated after purchase" filter needed: contracts.tick()'s
-    // own step 2 (generic offer expiry) already prunes anything with
-    // expiresAtTick <= postState.meta.tick out of the board on every tick,
-    // so whatever training offers remain here — new or (if long-lived
-    // enough) pre-purchase leftovers — are exactly what's still live;
-    // pre-purchase leftovers can only ever show G1, never contaminating the
-    // "some reach G2" or "never L1" checks below.
-    const trainingOffersAfter = Object.values(postState.contracts.board).filter((o) => o.archetype === 'training');
+    const { seen: seenAfter } = accumulateBoardOffersAcrossPeriods(afterPurchase, periodsToSample);
+    // Sampled across every intermediate board snapshot (not just the final
+    // one — see accumulateBoardOffersAcrossPeriods's own comment, Beta
+    // final-review item 6), so this naturally includes both freshly
+    // generated post-purchase training offers and any still-live
+    // pre-purchase leftovers; pre-purchase leftovers can only ever show G1,
+    // never contaminating the "some reach G2" or "never L1" checks below.
+    const trainingOffersAfter = seenAfter.filter((o) => o.archetype === 'training');
     expect(trainingOffersAfter.length).toBeGreaterThan(0);
     expect(trainingOffersAfter.some((o) => o.requiredTier === 'G2')).toBe(true); // the ceiling genuinely widened
     for (const offer of trainingOffersAfter) {

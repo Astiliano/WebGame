@@ -934,11 +934,44 @@ function updateAnchorOfferForSite(next: ContractsState, ctx: TickContext, site: 
   return { ...next, board, anchorOfferState: { ...next.anchorOfferState, [site]: { eligibleSinceTick, offeredAtTick } } };
 }
 
+// Beta final-review item 6 (beta-final-review.md §C): "live for this site" —
+// non-anchor (id shape `offer-${site}-...`; anchor offers use the distinct
+// `offer-anchor-board-${site}-...` shape from anchorOfferId, so this prefix
+// check alone already excludes them — `!offer.anchor` kept too as the
+// explicit, review-specified condition rather than relying on id shape
+// alone) and not yet expired as of `nowTick` (an offer whose TTL already
+// elapsed this same tick is about to be purged by tick()'s own step 2, which
+// runs AFTER this function — counting it here would needlessly suppress a
+// refresh that has genuine room).
+function countLiveNonAnchorOffersForSite(board: ContractsState['board'], site: SiteId, nowTick: number): number {
+  const prefix = `offer-${site}-`;
+  let count = 0;
+  for (const offer of Object.values(board)) {
+    if (offer.anchor) continue;
+    if (offer.expiresAtTick <= nowTick) continue;
+    if (!offer.id.startsWith(prefix)) continue;
+    count++;
+  }
+  return count;
+}
+
 function refreshBoardForSite(state: ContractsState, seed: string, site: SiteId, nowTick: number, highestOwnedTier: HardwareTier | null): ContractsState {
   const periodIndex = Math.floor(nowTick / BALANCE.board.refreshTicks);
   const newOffers: Offer[] = [];
-  for (let slot = 0; slot < OFFERS_PER_REFRESH; slot++) {
-    newOffers.push(generateHashedOffer(seed, site, periodIndex, slot, nowTick, highestOwnedTier));
+  // Beta final-review item 6: skip HASHED generation once the site is
+  // already at/above the cap — guaranteedFillableOffer below stays
+  // unconditional (it's the legality backstop: without it, a fleet that
+  // can't yet meet any hashed offer's requirements has literally nothing
+  // fillable on the board). Since the guaranteed offer is itself non-anchor
+  // and counts toward next refresh's total, the steady state settles at
+  // approximately cap (not cap - 1): a cycle that pushes the count to
+  // exactly the cap via the guaranteed offer alone still lets the NEXT
+  // refresh's hashed pair through once enough TTLs lapse, so the bound is
+  // cap + 1, not a hard ceiling of cap.
+  if (countLiveNonAnchorOffersForSite(state.board, site, nowTick) < BALANCE.board.maxLiveNonAnchorOffersPerSite) {
+    for (let slot = 0; slot < OFFERS_PER_REFRESH; slot++) {
+      newOffers.push(generateHashedOffer(seed, site, periodIndex, slot, nowTick, highestOwnedTier));
+    }
   }
   newOffers.push(guaranteedFillableOffer(site, periodIndex, nowTick));
 

@@ -238,6 +238,18 @@ const BALANCE_UNFROZEN = {
     },
     guaranteedFillableOfferTicks: 10_800,
     anchorOfferLagDays: 3,
+    // Beta final-review item 6 (beta-final-review.md §C, "teal wall"): with
+    // no cap, TTL-only removal (7200-43200 hashed / 10800 guaranteed) plus an
+    // unconditional refresh every refreshTicks converges to a genuine
+    // ~28-34 live non-anchor offers/site steady state by hour 15 (Little's
+    // Law) — visual clutter/decision paralysis, no functional break. 8 is
+    // roughly 2.5 refresh-cycles' worth: comfortably above the 3-per-refresh
+    // floor (2 hashed + 1 guaranteed) so early game and existing board-refresh
+    // assertions are unaffected, comfortably below the ~30-offer passive
+    // steady state. Gates ONLY refreshBoardForSite's hashed-offer generation
+    // (guaranteedFillableOffer stays unconditional, the legality backstop) —
+    // see that function's own comment for the exact mechanism.
+    maxLiveNonAnchorOffersPerSite: 8,
   },
 
   sla: {

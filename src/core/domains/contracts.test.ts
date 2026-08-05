@@ -304,6 +304,101 @@ describe('tick — deterministic board refresh (§3.7)', () => {
   });
 });
 
+// Beta final-review item 6 (beta-final-review.md §C, the "teal wall"):
+// BALANCE.board.maxLiveNonAnchorOffersPerSite caps refreshBoardForSite's
+// HASHED offer generation once the site's live non-anchor offer count is
+// at/above the cap; guaranteedFillableOffer stays unconditional (the
+// legality backstop) and anchor offers are exempt entirely (a wholly
+// separate code path, updateAnchorOfferForSite).
+describe('board-offer cap (Beta final-review item 6, §C "teal wall")', () => {
+  // Simulates one tick() call exactly on each refresh boundary — TTL expiry
+  // (tick()'s own step 2) and the cap check both only evaluate inside a
+  // tick() call, so sampling at refresh boundaries (rather than every
+  // single tick) is equivalent and far cheaper, same precedent as this
+  // file's other multi-cycle board tests.
+  function runRefreshCycles(gs: GameState, cycles: number): { state: ContractsState; tick: number } {
+    let state = initialContractsState();
+    let tick = 0;
+    for (let i = 0; i < cycles; i++) {
+      const result = contractsRealModule.tick(state, makeCtx(gs, { tick }));
+      state = result.state;
+      tick += BALANCE.board.refreshTicks;
+    }
+    return { state, tick };
+  }
+
+  function liveNonAnchorCount(state: ContractsState, atTick: number): number {
+    return Object.values(state.board).filter((o) => !o.anchor && o.expiresAtTick > atTick).length;
+  }
+
+  test('board saturates at the cap over many refresh cycles (steady-state <= cap + 1, the guaranteed offer)', () => {
+    const gs = baseGameState();
+    // Review's own math: ~28-34 live offers/site by hour 15 (30 cycles)
+    // pre-cap; 60 cycles gives ample margin past both the hashed TTL max
+    // (43_200 / 1800 = 24 cycles) and the guaranteed-offer TTL
+    // (10_800 / 1800 = 6 cycles) for the cap-gated steady state to settle.
+    const { state, tick } = runRefreshCycles(gs, 60);
+    const live = liveNonAnchorCount(state, tick);
+    expect(live).toBeGreaterThan(0);
+    // cap + 1, not a hard cap: the unconditional guaranteed offer can tip
+    // the count one over right after a refresh, before the next TTL expiry
+    // catches up — see refreshBoardForSite's own comment.
+    expect(live).toBeLessThanOrEqual(BALANCE.board.maxLiveNonAnchorOffersPerSite + 1);
+  });
+
+  test('expiry frees slots: a long gap with no refresh lets every offer\'s TTL lapse, and the next refresh refills from empty', () => {
+    const gs = baseGameState();
+    const { state: saturated, tick: saturatedTick } = runRefreshCycles(gs, 60);
+    const saturatedCount = liveNonAnchorCount(saturated, saturatedTick);
+    expect(saturatedCount).toBeGreaterThan(0);
+
+    // Jump forward well past every non-anchor offer's max possible TTL
+    // (hashed 43_200 / guaranteed 10_800) with no intervening tick() calls —
+    // every live offer's expiresAtTick now lies in the past.
+    const farTick = saturatedTick + BALANCE.board.offerTtlTicks.max + BALANCE.board.refreshTicks;
+    const { state: afterGap } = contractsRealModule.tick(saturated, makeCtx(gs, { tick: farTick }));
+    const liveAfterGap = liveNonAnchorCount(afterGap, farTick);
+
+    expect(liveAfterGap).toBeLessThan(saturatedCount); // count dropped
+    expect(liveAfterGap).toBeGreaterThan(0); // and the refresh refilled it (well under cap after the wipe)
+  });
+
+  test('anchor offer surfaces regardless of the non-anchor cap', () => {
+    const gs = baseGameState({
+      assets: {
+        ...baseAssets(),
+        racks: { [RACK_G1]: makeRack(RACK_G1, 'G1', SLOT_G1), [RACK_G1_B]: makeRack(RACK_G1_B, 'G1', SLOT_G1_B) },
+      },
+    });
+    let state: ContractsState = { ...initialContractsState(), repPoints: { [SITE_A]: 55 } }; // 3-star eligibility from tick 0 (2 qualifying G1 racks)
+    let tick = 0;
+    // 150 cycles: comfortably saturates the non-anchor cap (well within the
+    // first 60, per the saturation test above) AND crosses
+    // BALANCE.anchorBoard.offerLagTicks (259_200 / 1800 = 144 cycles) so the
+    // anchor offer actually surfaces within this same run.
+    for (let i = 0; i < 150; i++) {
+      const result = contractsRealModule.tick(state, makeCtx(gs, { tick }));
+      state = result.state;
+      tick += BALANCE.board.refreshTicks;
+    }
+
+    const live = liveNonAnchorCount(state, tick);
+    expect(live).toBeGreaterThanOrEqual(BALANCE.board.maxLiveNonAnchorOffersPerSite); // confirms the cap was actually reached, not a vacuous pass
+    const anchorOffers = Object.values(state.board).filter((o) => o.anchor);
+    expect(anchorOffers).toHaveLength(1); // surfaced despite the non-anchor board sitting at/over cap
+  });
+
+  test('determinism preserved: same seed, same refresh-cycle sequence, produces the exact same board with the cap active', () => {
+    const gsA = baseGameState({ meta: { ...stubOnlyState.meta, seed: 'cap-determinism-seed', tick: 0 } });
+    const gsB = baseGameState({ meta: { ...stubOnlyState.meta, seed: 'cap-determinism-seed', tick: 0 } });
+
+    const runA = runRefreshCycles(gsA, 60);
+    const runB = runRefreshCycles(gsB, 60);
+
+    expect(runA.state.board).toEqual(runB.state.board);
+  });
+});
+
 describe('trainingTierCeiling (§3.7 tier-ceiling rule, pure boundary math, task-B4.1)', () => {
   test('owning nothing ceils at G1 (its own floor)', () => {
     expect(trainingTierCeiling(null)).toBe('G1');

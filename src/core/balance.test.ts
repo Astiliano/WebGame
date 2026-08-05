@@ -167,6 +167,7 @@ describe('§3.7 board / reputation / SLA', () => {
     expect(BALANCE.board.offerTtlTicks.max).toBe(43_200);
     expect(BALANCE.board.guaranteedFillableOfferTicks).toBe(10_800);
     expect(BALANCE.board.anchorOfferLagDays).toBe(3);
+    expect(BALANCE.board.maxLiveNonAnchorOffersPerSite).toBe(8);
   });
 
   test('sla', () => {
