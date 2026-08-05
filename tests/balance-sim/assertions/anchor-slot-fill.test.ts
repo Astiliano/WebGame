@@ -32,11 +32,15 @@ const SEEDS = ['bot-sim', 'bot-sim-seed-2', 'bot-sim-seed-3'];
 
 describe('anchor-slot fill-within-window, site 1, across seeds (design §3.7)', () => {
   for (const seed of SEEDS) {
-    test(`seed "${seed}": the anchor slot fills (a real anchor.sign lands) within ${String(RUN_DAYS)} days — the board's guaranteed anchor-offer floor reliably reaches eligible sites, not just the modal seed`, () => {
-      const { trace } = runBotSim({ policy: greedyRoiPolicy, days: RUN_DAYS, seed });
-      const anchorSignDay = trace.find((entry) => entry.events.includes('anchor.sign'))?.day;
-      expect(anchorSignDay).not.toBeUndefined();
-    });
+    test(
+      `seed "${seed}": the anchor slot fills (a real anchor.sign lands) within ${String(RUN_DAYS)} days — the board's guaranteed anchor-offer floor reliably reaches eligible sites, not just the modal seed`,
+      () => {
+        const { trace } = runBotSim({ policy: greedyRoiPolicy, days: RUN_DAYS, seed });
+        const anchorSignDay = trace.find((entry) => entry.events.includes('anchor.sign'))?.day;
+        expect(anchorSignDay).not.toBeUndefined();
+      },
+      30_000, // a 30-day bot-sim trace comfortably exceeds Vitest's real 5s default (vitest.config.ts's own comment already documents this for the whole directory) — every sibling assertion file in tests/balance-sim/assertions/ passes this same explicit override; this file was missing it.
+    );
   }
 
 });
