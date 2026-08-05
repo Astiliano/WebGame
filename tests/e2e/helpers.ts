@@ -56,3 +56,50 @@ export async function acceptAndAssignStarterOffer(page: Page): Promise<void> {
   await page.locator('button[data-testid^="accept-"]').first().click();
   await page.locator('button[data-testid^="assign-"]').first().click();
 }
+
+// Shared by the two debug-dump readers below — DebugPanel's collapsed
+// GameState JSON dump (`.textContent()` returns hidden/collapsed content
+// in a real browser regardless of the <details> element's open state, per
+// readDebugCashCents' own comment above).
+async function readGameStateDumpText(page: Page): Promise<string> {
+  const dumpText = await page.locator('[data-testid="gamestate-dump"] pre').textContent();
+  if (dumpText === null) throw new Error('gamestate-dump pre element not found or empty');
+  return dumpText;
+}
+
+// Finds the room this flow just started building. RoomAcquisitionDialog's
+// own confirm() derives the new room's id internally (a before/after diff
+// of selectRoomsForSite, task-B6.2-brief.md) but never surfaces it to the
+// caller — reading the debug dump for the (on this flow, single) room
+// with status 'underConstruction' is the only way to learn it from
+// outside the dialog. Must be called right after the crew-assignment
+// step's Assign Crew click, before anything else creates a second
+// underConstruction room (nothing in this flow does, but the ambiguity
+// check below is a real assertion, not defensive noise).
+export async function findUnderConstructionRoomId(page: Page): Promise<string> {
+  const parsed: unknown = JSON.parse(await readGameStateDumpText(page));
+  const rooms = (parsed as { topology?: { rooms?: Record<string, { id?: unknown; status?: unknown }> } }).topology?.rooms ?? {};
+  const underConstruction = Object.values(rooms).filter((room) => room.status === 'underConstruction');
+  if (underConstruction.length !== 1) {
+    throw new Error(`expected exactly one underConstruction room, found ${String(underConstruction.length)}`);
+  }
+  const [room] = underConstruction;
+  if (typeof room?.id !== 'string') throw new Error('underConstruction room in gamestate-dump JSON had no string id');
+  return room.id;
+}
+
+// Reads a room's live `status` field off the debug dump — RoomTable's own
+// "under construction" row disappears entirely once status flips to
+// 'active' (RoomTable.tsx's selectRoomBuildProgress returns null), so
+// there's no single piece of rendered UI text that reads correctly in
+// both the underConstruction and active states; the debug dump is the
+// one place both are readable the same way (same pattern as
+// readDebugCashCents' own "read live state, not rendered text" reasoning).
+export async function readRoomStatus(page: Page, roomId: string): Promise<string> {
+  const parsed: unknown = JSON.parse(await readGameStateDumpText(page));
+  const room = (parsed as { topology?: { rooms?: Record<string, { status?: unknown }> } }).topology?.rooms?.[roomId];
+  if (room === undefined || typeof room.status !== 'string') {
+    throw new Error(`gamestate-dump JSON did not contain a room with id ${roomId}`);
+  }
+  return room.status;
+}
