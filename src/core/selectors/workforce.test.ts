@@ -262,11 +262,11 @@ describe('selectPartsAutoRestock (task-B6.4-brief.md, §4.4)', () => {
       ...fixtureState,
       workforce: { ...workforceRealisticFixture, parts: { [FIXTURE_SITE_ID]: { stock: 7, pending: [], autoRestock: true, restockThreshold: 2 } } },
     };
-    expect(selectPartsAutoRestock(state, FIXTURE_SITE_ID)).toBe(true);
+    expect(selectPartsAutoRestock(state, FIXTURE_SITE_ID)).toEqual({ enabled: true, threshold: 2 });
   });
 
-  test('lazily defaults to false for a site with no explicit depot entry (matches defaultPartsDepot)', () => {
-    expect(selectPartsAutoRestock(fixtureState, FIXTURE_SITE_ID)).toBe(false);
+  test('lazily defaults to disabled for a site with no explicit depot entry (matches defaultPartsDepot)', () => {
+    expect(selectPartsAutoRestock(fixtureState, FIXTURE_SITE_ID)).toEqual({ enabled: false, threshold: BALANCE.parts.defaultRestockThreshold });
   });
 });
 
