@@ -3,6 +3,8 @@ import { act, render, screen } from '@testing-library/preact';
 import { assetsRealisticFixture, RACK_AC1_1 } from '@core/domains/__fixtures__/assets.realistic';
 import { realisticTopologyFixture, ROOM_PDX_1_STARTER, ROW_PDX_1_1 } from '@core/domains/__fixtures__/topology.realistic';
 import { FIXTURE_NOW_TICK, incidentsRealisticFixture } from '@core/domains/__fixtures__/incidents.realistic';
+import { siteId } from '@core/ids';
+import type { DrInterval } from '@core/domains/power';
 import type { GameState } from '@core/types';
 import { createStore } from './store/GameStore';
 import { buildTestState } from './testFixtures';
@@ -156,6 +158,81 @@ describe('AlertFeed', () => {
 
       expect(screen.getAllByTestId('alert-entry-assets.generationLaunched:G2')).toHaveLength(1);
       expect(screen.queryByTestId('alert-count-assets.generationLaunched:G2')).toBeNull();
+    });
+  });
+
+  // Beta B6.5 (design §3.4/§6.4, task-B6.5-brief.md): the upcoming/active
+  // demand-response warning. A DrInterval only ever exists already
+  // telegraphed (domains/power.ts's scheduleNextDrInterval sets startTick
+  // >= schedulingTick + minLeadTicks at creation), so "present in
+  // s.power.drCurtailment" IS "telegraphed" — the warning is present the
+  // whole time an interval is in the array, with 'active' (vg-state-alert)
+  // styling only once the interval has actually started, 'warn'
+  // (vg-state-warn) styling before that.
+  describe('upcoming/active DR warning', () => {
+    const SITE = siteId('site-dr-test');
+    const INTERVAL: DrInterval = {
+      id: 'dr-interval-1',
+      siteId: SITE,
+      startTick: 10_000,
+      durationTicks: 3_600,
+      curtailFraction: 0.5,
+      paymentCentsPerMWhAvoided: 12_000,
+    };
+
+    function stateWithDr(tick: number, intervals: DrInterval[] = [INTERVAL]): GameState {
+      const base = buildTestState();
+      return { ...base, meta: { ...base.meta, tick }, power: { ...base.power, drCurtailment: intervals } };
+    }
+
+    it('renders no DR warning when no interval is scheduled', () => {
+      createStore(stateWithDr(0, []));
+      render(<AlertFeed />);
+      expect(screen.queryByTestId(/^alert-entry-power\.drScheduled/)).toBeNull();
+    });
+
+    it('appears (telegraphed) well before the interval starts, with "warn" styling', () => {
+      createStore(stateWithDr(5_000)); // 5000 ticks before startTick 10_000
+      render(<AlertFeed />);
+      const entry = screen.getByTestId(`alert-entry-power.drScheduled:${INTERVAL.id}`);
+      expect(entry).toBeTruthy();
+      expect(entry.className).toContain('vg-state-warn');
+      expect(entry.textContent).toContain('50% curtailment');
+      expect(entry.textContent).toContain('$120/MWh avoided');
+    });
+
+    it('switches to "active" (vg-state-alert) styling once the interval has started', async () => {
+      const store = createStore(stateWithDr(9_999));
+      render(<AlertFeed />);
+      expect(screen.getByTestId(`alert-entry-power.drScheduled:${INTERVAL.id}`).className).toContain('vg-state-warn');
+
+      await act(() => {
+        store.replaceState(stateWithDr(10_000)); // exactly startTick
+      });
+
+      const entry = screen.getByTestId(`alert-entry-power.drScheduled:${INTERVAL.id}`);
+      expect(entry.className).toContain('vg-state-alert');
+      expect(entry.className).not.toContain('vg-state-warn');
+      expect(entry.textContent).toContain('curtailing power');
+    });
+
+    it('clears the moment the interval ends (auto-clear, no acknowledgement needed)', async () => {
+      const store = createStore(stateWithDr(13_500)); // still inside [10_000, 13_600)
+      render(<AlertFeed />);
+      expect(screen.getByTestId(`alert-entry-power.drScheduled:${INTERVAL.id}`)).toBeTruthy();
+
+      await act(() => {
+        store.replaceState(stateWithDr(13_600, [])); // interval retired, no replacement yet
+      });
+
+      expect(screen.queryByTestId(`alert-entry-power.drScheduled:${INTERVAL.id}`)).toBeNull();
+    });
+
+    it('never leaks the raw interval id or site id into visible copy', () => {
+      createStore(stateWithDr(5_000));
+      render(<AlertFeed />);
+      const entry = screen.getByTestId(`alert-entry-power.drScheduled:${INTERVAL.id}`);
+      expect(entry.textContent).not.toMatch(/dr-interval-1|site-dr-test/);
     });
   });
 });

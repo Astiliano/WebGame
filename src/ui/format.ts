@@ -21,6 +21,7 @@ import type { Archetype, HardwareTier } from '@core/domain-types';
 import type { ToolCatalogKey } from '@core/domains/assets';
 import type { ActiveContract, Offer } from '@core/domains/contracts';
 import type { Incident } from '@core/domains/incidents';
+import type { DrInterval } from '@core/domains/power';
 import type { Room, Row } from '@core/domains/topology';
 import type { HireableStaffRole, StaffRole, WorkOrder, WorkOrderPayload } from '@core/domains/workforce';
 import type { ContractId, CoolingUnitId, RackId, RoomId, RowId, SlotId } from '@core/ids';
@@ -293,6 +294,20 @@ export function buildProgressLabel(progress: number): string {
   return `${String(Math.round(clamped * 100))}% built`;
 }
 
+// Shared hours+minutes duration render (sub-day granularity, never drops to
+// a bare "0d" the way durationFmt's day+hour-only format would for anything
+// under a day) — factored out of roomBuildDurationLabel below so B6.5's DR
+// warning countdown (a lead time or in-progress remainder, both far short
+// of durationFmt's day-scale contract/offer horizon) can reuse the exact
+// same minutes-preserving format rather than re-deriving it.
+function hoursMinutesLabel(ticks: number): string {
+  if (!Number.isFinite(ticks) || ticks <= 0) return '0h 0m';
+  const totalMinutes = Math.round(ticks / TICKS_PER_MINUTE);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return `${String(hours)}h ${String(minutes)}m`;
+}
+
 // "2h 38m" — a construction build's projected duration, given in TICKS (1
 // tick = 1 sim second, sim-time.ts). Hours/minutes only (never days): every
 // reachable crew-scaling outcome for BALANCE.roomBuildBaselineTicks (1-4
@@ -301,11 +316,7 @@ export function buildProgressLabel(progress: number): string {
 // day-inclusive format is for the much longer offer/contract timescales it
 // was built for, not this.
 export function roomBuildDurationLabel(ticks: number): string {
-  if (!Number.isFinite(ticks) || ticks <= 0) return '0h 0m';
-  const totalMinutes = Math.round(ticks / TICKS_PER_MINUTE);
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  return `${String(hours)}h ${String(minutes)}m`;
+  return hoursMinutesLabel(ticks);
 }
 
 // "2 crew — ~2h 38m" — one row of the crew-assignment prompt (design
@@ -452,4 +463,64 @@ export function toolEffectCopy(key: ToolCatalogKey): string {
   const pct = Math.round((entry.multiplier - 1) * 100);
   const kinds = entry.appliesTo.map((kind) => workOrderKindLabel(kind)).join(', ');
   return `+${String(pct)}% speed on ${kinds}`;
+}
+
+// --- Power pricing / demand response (Beta B6.5, design §3.4) -------------
+
+// "$80/MWh" — StatsBar's active-band rate chip: selectCurrentRateCentsPerMWh's
+// raw cents-per-MWh value, through the same moneyFmt() every other cents
+// value in this file goes through (decimals: false, same convention as the
+// cash chip — every BALANCE.tod band multiplier times BALANCE.
+// powerRateCentsPerMWh lands on a whole-cent, usually whole-dollar amount).
+export function rateCopy(centsPerMWh: number): string {
+  return `${moneyFmt(centsPerMWh, { decimals: false })}/MWh`;
+}
+
+// AlertFeed's upcoming/active DR-interval warning (task-B6.5-brief.md):
+// "warn from the moment the interval is telegraphed until it ends, with
+// 'active' styling during the interval (curtail % + payment note)." A
+// DrInterval is only ever created already telegraphed (domains/power.ts's
+// scheduleNextDrInterval always sets startTick >= schedulingTick +
+// minLeadTicks), so the caller's mere possession of one IS the telegraph —
+// this function only distinguishes "before start" (a countdown) from
+// "during" (a curtailment notice + remaining time), never a raw machine id
+// (interval.id is never rendered) or the site's own name (mirrors
+// alertSubjectLabel's existing 'power.brownout' -> generic "The site"
+// convention — DR is a whole-site condition, same as brownout).
+export function drWarningCopy(
+  interval: Pick<DrInterval, 'startTick' | 'durationTicks' | 'curtailFraction' | 'paymentCentsPerMWhAvoided'>,
+  tick: number,
+): string {
+  const endTick = interval.startTick + interval.durationTicks;
+  const pct = Math.round(interval.curtailFraction * 100);
+  const payment = `${moneyFmt(interval.paymentCentsPerMWhAvoided, { decimals: false })}/MWh avoided`;
+  if (tick >= interval.startTick && tick < endTick) {
+    return `The site is curtailing power (demand response) — ${String(pct)}% curtailment, ${payment} — ends in ${hoursMinutesLabel(endTick - tick)}`;
+  }
+  return `The site has a scheduled demand-response event in ${hoursMinutesLabel(interval.startTick - tick)} — ${String(pct)}% curtailment, ${payment}`;
+}
+
+// --- Parts / spares depot (Beta B3.4/B6.5, design §4.4) --------------------
+
+// "5 parts in stock" — PartsPanel's per-site stock readout.
+export function partsStockCopy(stock: number): string {
+  return `${String(stock)} part${stock === 1 ? '' : 's'} in stock`;
+}
+
+// "5 parts — arriving in 0d 4h" — a single pending freight order's ETA,
+// shared by PartsPanel's own pending-orders list and NowPanel's
+// single-earliest-order item (task-B6.5-brief.md: "durationFmt of
+// arrivesAtTick − now" verbatim) — durationFmt, not hoursMinutesLabel,
+// per the brief's explicit instruction (freight orders run on the same
+// day-scale horizon as contracts/offers, not DR's sub-day countdown).
+export function partsEtaCopy(qty: number, etaTicks: number): string {
+  return `${String(qty)} part${qty === 1 ? '' : 's'} — arriving in ${durationFmt(etaTicks)}`;
+}
+
+// NowPanel's stockout item (design §6.6 "absent, not zeroed" — the item
+// itself is only rendered at all when count > 0, this function's job is
+// just the sentence, same bare-count-needs-a-sentence convention as
+// unacknowledgedIncidentsCopy above).
+export function partsStockoutCopy(blockedRepairCount: number): string {
+  return `${String(blockedRepairCount)} repair${blockedRepairCount === 1 ? '' : 's'} blocked — parts stockout`;
 }

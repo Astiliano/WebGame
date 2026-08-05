@@ -38,6 +38,7 @@ import { showStaffPanel } from './disclosure';
 import { onActivateKey } from './keyboardActivation';
 import { MonitoringPanel } from './MonitoringPanel';
 import { NowPanel } from './NowPanel';
+import { PartsPanel } from './PartsPanel';
 import { ScreenRouter } from './ScreenRouter';
 import { SettingsPanel } from './SettingsPanel';
 import { SitePanel } from './SitePanel';
@@ -187,6 +188,10 @@ export function App() {
               site-scoped purchase-surface shape as MonitoringPanel, so it
               mounts as its sibling rather than claiming a right-rail tab. */}
           {activeSiteId !== null && <ToolsPanel siteId={activeSiteId} />}
+          {/* PartsPanel (task-B6.5-brief.md): the spare-parts depot — same
+              site-scoped, no-room-needed left-rail shape as ToolsPanel/
+              MonitoringPanel, so it mounts as their sibling too. */}
+          {activeSiteId !== null && <PartsPanel siteId={activeSiteId} />}
         </div>
         <CenterStage destination={destination} roomId={activeRoomId} onBack={backToStage} />
         <RightRail activeSiteId={activeSiteId} activeRoomId={activeRoomId} />

@@ -128,3 +128,19 @@ export function selectPendingPartsOrders(
 ): { qty: number; arrivesAtTick: number }[] {
   return s.workforce.parts[siteId]?.pending ?? [];
 }
+
+// Additive (task-B6.5-brief.md, §4.4): a site's auto-restock toggle state —
+// PartsPanel's own on/off + threshold control reads this to render its
+// current state (rather than reaching into s.workforce.parts directly,
+// same selector-convention discipline as selectPartsStock/
+// selectPendingPartsOrders above). Same lazy-default rationale as those two:
+// a site with no explicit depot entry reads workforce.ts's own
+// defaultPartsDepot() values (autoRestock off, BALANCE.parts.
+// defaultRestockThreshold) rather than needing an eager migration-time seed.
+export function selectPartsAutoRestock(s: Readonly<GameState>, siteId: SiteId): { enabled: boolean; threshold: number } {
+  const depot = s.workforce.parts[siteId];
+  return {
+    enabled: depot?.autoRestock ?? false,
+    threshold: depot?.restockThreshold ?? BALANCE.parts.defaultRestockThreshold,
+  };
+}

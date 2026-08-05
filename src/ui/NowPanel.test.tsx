@@ -207,4 +207,107 @@ describe('NowPanel', () => {
     const chip = screen.getByTestId('unacknowledged-count');
     expect(chip.textContent).toMatch(/^\d+ unacknowledged incidents?$/);
   });
+
+  // Beta B6.5 (§4.4/§6.6 "absent, not zeroed"): a stockout item appears
+  // ONLY when a real 'repair' work order at THIS site is partsBlocked —
+  // never a disabled/zeroed placeholder for a site with no such repair.
+  describe('parts stockout item', () => {
+    it('is absent when no repair is partsBlocked', () => {
+      createStore(buildTestState());
+      render(<NowPanel siteId={SITE} />);
+      expect(screen.queryByTestId('parts-stockout-item')).toBeNull();
+    });
+
+    it('is absent for a partsBlocked job at a DIFFERENT site', () => {
+      const other = siteId('site-nowpanel-other');
+      const base = buildTestState();
+      const state: GameState = { ...base, workforce: { ...base.workforce, queue: [blockedJob({ siteId: other, partsBlocked: true })] } };
+      createStore(state);
+      render(<NowPanel siteId={SITE} />);
+      expect(screen.queryByTestId('parts-stockout-item')).toBeNull();
+    });
+
+    it('appears with a count when a repair at this site is partsBlocked', () => {
+      const base = buildTestState();
+      const state: GameState = { ...base, workforce: { ...base.workforce, queue: [blockedJob({ partsBlocked: true })] } };
+      createStore(state);
+      render(<NowPanel siteId={SITE} />);
+      expect(screen.getByTestId('parts-stockout-item').textContent).toBe('1 repair blocked — parts stockout');
+    });
+
+    it('does NOT count a partsBlocked job whose payload kind is not repair', () => {
+      const base = buildTestState();
+      const state: GameState = {
+        ...base,
+        workforce: {
+          ...base.workforce,
+          queue: [blockedJob({ payload: { kind: 'maintenance', targetAssetId: rackId('rack-blocked-1') }, partsBlocked: true })],
+        },
+      };
+      createStore(state);
+      render(<NowPanel siteId={SITE} />);
+      expect(screen.queryByTestId('parts-stockout-item')).toBeNull();
+    });
+  });
+
+  // Beta B6.5: a pending-order item appears ONLY when a freight order is
+  // actually in flight for this site.
+  describe('parts pending-order item', () => {
+    it('is absent when no order is in flight', () => {
+      createStore(buildTestState());
+      render(<NowPanel siteId={SITE} />);
+      expect(screen.queryByTestId('parts-pending-item')).toBeNull();
+    });
+
+    it('appears with qty + ETA when an order is in flight for this site', () => {
+      const base = buildTestState();
+      const state: GameState = {
+        ...base,
+        meta: { ...base.meta, tick: 1_000 },
+        workforce: { ...base.workforce, parts: { [SITE]: { stock: 0, pending: [{ qty: 5, arrivesAtTick: 15_400 }], autoRestock: false, restockThreshold: 2 } } },
+      };
+      createStore(state);
+      render(<NowPanel siteId={SITE} />);
+      const item = screen.getByTestId('parts-pending-item');
+      expect(item.textContent).toContain('5 parts');
+      expect(item.textContent).toContain('arriving in');
+    });
+
+    it('shows the EARLIEST-arriving order when multiple are in flight', () => {
+      const base = buildTestState();
+      const state: GameState = {
+        ...base,
+        meta: { ...base.meta, tick: 1_000 },
+        workforce: {
+          ...base.workforce,
+          parts: {
+            [SITE]: {
+              stock: 0,
+              pending: [
+                { qty: 5, arrivesAtTick: 20_000 },
+                { qty: 3, arrivesAtTick: 10_000 },
+              ],
+              autoRestock: false,
+              restockThreshold: 2,
+            },
+          },
+        },
+      };
+      createStore(state);
+      render(<NowPanel siteId={SITE} />);
+      expect(screen.getByTestId('parts-pending-item').textContent).toContain('3 parts');
+    });
+
+    it('is absent for a pending order at a DIFFERENT site', () => {
+      const other = siteId('site-nowpanel-other');
+      const base = buildTestState();
+      const state: GameState = {
+        ...base,
+        workforce: { ...base.workforce, parts: { [other]: { stock: 0, pending: [{ qty: 5, arrivesAtTick: 15_400 }], autoRestock: false, restockThreshold: 2 } } },
+      };
+      createStore(state);
+      render(<NowPanel siteId={SITE} />);
+      expect(screen.queryByTestId('parts-pending-item')).toBeNull();
+    });
+  });
 });

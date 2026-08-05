@@ -25,14 +25,14 @@ import type { EnvelopeCategory } from '@core/domain-types';
 import { selectEnvelopeBreached } from '@core/selectors/economy';
 import { selectUnacknowledgedCount, selectActiveIncidents } from '@core/selectors/incidents';
 import { selectBoardOffers } from '@core/selectors/contracts';
-import { selectBlockedJobs } from '@core/selectors/workforce';
+import { selectBlockedJobs, selectPendingPartsOrders, selectQueueForSite } from '@core/selectors/workforce';
 import { selectSuperseded } from '@core/selectors/assets';
 import { TICKS_PER_HOUR } from '@core/sim-time';
 import type { SiteId } from '@core/ids';
 import type { Offer } from '@core/domains/contracts';
 import type { WorkOrder } from '@core/domains/workforce';
 import type { GameState } from '@core/types';
-import { alertSubjectLabel, envelopeCategoryLabel, incidentCopy, offerLabel, refreshQueueItemLabel, unacknowledgedIncidentsCopy, workOrderCopy } from './format';
+import { alertSubjectLabel, envelopeCategoryLabel, incidentCopy, offerLabel, partsEtaCopy, partsStockoutCopy, refreshQueueItemLabel, unacknowledgedIncidentsCopy, workOrderCopy } from './format';
 import { showRefreshQueue } from './disclosure';
 import { onActivateKey } from './keyboardActivation';
 import { useGameSelector, useGameStore } from './store/GameStore';
@@ -49,10 +49,23 @@ interface NowPanelData {
   currentTick: number;
   refreshQueueVisible: boolean;
   refreshQueueCount: number;
+  // Beta B6.5 (§4.4/§6.6 "absent, not zeroed"): a stockout item only when a
+  // repair at THIS site is actually partsBlocked (0 = the item is absent,
+  // per the visibility check below — never a disabled/zeroed placeholder).
+  partsBlockedCount: number;
+  // A pending-order item only when at least one freight order is in
+  // flight for this site — the EARLIEST (soonest-arriving) one, since
+  // NowPanel's own "glanceable 2-minute check-in" scope (design §6.1) calls
+  // for one summarizing item, not a full per-order list (that's
+  // PartsPanel's job).
+  earliestPendingOrder: { qty: number; arrivesAtTick: number } | null;
 }
 
 function selectNowPanelData(s: GameState, siteId: SiteId): NowPanelData {
   const currentTick = s.meta.tick;
+  const partsBlockedCount = selectQueueForSite(s, siteId).filter((order) => order.payload.kind === 'repair' && order.partsBlocked).length;
+  const pending = selectPendingPartsOrders(s, siteId);
+  const earliestPendingOrder = pending.length === 0 ? null : pending.reduce((soonest, order) => (order.arrivesAtTick < soonest.arrivesAtTick ? order : soonest));
   return {
     blockedJobs: selectBlockedJobs(s, siteId),
     breachedEnvelopes: ENVELOPE_CATEGORIES.filter((category) => selectEnvelopeBreached(s, category)),
@@ -64,6 +77,8 @@ function selectNowPanelData(s: GameState, siteId: SiteId): NowPanelData {
     currentTick,
     refreshQueueVisible: showRefreshQueue(s),
     refreshQueueCount: selectSuperseded(s).length,
+    partsBlockedCount,
+    earliestPendingOrder,
   };
 }
 
@@ -177,6 +192,22 @@ export function NowPanel({ siteId }: { siteId: SiteId }) {
       {data.refreshQueueVisible && (
         <div class="vg-now-panel-refresh-queue" aria-label="Refresh queue" data-testid="refresh-queue-item">
           <span class="vg-mono">{refreshQueueItemLabel(data.refreshQueueCount)}</span>
+        </div>
+      )}
+
+      {/* Beta B6.5 (§4.4/§6.6): absent unless a repair is actually
+          partsBlocked at this site — never a disabled/zeroed placeholder. */}
+      {data.partsBlockedCount > 0 && (
+        <div class="vg-now-panel-parts-stockout" aria-label="Parts stockout" data-testid="parts-stockout-item">
+          <span class="vg-mono">{partsStockoutCopy(data.partsBlockedCount)}</span>
+        </div>
+      )}
+
+      {/* Beta B6.5 (§4.4/§6.6): absent unless a freight order is actually
+          in flight for this site. */}
+      {data.earliestPendingOrder !== null && (
+        <div class="vg-now-panel-parts-pending" aria-label="Parts order pending" data-testid="parts-pending-item">
+          <span class="vg-mono">{partsEtaCopy(data.earliestPendingOrder.qty, data.earliestPendingOrder.arrivesAtTick - data.currentTick)}</span>
         </div>
       )}
 

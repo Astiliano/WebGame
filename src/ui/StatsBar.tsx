@@ -8,10 +8,10 @@ import { useCallback } from 'preact/hooks';
 import type { SiteId } from '@core/ids';
 import { selectCashCents } from '@core/selectors/economy';
 import { selectRepStars } from '@core/selectors/contracts';
-import { selectPUE, selectSiteDraw } from '@core/selectors/power';
+import { selectCurrentRateCentsPerMWh, selectPUE, selectSiteDraw } from '@core/selectors/power';
 import { TICKS_PER_DAY, TICKS_PER_HOUR, TICKS_PER_MINUTE, tickToDay } from '@core/sim-time';
 import type { GameState } from '@core/types';
-import { moneyFmt } from './format';
+import { moneyFmt, rateCopy } from './format';
 import { useGameSelector } from './store/GameStore';
 
 function selectTick(s: GameState): number {
@@ -43,6 +43,13 @@ export function StatsBar({ activeSiteId }: { activeSiteId: SiteId | null }) {
   const repStars = useGameSelector(
     useCallback((s: GameState) => (activeSiteId === null ? 0 : selectRepStars(s, activeSiteId)), [activeSiteId]),
   );
+  // Beta B6.5 (§3.4): the active time-of-day band's $/MWh rate. Not
+  // site-scoped — selectCurrentRateCentsPerMWh's frozen signature is
+  // `(s, tick)`, a pure function of tick/BALANCE only (domains/power.ts's
+  // currentRateCentsPerMWh) — so this chip renders identically regardless
+  // of activeSiteId, same progressive-disclosure-EXEMPT treatment as every
+  // other chip in this always-populated top bar.
+  const rateCentsPerMWh = useGameSelector(useCallback((s: GameState) => selectCurrentRateCentsPerMWh(s, s.meta.tick), []));
 
   return (
     <header class="vg-stats-bar" aria-label="Live stats">
@@ -62,6 +69,12 @@ export function StatsBar({ activeSiteId }: { activeSiteId: SiteId | null }) {
         <span class="vg-stat-label">PUE</span>
         <span class="vg-mono" data-testid="stat-pue-value">
           {pue.toFixed(2)}
+        </span>
+      </div>
+      <div class="vg-stat-chip" data-testid="stat-rate">
+        <span class="vg-stat-label">Rate</span>
+        <span class="vg-mono" data-testid="stat-rate-value">
+          {rateCopy(rateCentsPerMWh)}
         </span>
       </div>
       <div class="vg-stat-chip" data-testid="stat-rep">

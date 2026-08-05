@@ -14,6 +14,7 @@ import {
   coolingUnitLabel,
   contractLabel,
   crewOptionLabel,
+  drWarningCopy,
   durationFmt,
   eventCopy,
   generationLaunchCopy,
@@ -21,7 +22,11 @@ import {
   jobsToNextLevelCopy,
   moneyFmt,
   offerLabel,
+  partsEtaCopy,
+  partsStockCopy,
+  partsStockoutCopy,
   rackLabel,
+  rateCopy,
   refreshQueueItemLabel,
   roomBuildDurationLabel,
   roomLabel,
@@ -334,5 +339,63 @@ describe('toolEffectCopy', () => {
     expect(toolEffectCopy('palletJack')).toBe('+15% speed on Move');
     expect(toolEffectCopy('diagnosticKit')).toBe('+25% speed on Repair, Maintenance');
     expect(toolEffectCopy('electricalToolset')).toBe('+30% speed on Electrical fit-out');
+  });
+});
+
+describe('rateCopy', () => {
+  it('formats a whole-dollar cents-per-MWh rate with the /MWh suffix', () => {
+    expect(rateCopy(8_000)).toBe('$80/MWh');
+  });
+
+  it('formats a peak-band rate (base x 1.35)', () => {
+    expect(rateCopy(10_800)).toBe('$108/MWh');
+  });
+});
+
+describe('drWarningCopy', () => {
+  const interval = { startTick: 10_000, durationTicks: 3_600, curtailFraction: 0.5, paymentCentsPerMWhAvoided: 12_000 };
+
+  it('reads as an upcoming countdown before the interval starts', () => {
+    // 5000 ticks before start = 1h 23m (5000/60=83.33 -> rounds to 83min -> 1h23m).
+    const copy = drWarningCopy(interval, 5_000);
+    expect(copy).toContain('scheduled demand-response event in');
+    expect(copy).toContain('50% curtailment');
+    expect(copy).toContain('$120/MWh avoided');
+    expect(copy).not.toMatch(/active|curtailing/);
+  });
+
+  it('reads as an active curtailment notice with remaining time during the interval', () => {
+    const copy = drWarningCopy(interval, 11_000); // 1000 ticks into the 3600-tick window
+    expect(copy).toContain('curtailing power');
+    expect(copy).toContain('50% curtailment');
+    expect(copy).toContain('$120/MWh avoided');
+    expect(copy).toContain('ends in');
+  });
+
+  it('never leaks a raw interval id or site id (no machine ids)', () => {
+    const copy = drWarningCopy(interval, 5_000);
+    expect(copy).not.toMatch(/site-|interval-|dr-/);
+  });
+});
+
+describe('partsStockCopy', () => {
+  it('pluralizes correctly', () => {
+    expect(partsStockCopy(0)).toBe('0 parts in stock');
+    expect(partsStockCopy(1)).toBe('1 part in stock');
+    expect(partsStockCopy(5)).toBe('5 parts in stock');
+  });
+});
+
+describe('partsEtaCopy', () => {
+  it('composes qty and durationFmt-formatted ETA', () => {
+    expect(partsEtaCopy(5, 14_400)).toBe(`5 parts — arriving in ${durationFmt(14_400)}`);
+    expect(partsEtaCopy(1, 3_600)).toBe(`1 part — arriving in ${durationFmt(3_600)}`);
+  });
+});
+
+describe('partsStockoutCopy', () => {
+  it('pluralizes the blocked-repair count', () => {
+    expect(partsStockoutCopy(1)).toBe('1 repair blocked — parts stockout');
+    expect(partsStockoutCopy(3)).toBe('3 repairs blocked — parts stockout');
   });
 });

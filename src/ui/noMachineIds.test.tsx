@@ -14,7 +14,7 @@
 import { describe, expect, it } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/preact';
 import { SITE_PDX_1 } from '@core/domains/__fixtures__/topology.realistic';
-import { FIXTURE_JOB_INSTALL_ID, FIXTURE_SITE_ID } from '@core/domains/__fixtures__/workforce.realistic';
+import { FIXTURE_JOB_INSTALL_ID, FIXTURE_JOB_REPAIR_PENDING_ID, FIXTURE_SITE_ID } from '@core/domains/__fixtures__/workforce.realistic';
 import { gameStateMidgame } from '@core/fixtures/gameState.midgame';
 import { staffId } from '@core/ids';
 import type { GameState } from '@core/types';
@@ -225,5 +225,67 @@ describe('no-machine-IDs gate', () => {
     expect(screen.getByTestId('buy-tool-serverLift').hasAttribute('disabled')).toBe(false); // precondition: a purchasable tool is actually present
     const toolsPanel = screen.getByRole('region', { name: 'Tools' });
     expect(toolsPanel.textContent).not.toMatch(MACHINE_ID_PATTERN);
+  });
+
+  // Beta B6.5 (task-B6.5-brief.md): PartsPanel — always-mounted left-rail
+  // surface (no nav needed), same shape as ToolsPanel above.
+  it('the Parts panel shows no machine ids, including a pending freight order', () => {
+    const withPending: GameState = {
+      ...gameStateMidgame,
+      workforce: {
+        ...gameStateMidgame.workforce,
+        parts: { [FIXTURE_SITE_ID]: { stock: 2, pending: [{ qty: 5, arrivesAtTick: gameStateMidgame.meta.tick + 14_400 }], autoRestock: true, restockThreshold: 2 } },
+      },
+    };
+    createStore(withPending);
+    render(<App />);
+
+    expect(screen.getByTestId('parts-pending-0')).toBeTruthy(); // precondition: the pending order actually rendered
+    const partsPanel = screen.getByRole('region', { name: 'Parts' });
+    expect(partsPanel.textContent).not.toMatch(MACHINE_ID_PATTERN);
+  });
+
+  // Beta B6.5: AlertFeed's scheduled-DR warning — a DrInterval on the
+  // midgame fixture's own site, telegraphed but not yet started.
+  it('AlertFeed shows no machine ids for a scheduled (not-yet-started) DR interval', () => {
+    const withDr: GameState = {
+      ...gameStateMidgame,
+      power: {
+        ...gameStateMidgame.power,
+        drCurtailment: [
+          {
+            id: 'dr-interval-midgame-1',
+            siteId: SITE_PDX_1,
+            startTick: gameStateMidgame.meta.tick + 5_000,
+            durationTicks: 3_600,
+            curtailFraction: 0.5,
+            paymentCentsPerMWhAvoided: 12_000,
+          },
+        ],
+      },
+    };
+    createStore(withDr);
+    const { container } = render(<App />);
+
+    expect(screen.getByTestId('alert-entry-power.drScheduled:dr-interval-midgame-1')).toBeTruthy(); // precondition
+    expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
+  });
+
+  // Beta B6.5: NowPanel's parts-stockout item — a real 'repair' work order
+  // in the midgame queue with partsBlocked true.
+  it('NowPanel shows no machine ids for a parts-stockout state', () => {
+    const withStockout: GameState = {
+      ...gameStateMidgame,
+      workforce: {
+        ...gameStateMidgame.workforce,
+        queue: gameStateMidgame.workforce.queue.map((order) => (order.id === FIXTURE_JOB_REPAIR_PENDING_ID ? { ...order, partsBlocked: true } : order)),
+      },
+    };
+    createStore(withStockout);
+    render(<App />);
+
+    expect(screen.getByTestId('parts-stockout-item')).toBeTruthy(); // precondition: the item actually rendered
+    const nowPanel = screen.getByTestId('now-panel-slot');
+    expect(nowPanel.textContent).not.toMatch(MACHINE_ID_PATTERN);
   });
 });

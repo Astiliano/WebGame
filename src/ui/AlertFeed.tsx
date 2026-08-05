@@ -13,12 +13,12 @@
 // the existing entry's count; one further out starts a fresh entry.
 import { useCallback, useEffect, useState } from 'preact/hooks';
 import { selectRoomOverTemp } from '@core/selectors/thermal';
-import { selectBreakerTripped } from '@core/selectors/power';
+import { selectBreakerTripped, selectDrIntervals } from '@core/selectors/power';
 import { selectActiveIncidents } from '@core/selectors/incidents';
 import { selectSuperseded } from '@core/selectors/assets';
 import { TICKS_PER_MINUTE } from '@core/sim-time';
 import type { GameState } from '@core/types';
-import { alertSubjectLabel, eventCopy, generationLaunchCopy } from './format';
+import { alertSubjectLabel, drWarningCopy, eventCopy, generationLaunchCopy } from './format';
 import { useGameSelector } from './store/GameStore';
 
 // UI-owned notification-fatigue tuning, not a BALANCE/game-economy
@@ -34,6 +34,12 @@ interface AlertCondition {
   // ONLY text this component ever renders for an entry (design B6.0: no
   // raw kind/refId strings in the DOM).
   copy: string;
+  // Beta B6.5 (§3.4/§6.4): 'warn' for the upcoming-DR telegraph phase
+  // (before the interval starts), undefined/'alert' for every other
+  // condition kind AND for a DR interval that has actually started — see
+  // the render below for the class mapping. Every existing condition kind
+  // keeps its original 'alert' (vg-state-alert) styling untouched.
+  severity?: 'warn' | 'alert';
 }
 
 interface AlertEntry extends AlertCondition {
@@ -94,6 +100,29 @@ function selectActiveAlertConditions(s: GameState): AlertCondition[] {
     });
   }
 
+  // Beta B6.5 (§3.4/§6.4): upcoming/active demand-response warning. A
+  // DrInterval only ever exists already telegraphed (domains/power.ts's
+  // scheduleNextDrInterval always sets startTick >= schedulingTick +
+  // minLeadTicks) and PowerState.drCurtailment holds AT MOST one
+  // current-or-future entry per site, retired the instant it ends — so
+  // "present in this list" already IS "telegraphed and not yet ended",
+  // exactly the window the brief calls for. refId = the interval's own id:
+  // when it retires and the next interval is scheduled, the id changes, so
+  // the OLD entry naturally drops out of `conditions` (auto-clearing, same
+  // model as every other NowPanel/AlertFeed item) and a fresh entry starts
+  // uncounted for the new interval, rather than incrementing a stale count.
+  for (const interval of selectDrIntervals(s)) {
+    const endTick = interval.startTick + interval.durationTicks;
+    if (s.meta.tick >= endTick) continue; // defensive: tick()'s own housekeeping should never leave a settled interval in the array
+    const isUnderway = s.meta.tick >= interval.startTick;
+    conditions.push({
+      kind: 'power.drScheduled',
+      refId: interval.id,
+      copy: drWarningCopy(interval, s.meta.tick),
+      severity: isUnderway ? 'alert' : 'warn',
+    });
+  }
+
   return conditions.sort((a, b) => (conditionKey(a) < conditionKey(b) ? -1 : conditionKey(a) > conditionKey(b) ? 1 : 0));
 }
 
@@ -121,8 +150,18 @@ export function AlertFeed() {
             lastTriggeredTick: currentTick,
             active: true,
           });
+        } else {
+          // Still continuously active — not a new trigger, so count/
+          // lastTriggeredTick/active stay put, but the CONDITION's own
+          // fields are refreshed from this tick's fresh computation (Beta
+          // B6.5: a DR entry's copy/severity legitimately changes over its
+          // lifetime — "upcoming" -> "active" -> a shrinking remaining-time
+          // countdown — as the SAME interval.id stays continuously active
+          // start to end). A no-op for every pre-existing condition kind,
+          // whose copy is a static subject-label join that never changes
+          // tick-to-tick for the same refId.
+          next.set(key, { ...existing, ...condition });
         }
-        // else: still continuously active — not a new trigger, no count change.
       }
 
       for (const [key, entry] of next) {
@@ -143,7 +182,11 @@ export function AlertFeed() {
         <p class="vg-alert-feed-empty vg-empty-state">All systems normal — no active alerts.</p>
       ) : (
         visible.map((entry) => (
-          <div key={conditionKey(entry)} class="vg-alert-entry vg-state-alert" data-testid={`alert-entry-${conditionKey(entry)}`}>
+          <div
+            key={conditionKey(entry)}
+            class={`vg-alert-entry ${entry.severity === 'warn' ? 'vg-state-warn' : 'vg-state-alert'}`}
+            data-testid={`alert-entry-${conditionKey(entry)}`}
+          >
             <span>{entry.copy}</span>
             {entry.count > 1 && (
               <span class="vg-mono" data-testid={`alert-count-${conditionKey(entry)}`}>
