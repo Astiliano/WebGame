@@ -804,6 +804,18 @@ export const powerRealModule: DomainModule<PowerState> = {
   // clears the trip, seeds a fresh surge window per placement (a reset is a
   // restart — the same start/restart trigger tick() itself uses), and
   // emits the power.breakerReset + incident.resolved sibling pair.
+  //
+  // task-BI0 (recorded decision, closes B2.3 review's deferred finding):
+  // the admission CHECK below is projected with the UNSCALED draw (surge
+  // multiplier on the FULL, DR-uncurtailed draw), aligned with the tier-3
+  // staggered auto-restart's own conservative rule above
+  // (unscaledRestartDrawMW's comment: using the actual, possibly
+  // DR-curtailed draw would under-project during an active DR interval and
+  // could exceed the limit the instant that interval ends and draw
+  // unscales back to full) — one rule, reused, rather than manual reset
+  // silently staying on the looser scaled projection B2.3 left it with. The
+  // COMMITTED instantaneousMW is still the real (possibly curtailed)
+  // placementDrawMW, exactly like the auto-restart path's own `rowMW`.
   applyAction(state, action, ctx) {
     if (action.kind !== 'breaker.reset') return { state, events: [] };
     const { rowId } = action;
@@ -816,13 +828,15 @@ export const powerRealModule: DomainModule<PowerState> = {
 
     const siteId = siteOfRow(ctx, row);
     const restarting = rowPlacements(ctx, row);
-    let projectedMW = 0;
+    let projectedMW = 0; // real, possibly DR-curtailed draw — what gets COMMITTED if admitted
+    let projectedUnscaledMW = 0; // conservative, DR-uncurtailed draw — the ADMISSION check
     for (const placementId of restarting) {
       projectedMW += placementDrawMW(state, ctx, placementId, siteId, ctx.tick, true); // every placement restarts surging together
+      projectedUnscaledMW += unscaledRestartDrawMW(ctx, placementId, ctx.tick, true);
     }
 
-    if (projectedMW > row.breakerLimitMW) {
-      return { state, events: [] }; // would immediately re-trip — reject
+    if (projectedUnscaledMW > row.breakerLimitMW) {
+      return { state, events: [] }; // would immediately re-trip once DR (if any) ends — reject
     }
 
     const preservedSurges = state.surges.filter((w) => !restarting.includes(w.placementId));

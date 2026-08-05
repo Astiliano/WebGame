@@ -348,6 +348,50 @@ describe('powerRealModule.applyAction — breaker.reset (task-T2.2-brief.md)', (
     expect(unknownRow.state).toBe(state.power);
     expect(unknownRow.events).toEqual([]);
   });
+
+  // task-BI0 (recorded decision, closes B2.3's deferred review finding):
+  // manual reset's admission check now projects the same conservative,
+  // DR-UNSCALED draw as the tier-3 staggered auto-restart (unscaledRestartDrawMW).
+  // Before this fix, manual reset used the real (possibly DR-curtailed)
+  // placementDrawMW for its OWN admission check — during an active DR
+  // interval this under-projects and could admit a restart that immediately
+  // re-trips the instant the interval ends and draw unscales back to full.
+  test('during an active DR interval, a restart that would pass the DR-scaled projection but exceed the limit unscaled is rejected', () => {
+    const jitter = expectedJitter();
+    // base = maxDrawMW × jitter (batch pattern[0] === 1.0). Chosen so the
+    // REAL (curtailed) restart draw comfortably clears the 13 MW limit, but
+    // the FULL, DR-uncurtailed surge draw (what this row would draw the
+    // instant the DR interval ends) would not.
+    const maxDrawMW = 20 / jitter;
+    const activeDr: DrInterval = {
+      id: 'dr-manual-reset-test',
+      siteId: SITE,
+      startTick: 0,
+      durationTicks: 1_000_000,
+      curtailFraction: 0.5,
+      paymentCentsPerMWhAvoided: 0,
+    };
+    const trippedWithDr: PowerState = {
+      ...initialPowerState(),
+      rowDraw: { [ROW]: { instantaneousMW: 999, breakerTripped: true } },
+      drCurtailment: [activeDr],
+    };
+    const state = makeState({ breakerLimitMW: 13, archetype: 'batch', maxDrawMW, power: trippedWithDr });
+    const ctx = makeCtx(state, 100);
+
+    // Sanity: confirms this test actually exercises the scaled/unscaled
+    // divergence, not just any rejection.
+    const scaledProjection = maxDrawMW * jitter * BALANCE.surge.multiplier * (1 - activeDr.curtailFraction);
+    const unscaledProjection = maxDrawMW * jitter * BALANCE.surge.multiplier;
+    expect(scaledProjection).toBeLessThanOrEqual(13);
+    expect(unscaledProjection).toBeGreaterThan(13);
+
+    const { state: next, events } = powerRealModule.applyAction(state.power, { kind: 'breaker.reset', rowId: ROW }, ctx);
+
+    expect(next).toBe(state.power); // rejected — unchanged
+    expect(next.rowDraw[ROW]?.breakerTripped).toBe(true);
+    expect(events).toEqual([]);
+  });
 });
 
 describe('powerRealModule.tick — Orchestration staggered breaker auto-restart (task-B2.3-brief.md, §3.4/§3.10)', () => {
