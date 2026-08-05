@@ -2535,3 +2535,221 @@ describe('Fix round 1 — coverage nit (coordinator-adjudicated): migration + re
   });
 });
 
+// Beta B3.5 (task-B3.5-brief.md, §3.10): Orchestration (verdigris tier ≥3)
+// auto-enqueues maintenance for any rack OR cooling unit below
+// BALANCE.autoMaintenance.conditionThreshold with no open maintenance/repair
+// order. Locally-derived Rack/CoolingUnit type aliases (same idiom
+// contracts.test.ts's own `type Rack = GameState['assets']['racks'][...]`
+// uses) — a domain test file may not import another domain's reducer file
+// directly (eslint's no-restricted-imports fence, global-constraints.md).
+describe('auto-maintenance (workforce.tick, depth-1, task-B3.5-brief.md, §3.10)', () => {
+  type RackAsset = GameState['assets']['racks'][keyof GameState['assets']['racks']];
+  type CoolingUnitAsset = GameState['assets']['coolingUnits'][keyof GameState['assets']['coolingUnits']];
+
+  const AM_ROOM = roomId('room-am-1');
+  const RACK_1 = rackId('rack-am-1');
+  const RACK_2 = rackId('rack-am-2');
+  const COOLING_1 = coolingUnitId('cooling-am-1');
+
+  function amTopology(): GameState['topology'] {
+    return {
+      ...stubOnlyState.topology,
+      // selectAllSiteIds (topology.ts) reads topology.sites — required for
+      // autoMaintenanceCandidates' own cheap "does ANY site have
+      // Orchestration live" pre-check to ever see SITE at all.
+      sites: {
+        [SITE]: { id: SITE, name: 'Test Site', feedCapacityMW: 1000, feedUpgradesPurchased: 0 },
+      },
+      rooms: {
+        [AM_ROOM]: {
+          id: AM_ROOM,
+          siteId: SITE,
+          acquisition: 'leased',
+          leasePerDayCents: 15_000,
+          floorPositions: 10,
+          status: 'active',
+          openedAtTick: 0,
+          isStarterRoom: true,
+          facilityFeedCapacityMW: 1000,
+        },
+      },
+    };
+  }
+
+  function amVerdigris(tier: 0 | 1 | 2 | 3): GameState['verdigris'] {
+    return { perSite: { [SITE]: { tier, trial: null } } };
+  }
+
+  // Storage-located (no slot/row needed) — resolveRackSiteIdForMaintenance
+  // reads Rack.location.siteId directly for a storage rack, so this is the
+  // simplest fixture that still gives the rack a real, resolvable site.
+  function makeRackAsset(id: ReturnType<typeof rackId>, condition: number): RackAsset {
+    return {
+      id,
+      tier: 'AC1',
+      condition,
+      ageTicks: 0,
+      purchaseCents: 0,
+      purchasedAtTick: 0,
+      location: { kind: 'storage', siteId: SITE },
+      online: true,
+      scheduledFailure: null,
+      history: [],
+    };
+  }
+
+  function makeCoolingAsset(id: ReturnType<typeof coolingUnitId>, condition: number): CoolingUnitAsset {
+    return {
+      id,
+      roomId: AM_ROOM,
+      floorPosition: 1,
+      ratingMW: 8,
+      condition,
+      online: true,
+      scheduledFailure: null,
+      history: [],
+    };
+  }
+
+  function amAssets(overrides: Partial<GameState['assets']> = {}): GameState['assets'] {
+    return {
+      racks: {},
+      coolingUnits: {},
+      tools: {},
+      preventedFailureCount: 0,
+      unlockedTiers: ['AC1'],
+      lifetimeAggregates: { failures: 0, repairs: 0, maintenances: 0 },
+      overTempRooms: {},
+      nextAssetSeq: 0,
+      generationLaunches: { fired: [] },
+      ...overrides,
+    };
+  }
+
+  function amGameState(overrides: {
+    tier?: 0 | 1 | 2 | 3;
+    assets?: Partial<GameState['assets']>;
+    workforce?: WorkforceState;
+    tick?: number;
+  } = {}): GameState {
+    return {
+      ...stubOnlyState,
+      meta: { ...stubOnlyState.meta, tick: overrides.tick ?? 0 },
+      topology: amTopology(),
+      verdigris: amVerdigris(overrides.tier ?? 3),
+      assets: amAssets(overrides.assets),
+      workforce: overrides.workforce ?? initialWorkforceState(),
+    };
+  }
+
+  test('tier < 3 never auto-enqueues, even with condition already well below threshold', () => {
+    const gs = amGameState({ tier: 2, assets: { racks: { [RACK_1]: makeRackAsset(RACK_1, 30) } } });
+    const { state, events } = workforceRealModule.tick(gs.workforce, makeCtx({ prevState: gs }));
+    expect(state.queue).toHaveLength(0);
+    expect(events).toEqual([]);
+  });
+
+  test('tier 3: condition exactly AT the threshold (70) does not auto-enqueue', () => {
+    const gs = amGameState({ tier: 3, assets: { racks: { [RACK_1]: makeRackAsset(RACK_1, BALANCE.autoMaintenance.conditionThreshold) } } });
+    const { state } = workforceRealModule.tick(gs.workforce, makeCtx({ prevState: gs }));
+    expect(state.queue).toHaveLength(0);
+  });
+
+  test('tier 3: condition one BELOW the threshold (69) auto-enqueues a claimable maintenance order', () => {
+    const gs = amGameState({ tier: 3, assets: { racks: { [RACK_1]: makeRackAsset(RACK_1, BALANCE.autoMaintenance.conditionThreshold - 1) } } });
+    const { state } = workforceRealModule.tick(gs.workforce, makeCtx({ prevState: gs }));
+    expect(state.queue).toHaveLength(1);
+    expect(state.queue[0]?.payload).toEqual({ kind: 'maintenance', targetAssetId: RACK_1 });
+    expect(state.queue[0]?.siteId).toBe(SITE);
+    expect(state.queue[0]?.spendAuth).toBe('notRequired'); // uncosted, immediately claimable
+  });
+
+  test('cooling units are included (§3.5) — a cooling unit below threshold at a tier-3 site auto-enqueues too', () => {
+    const gs = amGameState({ tier: 3, assets: { coolingUnits: { [COOLING_1]: makeCoolingAsset(COOLING_1, 50) } } });
+    const { state } = workforceRealModule.tick(gs.workforce, makeCtx({ prevState: gs }));
+    expect(state.queue).toHaveLength(1);
+    expect(state.queue[0]?.payload).toEqual({ kind: 'maintenance', targetAssetId: COOLING_1 });
+  });
+
+  test('no duplicate while a maintenance order is already open for the same asset', () => {
+    const existing = makeOrder({ id: jobId('job-existing'), payload: { kind: 'maintenance', targetAssetId: RACK_1 } });
+    const workforceState = makeState({ queue: [existing] });
+    const gs = amGameState({ tier: 3, assets: { racks: { [RACK_1]: makeRackAsset(RACK_1, 40) } }, workforce: workforceState });
+    const { state } = workforceRealModule.tick(gs.workforce, makeCtx({ prevState: gs }));
+    expect(state.queue).toHaveLength(1); // no second order added
+  });
+
+  test('no duplicate while a repair order is already open for the same asset', () => {
+    const existing = makeOrder({
+      id: jobId('job-existing-repair'),
+      payload: { kind: 'repair', targetAssetId: RACK_1, costCents: 80_000 },
+    });
+    const workforceState = makeState({ queue: [existing] });
+    const gs = amGameState({ tier: 3, assets: { racks: { [RACK_1]: makeRackAsset(RACK_1, 40) } }, workforce: workforceState });
+    const { state } = workforceRealModule.tick(gs.workforce, makeCtx({ prevState: gs }));
+    expect(state.queue).toHaveLength(1); // the open repair blocks a duplicate maintenance enqueue
+  });
+
+  test('cross-asset: two DIFFERENT qualifying assets both auto-enqueue within the SAME tick', () => {
+    const gs = amGameState({
+      tier: 3,
+      assets: {
+        racks: { [RACK_1]: makeRackAsset(RACK_1, 40), [RACK_2]: makeRackAsset(RACK_2, 45) },
+        coolingUnits: { [COOLING_1]: makeCoolingAsset(COOLING_1, 50) },
+      },
+    });
+    const { state } = workforceRealModule.tick(gs.workforce, makeCtx({ prevState: gs }));
+    expect(state.queue).toHaveLength(3);
+    const targets = state.queue.map((o) => (o.payload.kind === 'maintenance' ? o.payload.targetAssetId : null)).sort();
+    expect(targets).toEqual([COOLING_1, RACK_1, RACK_2].sort());
+  });
+
+  test('spend gate applies offline — an offline (isCatchUp) tick auto-enqueues identically: uncosted, notRequired, no economy.spendRequested', () => {
+    const gs = amGameState({ tier: 3, assets: { racks: { [RACK_1]: makeRackAsset(RACK_1, 20) } } });
+    const { state, events } = workforceRealModule.tick(gs.workforce, makeCtx({ prevState: gs, isCatchUp: true }));
+    expect(state.queue).toHaveLength(1);
+    expect(state.queue[0]?.spendAuth).toBe('notRequired');
+    expect(events.filter((e) => e.kind === 'economy.spendRequested')).toHaveLength(0);
+  });
+
+  // task-B3.5 kickoff instructions: auto-maintenance enqueues a NORMAL
+  // claimable staff order, never a contractor order directly — but B3.3's
+  // per-category auto-escalation composes onto it "for free" once
+  // envelopeCategoryForOrder returns 'maintenance' and enqueueOrder stamps
+  // spendRequestedAtTick for it (both changed by this task) — no changes to
+  // autoEscalateContractorStep/convertToContractor were needed.
+  test('an auto-enqueued maintenance order can auto-escalate to contractor once its category toggle is enabled and it sits unclaimed past the threshold', () => {
+    const T0 = 1_000;
+    const seedWorkforce: WorkforceState = {
+      ...initialWorkforceState(),
+      contractorAutoEscalate: { ...ALL_FALSE_AUTO_ESCALATE, maintenance: true },
+    };
+    const gs = amGameState({
+      tier: 3,
+      assets: { racks: { [RACK_1]: makeRackAsset(RACK_1, 20) } },
+      workforce: seedWorkforce,
+      tick: T0,
+    });
+
+    // First tick: no staff on site, so the auto-enqueued job stays unclaimed.
+    const { state: afterEnqueue } = workforceRealModule.tick(gs.workforce, makeCtx({ prevState: gs, tick: T0 }));
+    expect(afterEnqueue.queue).toHaveLength(1);
+    const enqueued = afterEnqueue.queue[0];
+    expect(enqueued?.payload).toEqual({ kind: 'maintenance', targetAssetId: RACK_1 });
+    expect(enqueued?.contractor).toBe(false);
+    expect(enqueued?.spendRequestedAtTick).toBe(T0); // stamped immediately (uncosted, but a real elapsed-time anchor now)
+
+    // Second tick, strictly past the escalation threshold: RACK_1 already has
+    // an open order (hasOpenOrder guards against a duplicate auto-enqueue),
+    // so this tick's only effect is autoEscalateContractorStep converting it.
+    const gs2: GameState = { ...gs, workforce: afterEnqueue, meta: { ...gs.meta, tick: T0 } };
+    const escalateTick = T0 + BALANCE.contractorAutoEscalateAfterTicks + 1;
+    const { state: afterEscalate } = workforceRealModule.tick(afterEnqueue, makeCtx({ prevState: gs2, tick: escalateTick }));
+
+    expect(afterEscalate.queue).toHaveLength(1); // still exactly one order — no duplicate auto-enqueue
+    const escalated = afterEscalate.queue.find((o) => o.id === enqueued?.id);
+    expect(escalated?.contractor).toBe(true);
+    expect(escalated?.payload).toEqual({ kind: 'maintenance', targetAssetId: RACK_1 });
+  });
+});
+

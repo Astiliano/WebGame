@@ -3,9 +3,9 @@
 // never change (a signature change is a review-blocking diff).
 import { BALANCE } from '../balance';
 import type { HardwareTier } from '../domain-types';
-import type { RackId, RoomId, SiteId } from '../ids';
+import type { CoolingUnitId, RackId, RoomId, SiteId } from '../ids';
 import { ALL_HARDWARE_TIERS } from '../domains/assets';
-import type { Rack } from '../domains/assets';
+import type { CoolingUnit, Rack } from '../domains/assets';
 import type { WorkOrderPayload } from '../domains/workforce';
 import { selectSiteOfRack } from './topology';
 import type { GameState } from '../types';
@@ -185,4 +185,22 @@ export function selectAllRackIds(s: Readonly<GameState>): RackId[] {
   return Object.values(s.assets.racks)
     .map((rack) => rack.id)
     .sort();
+}
+
+// Beta B3.5 (orchestration auto-maintenance, §3.10) — fills the same "list
+// every owned X" gap selectAllRackIds (above) fills for racks, but for
+// cooling units: no selector anywhere exposed the cooling-unit registry
+// before this task (selectCoolingCapacityMW, above, only ever aggregates a
+// room's total online rating — it never surfaces individual unit ids/
+// condition). workforce.ts's auto-maintenance step needs to walk every
+// cooling unit's condition the same way it walks every rack's, so this and
+// selectCoolingUnit (below) mirror selectAllRackIds/selectRack exactly.
+export function selectAllCoolingUnitIds(s: Readonly<GameState>): CoolingUnitId[] {
+  return Object.values(s.assets.coolingUnits)
+    .map((unit) => unit.id)
+    .sort();
+}
+
+export function selectCoolingUnit(s: Readonly<GameState>, coolingUnitId: CoolingUnitId): CoolingUnit | null {
+  return s.assets.coolingUnits[coolingUnitId] ?? null;
 }

@@ -392,14 +392,20 @@ function baseCostCentsFor(order: WorkOrder): number {
 // The job's OWN envelope category (task-B3.3-brief.md: "'Category' here =
 // the job's own envelope category, which is what the toggle keys on") —
 // distinct from 'contractors', the category the resulting spend always
-// posts against. Only 'repair' jobs have a real one today (they're the only
-// kind that ever posts a spendRequested at all, 'repairs' — see
-// enqueueOrder's `isCosted`); every other kind returns null, meaning it can
-// never participate in per-category auto-escalation (there's no toggle to
-// check) even though it CAN still be converted manually via
-// job.assignContractor (at zero cost, baseCostCentsFor above).
+// posts against. 'repair' jobs post a real spendRequested ('repairs' — see
+// enqueueOrder's `isCosted`); 'maintenance' jobs never cost cash but DO carry
+// the 'maintenance' category as of Beta B3.5 (§3.10) — the pre-existing
+// `contractorAutoEscalate.maintenance` toggle (task-B3.3-brief.md's
+// all-categories map) was otherwise permanently dead, since nothing before
+// B3.5 ever gave a maintenance-kind order a category to key it on. Every
+// other kind returns null, meaning it can never participate in per-category
+// auto-escalation (there's no toggle to check) even though it CAN still be
+// converted manually via job.assignContractor (at zero cost, baseCostCentsFor
+// above).
 function envelopeCategoryForOrder(order: WorkOrder): EnvelopeCategory | null {
-  return order.payload.kind === 'repair' ? 'repairs' : null;
+  if (order.payload.kind === 'repair') return 'repairs';
+  if (order.payload.kind === 'maintenance') return 'maintenance';
+  return null;
 }
 
 // Shared by the manual job.assignContractor action and workforce.tick's own
@@ -475,10 +481,15 @@ function assignContractorAction(
 // than a new persisted field, since global-constraints.md's migration list
 // for this task names exactly two new fields (contractorAutoEscalate,
 // WorkOrder.contractor), neither of which is an enqueue timestamp. This
-// also means only 'repair' jobs (the only kind with both a category AND a
-// populated spendRequestedAtTick) are ever auto-escalation candidates —
-// consistent with envelopeCategoryForOrder's null return for every other
-// kind. Ordering when several qualify: state.queue's own insertion order
+// also means only jobs with BOTH a category AND a populated
+// spendRequestedAtTick are ever auto-escalation candidates — as of task-B3.3,
+// that was 'repair' alone; Beta B3.5 (§3.10) extends it to 'maintenance' too
+// (enqueueOrder stamps spendRequestedAtTick for maintenance jobs immediately
+// at enqueue, uncosted or not — see enqueueOrder's own comment), so an
+// auto-enqueued (or manually job.enqueue'd) maintenance order composes into
+// this SAME mechanism with zero changes needed here — consistent with
+// envelopeCategoryForOrder's null return for every OTHER kind. Ordering when
+// several qualify: state.queue's own insertion order
 // IS enqueue order (arch §2.9, no explicit sequence field — same reasoning
 // selectQueueForSite's FIFO comment documents), so a plain left-to-right
 // scan already visits the oldest-enqueued qualifying job first.
@@ -561,6 +572,19 @@ function makeId<T extends string>(ctx: TickContext, purpose: string, entityId: s
 // MAX_SETTLE_DEPTH=2 and throw in the settle pass). Either way,
 // spendRequestedAtTick is stamped at the moment the request actually fires,
 // never left un-stamped once requested.
+//
+// Beta B3.5 (§3.10): 'maintenance' jobs are never costed (isCosted stays
+// repair-only — no cash spend, no economy.spendRequested), but DO now carry
+// a real envelope category (envelopeCategoryForOrder) so B3.3's per-category
+// auto-escalation can apply to them — that mechanism's elapsed-time anchor
+// IS spendRequestedAtTick (autoEscalateContractorStep's own comment), so a
+// maintenance job must get one stamped too, or it could never become an
+// auto-escalation candidate regardless of the toggle. Unlike a deferred
+// repair (spendRequestedAtTick stays null until tickImpl's step 0 catches
+// up), maintenance never goes through that reactive applyEvent path at all
+// (only workforce.repairJobRequested does, and that only ever creates
+// 'repair' orders) — so stamping immediately and unconditionally here is
+// always correct, with no separate "catch up the stamp" step ever needed.
 function enqueueOrder(
   state: WorkforceState,
   payload: WorkOrderPayload,
@@ -576,6 +600,7 @@ function enqueueOrder(
   const id = makeId(ctx, 'job', `${String(ctx.tick)}:${String(state.queue.length)}:${payload.kind}:${String(siteId)}`, jobId);
   const isCosted = payload.kind === 'repair';
   const requestNow = isCosted && emitSpendRequestNow;
+  const stampSpendRequestedAtTick = requestNow || payload.kind === 'maintenance';
 
   const order: WorkOrder = {
     id,
@@ -587,7 +612,7 @@ function enqueueOrder(
     requiredTicks,
     spendAuth: isCosted ? 'pending' : 'notRequired',
     dueAtTick: null, // unclaimed — set once a staff member claims it (tick()'s progression step)
-    spendRequestedAtTick: requestNow ? ctx.tick : null,
+    spendRequestedAtTick: stampSpendRequestedAtTick ? ctx.tick : null,
     contractor: false, // every job starts in-house; conversion is an explicit later step (job.assignContractor / auto-escalation)
     // Always false at enqueue — recomputePartsBlocked (tickImpl) runs before
     // claimJobs on every tick() call, and claiming never happens outside
@@ -1081,6 +1106,126 @@ function autoRestockStep(state: WorkforceState, ctx: TickContext): { state: Work
   return { state, events: [] };
 }
 
+// Beta B3.5 (§3.10, tier ≥3 "Orchestration" — verdigris.selectAutomationEnabled,
+// same gate B2.3's auto-restart and B4.3's auto-assign already read):
+// resolves the SiteId for ANY currently-owned rack, installed or in storage.
+// Mirrors assets.ts's own internal resolveRackSiteId, which this file cannot
+// import directly (cross-domain reads only via ctx.selectors, global-
+// constraints.md) — reconstructed here from already-exposed selectors only,
+// and deliberately O(1) (three Record lookups), NOT
+// ctx.selectors.topology.selectSiteOfRack: that selector instead does an
+// O(slots) linear `Object.values(topology.slots).find(...)` scan for the
+// matching rackId, which — called once per BELOW-THRESHOLD rack, every
+// tick, over a multi-hour/72h run with a real slot count — blew well past
+// the 72h-catch-up perf budget (global-constraints.md) in first-pass
+// testing. A slotted rack already knows its OWN slotId (Rack.location), so
+// walking slot -> row -> room -> site via selectRowForSlot/selectSiteForRoom
+// (both direct Record lookups) never needs to search at all; a storage rack
+// carries its own siteId directly on Rack.location.
+// Derived (not imported) — a domain file may not import another domain's
+// reducer file directly (eslint's no-restricted-imports fence, global-
+// constraints.md's arch §2.2), so this reads assets.ts's real Rack shape
+// structurally off TickContext's own selector-bag type instead of a
+// `../domains/assets` import.
+type RackForSiteResolution = NonNullable<ReturnType<TickContext['selectors']['assets']['selectRack']>>;
+
+function resolveRackSiteIdForMaintenance(ctx: TickContext, rack: RackForSiteResolution): SiteId | null {
+  if (rack.location.kind === 'storage') return rack.location.siteId;
+  const row = ctx.selectors.topology.selectRowForSlot(ctx.prevState, rack.location.slotId);
+  if (!row) return null;
+  return ctx.selectors.topology.selectSiteForRoom(ctx.prevState, row.roomId);
+}
+
+// task-B3.5-brief.md (§3.10): every rack OR cooling unit (§3.5 — cooling
+// explicitly included) below BALANCE.autoMaintenance.conditionThreshold, at
+// a site where Orchestration (tier ≥3) is live, with no currently-open
+// maintenance/repair order already targeting that asset. "No open order"
+// reads the queue as of the point this runs in tickImpl (before claiming) —
+// ANY order still in state.queue for that asset counts as open, regardless
+// of claim/spendAuth/contractor status, since only a COMPLETED order is ever
+// removed from the queue (tickImpl's own completion step, above).
+// Deterministic, replay-safe ordering: selectAllRackIds/
+// selectAllCoolingUnitIds both already return pre-sorted ids, so a plain
+// left-to-right scan over each visits candidates in a stable order
+// regardless of the underlying Record's own (unordered) key iteration.
+//
+// Perf (global-constraints.md: 72h catch-up <2s, ≤200KB gzip budgets;
+// first-pass testing regressed tick-pipeline/catchup-perf/bot-sim runs past
+// their budgets): bails out BEFORE touching a single rack/cooling unit
+// unless AT LEAST ONE site has actually reached Orchestration — same
+// fleet-wide pre-check task-B4.3-brief.md's own auto-assign step uses
+// (contracts.ts, `selectAllSiteIds(...).some(selectAutomationEnabled)`)
+// before its own full-rack scan. Every run's entire pre-Orchestration
+// stretch (the vast majority of a typical playthrough, and of every
+// synthetic multi-hour/day test run that never reaches tier 3 at all) never
+// pays selectAllRackIds/selectAllCoolingUnitIds' per-tick scan-and-sort cost,
+// let alone this file's own per-asset condition/site/hasOpenOrder checks.
+function autoMaintenanceCandidates(state: WorkforceState, ctx: TickContext): { assetId: RackId | CoolingUnitId; siteId: SiteId }[] {
+  const anyAutomationEnabled = ctx.selectors.topology
+    .selectAllSiteIds(ctx.prevState)
+    .some((site) => ctx.selectors.verdigris.selectAutomationEnabled(ctx.prevState, site));
+  if (!anyAutomationEnabled) return [];
+
+  const threshold = ctx.balance.autoMaintenance.conditionThreshold;
+  const hasOpenOrder = (assetId: RackId | CoolingUnitId): boolean =>
+    state.queue.some(
+      (order) => (order.payload.kind === 'maintenance' || order.payload.kind === 'repair') && order.payload.targetAssetId === assetId,
+    );
+
+  const candidates: { assetId: RackId | CoolingUnitId; siteId: SiteId }[] = [];
+
+  for (const id of ctx.selectors.assets.selectAllRackIds(ctx.prevState)) {
+    const rack = ctx.selectors.assets.selectRack(ctx.prevState, id);
+    if (!rack || rack.condition >= threshold) continue;
+    const site = resolveRackSiteIdForMaintenance(ctx, rack);
+    if (site === null || !ctx.selectors.verdigris.selectAutomationEnabled(ctx.prevState, site)) continue;
+    if (hasOpenOrder(id)) continue;
+    candidates.push({ assetId: id, siteId: site });
+  }
+
+  for (const id of ctx.selectors.assets.selectAllCoolingUnitIds(ctx.prevState)) {
+    const unit = ctx.selectors.assets.selectCoolingUnit(ctx.prevState, id);
+    if (!unit || unit.condition >= threshold) continue;
+    const site = ctx.selectors.topology.selectSiteForRoom(ctx.prevState, unit.roomId);
+    if (site === null || !ctx.selectors.verdigris.selectAutomationEnabled(ctx.prevState, site)) continue;
+    if (hasOpenOrder(id)) continue;
+    candidates.push({ assetId: id, siteId: site });
+  }
+
+  return candidates;
+}
+
+// tickImpl step 0.9 (task-B3.5-brief.md): enqueues a plain, uncosted,
+// claimable 'maintenance' order (enqueueOrder — the SAME handshake every
+// other job kind goes through; maintenance's own isCosted is false, so this
+// resolves to spendAuth: 'notRequired' and never blocks a claim) for EVERY
+// qualifying candidate this tick — NOT capped fleet-wide the way
+// autoRestockStep/autoEscalateContractorStep's own "one per tick" caps are.
+// The brief's cap is PER-ASSET ("at most one enqueue per asset per tick"),
+// which is true by construction here: each candidate is visited exactly
+// once, and cross-asset enqueues within the SAME tick are explicitly allowed
+// (two different assets both crossing the threshold in the same tick both
+// enqueue, rather than one waiting a full tick behind the other).
+function autoMaintenanceStep(state: WorkforceState, ctx: TickContext): { state: WorkforceState; events: DomainEvent[] } {
+  const candidates = autoMaintenanceCandidates(state, ctx);
+  if (candidates.length === 0) return { state, events: [] };
+
+  let working = state;
+  const events: DomainEvent[] = [];
+  for (const { assetId, siteId } of candidates) {
+    const result = enqueueOrder(working, { kind: 'maintenance', targetAssetId: assetId }, siteId, 1, ctx);
+    working = result.state;
+    events.push(...result.events);
+    logger.debug(
+      'workforce',
+      { assetId: String(assetId), siteId: String(siteId) },
+      'auto-enqueued maintenance order (Orchestration tier)',
+      ctx.tick,
+    );
+  }
+  return { state: working, events };
+}
+
 function applySpendResolution(state: WorkforceState, refId: string, outcome: 'authorized' | 'rejected'): WorkforceState {
   const hasMatch = state.queue.some((order) => String(order.id) === refId && order.spendAuth === 'pending');
   if (!hasMatch) return state;
@@ -1217,8 +1362,15 @@ function tickImpl(state: WorkforceState, ctx: TickContext): { state: WorkforceSt
   const arrived = processPartsArrivals(released, ctx);
   const blocked = recomputePartsBlocked(arrived, ctx);
 
+  // 0.9. Auto-maintenance (task-B3.5-brief.md, §3.10, tier ≥3) — runs BEFORE
+  // claiming so a newly auto-enqueued job can be picked up by an idle tech
+  // this same tick (same "enqueue before claim" ordering every other step
+  // above already follows).
+  const autoMaintained = autoMaintenanceStep(blocked, ctx);
+  events.push(...autoMaintained.events);
+
   // 1. Claim — unclaimed, unblocked jobs pick up idle staff.
-  let claimed = claimJobs(blocked, ctx);
+  let claimed = claimJobs(autoMaintained.state, ctx);
 
   // 1.5. Auto-escalation (task-B3.3-brief.md, §4.4/§4.7) — runs AFTER
   // claiming, not before: an available in-house responder should still pick
