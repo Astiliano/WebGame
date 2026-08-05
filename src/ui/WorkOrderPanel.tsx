@@ -4,20 +4,42 @@
 // per order. A right-rail tab (task T6.2 reserved its slot); this task
 // only builds the panel itself.
 import { useCallback } from 'preact/hooks';
+import { BALANCE } from '@core/balance';
 import { selectQueueForSite } from '@core/selectors/workforce';
+import { selectCashCents } from '@core/selectors/economy';
 import type { SiteId, StaffId } from '@core/ids';
 import type { StaffMember, WorkOrder } from '@core/domains/workforce';
 import type { GameState } from '@core/types';
-import { spendAuthLabel, workOrderClaimantLabel, workOrderKindLabel } from './format';
-import { useGameSelector } from './store/GameStore';
+import { assignContractorLabel, spendAuthLabel, workOrderClaimantLabel, workOrderKindLabel } from './format';
+import { onActivateKey } from './keyboardActivation';
+import { useGameSelector, useGameStore } from './store/GameStore';
 
 interface WorkOrderPanelData {
   orders: WorkOrder[];
   staff: Record<StaffId, StaffMember>;
+  cashCents: number;
 }
 
 function selectWorkOrderPanelData(s: GameState, siteId: SiteId): WorkOrderPanelData {
-  return { orders: selectQueueForSite(s, siteId), staff: s.workforce.staff };
+  return { orders: selectQueueForSite(s, siteId), staff: s.workforce.staff, cashCents: selectCashCents(s) };
+}
+
+// Zero-UI trio: job.assignContractor (manual) — workforce.ts's
+// assignContractorAction rejects a claimed job, an already-contractor job,
+// and any 'construction'-kind order (standing crew assignment, not a
+// discrete contractor-able job); mirrored here so the button never renders
+// for a job that would silently no-op. Only 'repair' jobs carry a real cash
+// cost (workforce.ts's own baseCostCentsFor: "every other kind's labor is
+// folded into staff time with no direct $ line"), 2x'd by
+// BALANCE.contractor.costMultiplier — assignContractorLabel/costCents below
+// mirror that exact formula purely to SHOW the price; the reducer computes
+// the real charge independently.
+function canManuallyAssignContractor(order: WorkOrder): boolean {
+  return order.claimedBy === null && !order.contractor && order.payload.kind !== 'construction';
+}
+
+function contractorAssignCostCents(order: WorkOrder): number {
+  return order.payload.kind === 'repair' ? Math.round(order.payload.costCents * BALANCE.contractor.costMultiplier) : 0;
 }
 
 // B6.1 fix round 1 (coordinator finding): reads the claimant's ROLE via
@@ -43,6 +65,16 @@ function claimedByName(data: WorkOrderPanelData, order: WorkOrder): string {
 
 export function WorkOrderPanel({ siteId }: { siteId: SiteId }) {
   const data = useGameSelector(useCallback((s: GameState) => selectWorkOrderPanelData(s, siteId), [siteId]));
+  const store = useGameStore();
+
+  // Re-checks affordability itself (economy never checks cash before
+  // authorizing a spend, same pattern as every other purchase control in
+  // this app) — most jobs are $0 to convert (only 'repair' carries a real
+  // cost), so this only ever actually blocks a costed repair job.
+  const assignContractor = (jobId: WorkOrder['id'], costCents: number) => (): void => {
+    if (data.cashCents < costCents) return;
+    store.dispatch({ kind: 'job.assignContractor', jobId });
+  };
 
   if (data.orders.length === 0) {
     return (
@@ -64,6 +96,29 @@ export function WorkOrderPanel({ siteId }: { siteId: SiteId }) {
             {order.progressTicks} / {order.requiredTicks}
           </span>
           <span data-testid={`work-order-spendauth-${order.id}`}>{spendAuthLabel(order.spendAuth)}</span>
+          {/* Zero-UI trio: manual job.assignContractor — only the
+              contractor.setAutoEscalate TOGGLE was wired (MonitoringPanel);
+              the manual per-job convert-to-contractor button never existed.
+              Only shown for a job that would actually be accepted
+              (canManuallyAssignContractor mirrors workforce.ts's own
+              assignContractorAction reject rules exactly). */}
+          {canManuallyAssignContractor(order) &&
+            (() => {
+              const costCents = contractorAssignCostCents(order);
+              const assign = assignContractor(order.id, costCents);
+              return (
+                <button
+                  type="button"
+                  class="vg-btn"
+                  data-testid={`assign-contractor-${order.id}`}
+                  disabled={data.cashCents < costCents}
+                  onClick={assign}
+                  onKeyDown={onActivateKey(assign)}
+                >
+                  {assignContractorLabel(costCents)}
+                </button>
+              );
+            })()}
         </li>
       ))}
     </ul>

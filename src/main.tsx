@@ -75,7 +75,10 @@ export function boot(root: HTMLElement, options: BootOptions = {}): { store: Gam
 
   const store = createStore(caughtUpState);
 
-  render(<AppRoot initialAwayReport={report.awaySeconds > AWAY_REPORT_THRESHOLD_SECONDS ? report : null} />, root);
+  render(
+    <AppRoot initialAwayReport={report.awaySeconds > AWAY_REPORT_THRESHOLD_SECONDS ? { report, state: caughtUpState } : null} />,
+    root,
+  );
 
   const loopHandle = startLoop(store, options.loopNow);
   const detachGesture = armOnFirstGesture();
@@ -107,7 +110,7 @@ export function boot(root: HTMLElement, options: BootOptions = {}): { store: Gam
         const { state: next, report } = catchUp(store.getState(), deltaSeconds);
         store.replaceState(next);
         if (report.awaySeconds > AWAY_REPORT_THRESHOLD_SECONDS) {
-          showAwayReport(report);
+          showAwayReport({ report, state: next });
         }
       }
       recordLastSeen(nowMs());

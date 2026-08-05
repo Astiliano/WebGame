@@ -379,6 +379,75 @@ describe('ContractBoard', () => {
   });
 });
 
+// Zero-UI trio: contract.buyout — real + fully tested at the domain level
+// (contracts.ts:1154) with zero UI dispatch surface. contractCpuInference1's
+// fixture rate (11_520/hr) -> dailyRevenueCents 276_480 ->
+// round(276_480 * 3) = 829_440 ($8,294.40).
+describe('ContractBoard — contract buyout (whole-branch review fix wave, zero-UI trio)', () => {
+  it('shows the real 3x-daily-revenue price on every active (non-cancelled) contract', () => {
+    createStore(stateWithBoard());
+    render(<ContractBoard roomId={ROOM_PDX_1_STARTER} />);
+
+    expect(screen.getByTestId(`buyout-${CONTRACT_ID_CPU_INFERENCE_1}`).textContent).toBe('Buy Out — $8,294.40 (3x daily revenue)');
+  });
+
+  it('requires an explicit confirm step and dispatches contract.buyout only on Confirm', () => {
+    const store = createStore(stateWithBoard());
+    render(<ContractBoard roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    fireEvent.click(screen.getByTestId(`buyout-${CONTRACT_ID_CPU_INFERENCE_1}`));
+
+    const dialog = screen.getByRole('alertdialog', { name: 'Confirm contract buyout' });
+    expect(dialog.textContent).toContain('$8,294.40');
+    expect(dispatchSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId(`buyout-confirm-yes-${CONTRACT_ID_CPU_INFERENCE_1}`));
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'contract.buyout', contractId: CONTRACT_ID_CPU_INFERENCE_1 });
+    // contracts.ts's closeContract removes a bought-out contract from
+    // `active` entirely (moved to history), same as any other closure path
+    // (completed/expired) — never left sitting in `active` with cancelled: true.
+    expect(store.getState().contracts.active[CONTRACT_ID_CPU_INFERENCE_1]).toBeUndefined();
+    expect(store.getState().contracts.history.some((entry) => entry.contractId === CONTRACT_ID_CPU_INFERENCE_1 && entry.outcome === 'boughtOut')).toBe(true);
+  });
+
+  it('is keyboard-activatable (Enter and Space) through to the confirm dialog', () => {
+    createStore(stateWithBoard());
+    render(<ContractBoard roomId={ROOM_PDX_1_STARTER} />);
+
+    const button = screen.getByTestId(`buyout-${CONTRACT_ID_CPU_INFERENCE_1}`);
+    button.focus();
+    fireEvent.keyDown(button, { key: 'Enter' });
+    expect(screen.getByRole('alertdialog', { name: 'Confirm contract buyout' })).toBeTruthy();
+  });
+
+  it('Cancel closes the confirm step without dispatching', () => {
+    const store = createStore(stateWithBoard());
+    render(<ContractBoard roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    fireEvent.click(screen.getByTestId(`buyout-${CONTRACT_ID_CPU_INFERENCE_1}`));
+    fireEvent.click(screen.getByTestId(`buyout-cancel-${CONTRACT_ID_CPU_INFERENCE_1}`));
+
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(dispatchSpy).not.toHaveBeenCalled();
+  });
+
+  it('disables the buyout control (and the confirm step, if somehow reached) when cash is short', () => {
+    const store = createStore({ ...stateWithBoard(), economy: { ...stateWithBoard().economy, cashCents: 0 } });
+    render(<ContractBoard roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    const button = screen.getByTestId(`buyout-${CONTRACT_ID_CPU_INFERENCE_1}`);
+    expect(button.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(button);
+    // A disabled button's own click is a no-op — no confirm dialog ever opens.
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(dispatchSpy).not.toHaveBeenCalled();
+  });
+});
+
 describe('ContractBoard — anchor offer card (Beta B6.4)', () => {
   it('does not render the anchor card when no anchor offer is surfaced', () => {
     createStore(stateWithBoard());

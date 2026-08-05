@@ -57,14 +57,39 @@ export async function acceptAndAssignStarterOffer(page: Page): Promise<void> {
   await page.locator('button[data-testid^="assign-"]').first().click();
 }
 
-// Shared by the two debug-dump readers below — DebugPanel's collapsed
-// GameState JSON dump (`.textContent()` returns hidden/collapsed content
-// in a real browser regardless of the <details> element's open state, per
+// Shared by the debug-dump readers below — DebugPanel's collapsed GameState
+// JSON dump (`.textContent()` returns hidden/collapsed content in a real
+// browser regardless of the <details> element's open state, per
 // readDebugCashCents' own comment above).
 async function readGameStateDumpText(page: Page): Promise<string> {
   const dumpText = await page.locator('[data-testid="gamestate-dump"] pre').textContent();
   if (dumpText === null) throw new Error('gamestate-dump pre element not found or empty');
   return dumpText;
+}
+
+// Loosely-typed full-state dump reader (growth-loop assertions, whole-
+// branch review fix wave item #6): the two existing readers above each
+// narrow to one specific field; this one hands back the parsed JSON as
+// `unknown` for callers that need to count entities across a couple of
+// domains (topology.rows/slots, assets.racks, workforce.queue) without a
+// new single-purpose reader per field.
+export async function readGameStateDump(page: Page): Promise<unknown> {
+  return JSON.parse(await readGameStateDumpText(page)) as unknown;
+}
+
+// Closes the AwayReportModal if the current flow's own catch-up (e.g. the
+// lastSeen-backdate trick) produced one — it renders as a real fixed-
+// position overlay (App.css's `position: fixed`) that would otherwise
+// intercept clicks on whatever's underneath it. A no-op when no report is
+// showing (nothing else in this suite's flows ever leaves one open
+// unexpectedly, so this is a defensive continuation helper, not a
+// meaningful branch of its own).
+export async function dismissAwayReportIfPresent(page: Page): Promise<void> {
+  const closeButton = page.getByTestId('away-report-close');
+  if (await closeButton.isVisible()) {
+    await closeButton.click();
+    await expect(closeButton).toBeHidden();
+  }
 }
 
 // Finds the room this flow just started building. RoomAcquisitionDialog's

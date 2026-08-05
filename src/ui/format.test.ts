@@ -10,8 +10,11 @@ import { gameStateMidgame } from '@core/fixtures/gameState.midgame';
 import type { GameState } from '@core/types';
 import {
   alertSubjectLabel,
+  assignContractorLabel,
   buildProgressLabel,
+  coolingPurchaseLabel,
   coolingUnitLabel,
+  contractBuyoutLabel,
   contractLabel,
   crewOptionLabel,
   drWarningCopy,
@@ -22,16 +25,20 @@ import {
   jobsToNextLevelCopy,
   moneyFmt,
   offerLabel,
+  openRowCopy,
   partsEtaCopy,
   partsStockCopy,
   partsStockoutCopy,
   rackLabel,
   rateCopy,
   refreshQueueItemLabel,
+  roomAbandonWarningCopy,
   roomBuildDurationLabel,
   roomLabel,
   roomPaybackCopy,
+  rowBreakerUpgradeLabel,
   salaryPerDayCopy,
+  siteFeedUpgradeLabel,
   skillLabel,
   slotLabel,
   spendAuthLabel,
@@ -447,5 +454,69 @@ describe('partsStockoutCopy', () => {
   it('pluralizes the blocked-repair count', () => {
     expect(partsStockoutCopy(1)).toBe('1 repair blocked — parts stockout');
     expect(partsStockoutCopy(3)).toBe('3 repairs blocked — parts stockout');
+  });
+});
+
+// Whole-branch review fix wave (findings A1-A3, zero-UI trio): row leasing,
+// breaker/feed upgrades, cooling purchase, contract buyout, and manual
+// contractor assignment all had zero UI dispatch surface — this copy layer
+// is what the new controls render through.
+describe('openRowCopy', () => {
+  it('states the real cost honestly ($0 direct — no fabricated price)', () => {
+    expect(openRowCopy()).toContain('no direct cost');
+    expect(openRowCopy()).not.toMatch(/\$/);
+  });
+});
+
+describe('rowBreakerUpgradeLabel', () => {
+  it('names the target level and price for a G2 upgrade', () => {
+    expect(rowBreakerUpgradeLabel('g2', 1_000_000)).toBe('Upgrade Breaker to G2 — $10,000');
+  });
+
+  it('names the target level and price for an L1 upgrade', () => {
+    expect(rowBreakerUpgradeLabel('l1', 1_500_000)).toBe('Upgrade Breaker to L1 — $15,000');
+  });
+});
+
+describe('siteFeedUpgradeLabel', () => {
+  it('shows the MW gain and price', () => {
+    expect(siteFeedUpgradeLabel(10, 2_500_000)).toBe('Upgrade Site Feed +10MW — $25,000');
+  });
+});
+
+describe('coolingPurchaseLabel', () => {
+  it('shows the price', () => {
+    expect(coolingPurchaseLabel(1_200_000)).toBe('Add Cooling — $12,000');
+  });
+});
+
+describe('roomAbandonWarningCopy', () => {
+  it('warns generically for a non-starter room', () => {
+    expect(roomAbandonWarningCopy({ isStarterRoom: false })).not.toMatch(/starter/i);
+    expect(roomAbandonWarningCopy({ isStarterRoom: false })).toContain('cannot be undone');
+  });
+
+  it('calls out the starter room explicitly (the domain has no isStarterRoom carve-out for voluntary abandon)', () => {
+    expect(roomAbandonWarningCopy({ isStarterRoom: true })).toMatch(/starter room/i);
+  });
+});
+
+describe('contractBuyoutLabel', () => {
+  it('shows the price and the 3x-daily-revenue multiplier', () => {
+    expect(contractBuyoutLabel(129_600)).toBe('Buy Out — $1,296 (3x daily revenue)');
+  });
+
+  it('is cents-precise for a non-whole-dollar cost (an odd hourly rate lands here)', () => {
+    expect(contractBuyoutLabel(129_650)).toBe('Buy Out — $1,296.50 (3x daily revenue)');
+  });
+});
+
+describe('assignContractorLabel', () => {
+  it('reads as no direct cost for a zero-cost job (every non-repair kind)', () => {
+    expect(assignContractorLabel(0)).toBe('Assign Contractor — no direct cost');
+  });
+
+  it('shows the 2x-multiplied price for a costed (repair) job', () => {
+    expect(assignContractorLabel(160_000)).toBe('Assign Contractor — $1,600 (2x cost)');
   });
 });
