@@ -22,15 +22,18 @@
 // actually in view (+ overscan), never all rows as DOM at once.
 import { useState } from 'preact/hooks';
 import { BALANCE } from '@core/balance';
-import { COOLING_REPAIR_COST_CENTS } from '@core/domains/assets';
+import { ALL_HARDWARE_TIERS, COOLING_REPAIR_COST_CENTS } from '@core/domains/assets';
 import type { Rack } from '@core/domains/assets';
+import type { HardwareTier } from '@core/domain-types';
 import type { CoolingUnitId, RackId, RoomId, SiteId, ToolId } from '@core/ids';
 import { selectBookValueCents, selectSuperseded } from '@core/selectors/assets';
+import { selectCashCents } from '@core/selectors/economy';
 import { selectSiteForRoom, selectSiteOfRack } from '@core/selectors/topology';
 import type { GameState } from '@core/types';
+import { playUiClick } from '@audio/sfx';
 import { assetVisualState } from '@scene/renderer';
 import { showRefreshQueue } from './disclosure';
-import { coolingUnitLabel, rackLabel, roomName, slotLabel } from './format';
+import { coolingUnitLabel, moneyFmt, rackLabel, roomName, slotLabel, tierSpecCopy } from './format';
 import { onActivateKey } from './keyboardActivation';
 import { useGameSelector, useGameStore } from './store/GameStore';
 
@@ -151,10 +154,39 @@ type TypeFilter = (typeof TYPE_FILTER_OPTIONS)[number]['value'];
 // separate "type" narrowing is needed on top of it.
 type SavedView = 'all' | 'refresh-queue';
 
-export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: number }) {
+// Buy Hardware section (verification-finding fix: rack.purchase — real,
+// fully tested at the domain level since Track 1 — had zero UI call sites
+// anywhere, so a human player had no way to buy any rack beyond the free
+// starter AC1). The Asset Ledger is the natural home: it's already the
+// fleet-wide asset panel, and rack.purchase lands a new rack into the
+// SAME storage location this panel already displays (rackLocationText's
+// 'storage' branch above) — a separate destination would just duplicate
+// that display logic for no reason.
+//
+// unlockedTiers is read from state (not hardcoded to ALL_HARDWARE_TIERS)
+// even though Beta's new-game/migration both seed it to all four
+// (assets.ts's ALL_HARDWARE_TIERS comment) — this is the same array
+// applyRackPurchase itself gates on, so the UI can never offer a tier the
+// domain would silently reject. Filtered against ALL_HARDWARE_TIERS
+// (rather than iterating state.assets.unlockedTiers directly) purely for
+// a stable AC1→G1→G2→L1 display order regardless of insertion order.
+interface BuyHardwareData {
+  unlockedTiers: HardwareTier[];
+  cashCents: number;
+}
+
+function selectBuyHardwareData(s: GameState): BuyHardwareData {
+  return {
+    unlockedTiers: ALL_HARDWARE_TIERS.filter((tier) => s.assets.unlockedTiers.includes(tier)),
+    cashCents: selectCashCents(s),
+  };
+}
+
+export function AssetLedger({ activeSiteId, viewportHeightPx = 480 }: { activeSiteId: SiteId | null; viewportHeightPx?: number }) {
   const rows = useGameSelector(selectAllRows);
   const refreshQueueVisible = useGameSelector(showRefreshQueue);
   const supersededRackIds = useGameSelector(selectSuperseded);
+  const buyHardwareData = useGameSelector(selectBuyHardwareData);
   const store = useGameStore();
 
   const [scrollTop, setScrollTop] = useState(0);
@@ -274,8 +306,56 @@ export function AssetLedger({ viewportHeightPx = 480 }: { viewportHeightPx?: num
     if (cost !== null && cost !== undefined) selectedRepairCostCents += cost;
   }
 
+  // Re-checks affordability itself, same "the domain doesn't check cash so
+  // the UI must" pattern as ToolsPanel/MonitoringPanel's own purchase
+  // handlers — not just the <button disabled> attribute, since a synthetic
+  // dispatch bypasses that native check. No extra re-entrancy ref guard
+  // (unlike RoomAcquisitionDialog's single-shot Confirm, which permanently
+  // locks after one commit): every keyboard path already goes through
+  // onActivateKey, which calls event.preventDefault() before invoking the
+  // handler, so a real Enter/Space press can never ALSO fire the browser's
+  // native synthesized click for the same keypress — the specific
+  // same-interaction double-dispatch RoomAcquisitionDialog's ref guards
+  // against. What's left (a genuine second physical click) is not a bug
+  // here the way it is for a one-shot room purchase: this is a repeatable
+  // shop row, exactly like ToolsPanel's, where buying twice in a row is
+  // the intended interaction, not an accidental double-charge to guard
+  // against.
+  const buyRack = (tier: HardwareTier) => (): void => {
+    if (activeSiteId === null) return;
+    if (buyHardwareData.cashCents < BALANCE.tiers[tier].costCents) return;
+    playUiClick();
+    store.dispatch({ kind: 'rack.purchase', tier, siteId: activeSiteId });
+  };
+
   return (
     <section class="vg-asset-ledger" aria-label="Asset ledger">
+      <section class="vg-buy-hardware" aria-label="Buy hardware">
+        <h2>Buy Hardware</h2>
+        <ul class="vg-buy-hardware-list">
+          {buyHardwareData.unlockedTiers.map((tier) => {
+            const costCents = BALANCE.tiers[tier].costCents;
+            const canAfford = activeSiteId !== null && buyHardwareData.cashCents >= costCents;
+            const purchase = buyRack(tier);
+            return (
+              <li key={tier} class="vg-buy-hardware-row" data-testid={`rack-tier-row-${tier}`}>
+                <span>{tier}</span>
+                <span class="vg-mono">{tierSpecCopy(tier)}</span>
+                <button
+                  type="button"
+                  class="vg-btn vg-btn-primary"
+                  data-testid={`buy-rack-${tier}`}
+                  disabled={!canAfford}
+                  onClick={purchase}
+                  onKeyDown={onActivateKey(purchase)}
+                >
+                  Buy — {moneyFmt(costCents, { decimals: false })}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </section>
       <div class="vg-asset-ledger-views" role="tablist" aria-label="Saved views">
         <button
           type="button"

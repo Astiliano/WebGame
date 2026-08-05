@@ -335,7 +335,8 @@
 .vg-now-panel-section,
 .vg-staff-roster,
 .vg-hire-list,
-.vg-tools-list {
+.vg-tools-list,
+.vg-buy-hardware-list {
   list-style: none;
   margin: 0 0 var(--vg-space-4);
   padding: 0;
@@ -349,7 +350,8 @@
 .vg-work-order-card,
 .vg-staff-card,
 .vg-hire-card,
-.vg-tool-card {
+.vg-tool-card,
+.vg-buy-hardware-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;

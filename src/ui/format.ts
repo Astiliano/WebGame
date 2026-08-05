@@ -457,6 +457,23 @@ export function jobsToNextLevelCopy(jobsCompleted: number, skill: 1 | 2 | 3): st
   return `${String(withinLevel)}/${String(perLevel)} jobs to level ${String(skill + 1)}`;
 }
 
+// --- Hardware catalog (rack tiers, Beta verification-finding fix: rack.
+// purchase had zero UI call sites) --------------------------------------
+
+// "4 compute slots · 1.0MW max draw" — the Asset Ledger's Buy Hardware
+// row, straight from BALANCE.tiers[tier] (the same table rack.purchase's
+// own costCents comes from) so the advertised specs can never drift from
+// what a purchased rack actually gets. maxDrawMW is always rendered to 1
+// decimal (BALANCE.tiers' own values are already at most 1 decimal place —
+// see balance.ts — so this never truncates real precision, just guarantees
+// a stable "1.0" over a bare "1" for the AC1/G2/L1 whole-number tiers).
+export function tierSpecCopy(tier: HardwareTier): string {
+  const entry = BALANCE.tiers[tier];
+  // No pluralization branch: BALANCE.tiers' own frozen literal typing
+  // means computeSlots is always 4/6/8 for a real tier, never 1.
+  return `${String(entry.computeSlots)} compute slots · ${entry.maxDrawMW.toFixed(1)}MW max draw`;
+}
+
 // --- Tools shop (Beta B6.1, design §4.1) -----------------------------------
 
 const TOOL_LABEL: Record<ToolCatalogKey, string> = {

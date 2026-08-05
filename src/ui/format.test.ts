@@ -37,6 +37,7 @@ import {
   spendAuthLabel,
   staffRoleEffectCopy,
   staffRoleLabel,
+  tierSpecCopy,
   toolEffectCopy,
   toolLabel,
   unacknowledgedIncidentsCopy,
@@ -354,6 +355,15 @@ describe('toolEffectCopy', () => {
     expect(toolEffectCopy('palletJack')).toBe('+15% speed on Move');
     expect(toolEffectCopy('diagnosticKit')).toBe('+25% speed on Repair, Maintenance');
     expect(toolEffectCopy('electricalToolset')).toBe('+30% speed on Electrical fit-out');
+  });
+});
+
+describe('tierSpecCopy', () => {
+  it('composes computeSlots and maxDrawMW (1 decimal) for every hardware tier, straight from BALANCE.tiers', () => {
+    expect(tierSpecCopy('AC1')).toBe('4 compute slots · 1.0MW max draw');
+    expect(tierSpecCopy('G1')).toBe('4 compute slots · 2.5MW max draw');
+    expect(tierSpecCopy('G2')).toBe('6 compute slots · 4.0MW max draw');
+    expect(tierSpecCopy('L1')).toBe('8 compute slots · 6.0MW max draw');
   });
 });
 

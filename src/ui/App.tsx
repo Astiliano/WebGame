@@ -125,14 +125,31 @@ function DestinationBackButton({ onBack }: { onBack: () => void }) {
   );
 }
 
-function CenterStage({ destination, roomId, onBack }: { destination: CenterDestination; roomId: RoomId | null; onBack: () => void }) {
+function CenterStage({
+  destination,
+  roomId,
+  activeSiteId,
+  onBack,
+}: {
+  destination: CenterDestination;
+  roomId: RoomId | null;
+  activeSiteId: SiteId | null;
+  onBack: () => void;
+}) {
   if (destination === 'stage') return <ScreenRouter roomId={roomId} />;
 
   return (
     <section class="vg-stage vg-stage-destination" aria-label="Center stage">
       <DestinationBackButton onBack={onBack} />
       {destination === 'budget' && <BudgetPanel />}
-      {destination === 'assets' && <AssetLedger />}
+      {/* AssetLedger's Buy Hardware section (verification-finding fix:
+          rack.purchase had zero UI call sites) dispatches into whichever
+          site is currently active — same site-scoped purchase-target
+          convention as ToolsPanel/PartsPanel/MonitoringPanel below, just
+          passed through as a nullable prop (like MonitoringPanel's own
+          activeSiteId) since the ledger itself stays mounted/meaningful
+          fleet-wide even with no site selected. */}
+      {destination === 'assets' && <AssetLedger activeSiteId={activeSiteId} />}
       {destination === 'settings' && <SettingsPanel />}
     </section>
   );
@@ -193,7 +210,7 @@ export function App() {
               MonitoringPanel, so it mounts as their sibling too. */}
           {activeSiteId !== null && <PartsPanel siteId={activeSiteId} />}
         </div>
-        <CenterStage destination={destination} roomId={activeRoomId} onBack={backToStage} />
+        <CenterStage destination={destination} roomId={activeRoomId} activeSiteId={activeSiteId} onBack={backToStage} />
         <RightRail activeSiteId={activeSiteId} activeRoomId={activeRoomId} />
       </div>
       {/* DebugPanel (task-T6.7-brief.md): mounts only at ?debug=1 — its own
