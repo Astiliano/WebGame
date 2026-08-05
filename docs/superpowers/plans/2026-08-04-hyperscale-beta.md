@@ -512,6 +512,10 @@ The alpha's parked Finding 3 becomes this task's exit criterion. Policies extend
 - [ ] **Step 4:** Browser verification (claude-in-chrome) against the local preview URL: hire flow; G2 purchase; room build + leave-and-return completion; DR banner + rate chip; parts order + stockout block; Orchestration purchase + a toggle; anchor offer at an eligible state (crafted save via debug/localStorage); refresh queue after G2 launch (lastSeen rewind past day 12). PLUS the visual gate: screenshots of every primary screen reviewed against B6.0's tokens — machine IDs, unstyled controls, or layout breakage are findings like any other. File and fix findings (TDD) as the alpha's I7 did.
 - [ ] **Step 5:** Final whole-branch review (most capable model) → fix wave → ship. Definition of done: §9.2 fully playable on the local production preview, all gates green, manifest rows un-gated and honest, reviewed to zero findings, visual gate passed.
 
+**Owner-ratified ship decisions (2026-08-05, owner: "add in your recommendations"):**
+1. **Pacing windows ship as-measured, documented.** BI2 proved every balance constant already matches the design table's own §3.5.1/§5.1 numbers, yet the §2 windows land later (saturation ~day 31 vs 14-18; G2 swap ~day 37 vs 19-22; one 8-day beat gap) — the gap is the design table's internal model, not a mistuned constant. The live test.fails detectors in tests/balance-sim keep every window measured; closing them is a design-table revision scheduled for 1.0's balance work.
+2. **Anchor renewal reachability defers to 1.0.** Renewal at a higher tier requires re-pointing a signed anchor's placements onto new racks — the rack-migration mechanics 1.0's multi-site work introduces. Signing, serving, and buyout all work (two production bugs found and fixed in this pass); `anchor-renewal-reachable-organically` stays ⛔ with its structural root cause documented in the manifest.
+
 ---
 
 ## Self-Review (rev 2 — after incorporating the 3-lens review)
