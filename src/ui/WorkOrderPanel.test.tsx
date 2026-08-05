@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/preact';
-import { jobId, roomId } from '@core/ids';
+import { jobId, rackId, roomId } from '@core/ids';
 import type { WorkOrder } from '@core/domains/workforce';
 import {
   FIXTURE_JOB_INSTALL_ID,
@@ -94,6 +94,33 @@ describe('WorkOrderPanel', () => {
     expect(screen.getByTestId(`work-order-spendauth-${FIXTURE_JOB_REPAIR_PENDING_ID}`).textContent).toBe('Awaiting authorization');
     expect(screen.getByTestId(`work-order-spendauth-${FIXTURE_JOB_REPAIR_ANCHOR_ID}`).textContent).toBe('Authorized');
     expect(screen.getByTestId(`work-order-spendauth-${FIXTURE_JOB_INSTALL_ID}`).textContent).toBe('No authorization needed');
+  });
+
+  // Routed finding (B3.3's review round): claimedByName previously keyed
+  // only on order.claimedBy, so a contractor job (always claimedBy: null by
+  // design, workforce.ts's own job.assignContractor/auto-escalation) read
+  // as "Unclaimed" — misleading, since it's actively being worked by
+  // external labor. format.ts's workOrderClaimantLabel now branches on
+  // order.contractor first.
+  it('shows "Contractor" (not "Unclaimed") for a job converted to contractor labor', () => {
+    const contractorOrder: WorkOrder = {
+      id: jobId('job-contractor-visibility-test'),
+      siteId: FIXTURE_SITE_ID,
+      payload: { kind: 'repair', targetAssetId: rackId('rack-ac1-1'), costCents: 80_000 },
+      priorityBand: 1,
+      claimedBy: null,
+      progressTicks: 0,
+      requiredTicks: 100,
+      spendAuth: 'authorized',
+      dueAtTick: null,
+      spendRequestedAtTick: null,
+      contractor: true,
+      partsBlocked: false,
+    };
+    createStore(buildTestState({ workforce: { ...workforceRealisticFixture, queue: [contractorOrder] } }));
+    render(<WorkOrderPanel siteId={FIXTURE_SITE_ID} />);
+
+    expect(screen.getByTestId(`work-order-claimed-${contractorOrder.id}`).textContent).toBe('Contractor');
   });
 
   it('renders nothing for a site with an empty queue, without crashing', () => {

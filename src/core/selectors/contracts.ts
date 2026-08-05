@@ -7,15 +7,18 @@ import { BALANCE } from '../balance';
 import type { Archetype } from '../domain-types';
 import type { ContractId, PlacementId, RackId, SiteId } from '../ids';
 import {
+  anchorEligibleStars,
   anchorOfferId,
   archetypeRateMultiplier,
   computeRepStars,
   computeUptimePct,
   isAutoAssignEligible,
   selectBestRackForContract,
+  weakestPairTier,
 } from '../domains/contracts';
 import type { ActiveContract, ContractHistoryEntry, Offer, Placement } from '../domains/contracts';
 import { selectAllRackIds, selectRack } from './assets';
+import { selectSiteOfRack } from './topology';
 import type { GameState } from '../types';
 
 // §3.7: uptime % over a trailing window, computed from timestamped outage
@@ -175,6 +178,33 @@ export function selectAssignmentSuggestion(s: Readonly<GameState>, contractId: C
   const contract = s.contracts.active[contractId];
   if (!contract || !isAutoAssignEligible(contract)) return null;
   return selectBestRackForContract(s.contracts, contract, selectAllRackIds(s), (rackId) => selectRack(s, rackId));
+}
+
+// Beta B6.4 (task-B6.4-brief.md): read-only exposure of the anchor.renew
+// action's OWN gate ("rep tier > stored anchorBonusStars AND the pair's
+// live tier qualifies for a HIGHER step than the one already applied") —
+// so ContractBoard can show the renew control only when pressing it would
+// actually change something. Reuses the exact same weakestPairTier/
+// anchorEligibleStars helpers applyAction's 'anchor.renew' case calls
+// (domains/contracts.ts) — never re-derives the tier/rep comparison
+// independently. A contract that's unknown, cancelled, not an anchor, or
+// whose site can't be resolved (no placements yet — impossible for a real
+// anchor, which is always signed with 2 placements, but defensive anyway)
+// is never eligible.
+export function selectAnchorRenewalEligible(s: Readonly<GameState>, contractId: ContractId): boolean {
+  const contract = s.contracts.active[contractId];
+  if (!contract || contract.cancelled || contract.anchorVariant === null || contract.anchorBonusStars === null) return false;
+
+  const firstPlacementId = contract.placements[0];
+  const firstPlacement = firstPlacementId ? s.contracts.placements[firstPlacementId] : undefined;
+  const site = firstPlacement ? selectSiteOfRack(s, firstPlacement.rackId) : null;
+  if (!site) return false;
+
+  const liveStars = selectRepStars(s, site);
+  const pairTier = weakestPairTier(contract, s.contracts.placements, (rackId) => selectRack(s, rackId));
+  const eligibleStars = anchorEligibleStars(pairTier);
+
+  return liveStars > contract.anchorBonusStars && eligibleStars > contract.anchorBonusStars;
 }
 
 // Added by task-T5.2-brief.md (catchup.ts's buildAwayReport needs a

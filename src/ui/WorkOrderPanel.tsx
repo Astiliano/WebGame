@@ -8,7 +8,7 @@ import { selectQueueForSite } from '@core/selectors/workforce';
 import type { SiteId, StaffId } from '@core/ids';
 import type { StaffMember, WorkOrder } from '@core/domains/workforce';
 import type { GameState } from '@core/types';
-import { spendAuthLabel, staffRoleLabel, workOrderKindLabel } from './format';
+import { spendAuthLabel, workOrderClaimantLabel, workOrderKindLabel } from './format';
 import { useGameSelector } from './store/GameStore';
 
 interface WorkOrderPanelData {
@@ -30,10 +30,15 @@ function selectWorkOrderPanelData(s: GameState, siteId: SiteId): WorkOrderPanelD
 // happens to read identically either way (staffRoleLabel('founder') ===
 // 'Founder'), so this is a behavior-preserving fix for every pre-existing
 // fixture/test, not just a leak patch for the new hired-staff case.
+//
+// B6.4 routed finding (B3.3's review): a contractor job (order.contractor)
+// always has claimedBy: null (workforce.ts's own design — it progresses
+// unclaimed), which fell through to "Unclaimed" here even though the job is
+// actively being worked, just by external labor. format.ts's
+// workOrderClaimantLabel now branches on order.contractor FIRST.
 function claimedByName(data: WorkOrderPanelData, order: WorkOrder): string {
-  if (order.claimedBy === null) return 'Unclaimed';
-  const member = data.staff[order.claimedBy];
-  return member ? staffRoleLabel(member.role) : 'Unclaimed';
+  const claimantRole = order.claimedBy !== null ? (data.staff[order.claimedBy]?.role ?? null) : null;
+  return workOrderClaimantLabel(order, claimantRole);
 }
 
 export function WorkOrderPanel({ siteId }: { siteId: SiteId }) {

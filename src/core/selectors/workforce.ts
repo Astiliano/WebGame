@@ -128,3 +128,14 @@ export function selectPendingPartsOrders(
 ): { qty: number; arrivesAtTick: number }[] {
   return s.workforce.parts[siteId]?.pending ?? [];
 }
+
+// Additive (task-B6.4-brief.md): a site's current auto-restock toggle
+// state, for the Orchestration-tier automation panel to reflect. Same
+// lazy-default convention as selectPartsStock/selectPendingPartsOrders
+// above (an absent depot entry reads exactly like defaultPartsDepot's own
+// `autoRestock: false` — workforce.ts's getDepot never eagerly seeds every
+// site, so this must default identically rather than reading `undefined`
+// as falsy by accident).
+export function selectPartsAutoRestock(s: Readonly<GameState>, siteId: SiteId): boolean {
+  return s.workforce.parts[siteId]?.autoRestock ?? false;
+}

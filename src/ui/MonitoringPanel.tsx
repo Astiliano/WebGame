@@ -11,14 +11,15 @@
 // the brief's own file list).
 import { useCallback } from 'preact/hooks';
 import { BALANCE } from '@core/balance';
-import type { VerdigrisTier } from '@core/domain-types';
+import type { EnvelopeCategory, VerdigrisTier } from '@core/domain-types';
 import type { SiteId } from '@core/ids';
 import { selectCashCents } from '@core/selectors/economy';
 import { selectTier } from '@core/selectors/verdigris';
+import { selectContractorPolicy, selectPartsAutoRestock } from '@core/selectors/workforce';
 import { TICKS_PER_MINUTE } from '@core/sim-time';
 import type { GameState } from '@core/types';
 import { playUiClick } from '@audio/sfx';
-import { moneyFmt } from './format';
+import { envelopeCategoryLabel, moneyFmt } from './format';
 import { onActivateKey } from './keyboardActivation';
 import { useGameSelector, useGameStore } from './store/GameStore';
 
@@ -37,18 +38,43 @@ function formatMMSS(ticks: number): string {
   return `${String(minutes)}:${String(seconds).padStart(2, '0')}`;
 }
 
+// Beta B6.4 (§4.4/§4.7): the full EnvelopeCategory enumeration, same literal
+// list as BudgetPanel.tsx's own module-local CATEGORIES const — workforce.ts
+// keys contractorAutoEscalate by every category (allFalseAutoEscalate seeds
+// all 6 false), even though only 'repairs' jobs can actually participate
+// today (workforce.ts's own envelopeCategoryForOrder comment) — the toggle
+// registry itself is general-purpose, so the panel shows one row per
+// category rather than special-casing 'repairs' alone.
+const CONTRACTOR_ESCALATE_CATEGORIES: EnvelopeCategory[] = ['repairs', 'maintenance', 'freight', 'contractors', 'capex', 'salaries'];
+
 interface MonitoringPanelData {
   tier: VerdigrisTier;
   trialRemainingTicks: number | null; // null = no trial running (never granted, expired, or superseded)
   cashCents: number;
+  // Tier-3 (Orchestration) automation toggles' current state — real
+  // regardless of tier (workforce.ts's own domain doesn't gate on
+  // verdigris), but only rendered once data.tier === 3 (below).
+  partsAutoRestock: boolean;
+  contractorAutoEscalate: Record<EnvelopeCategory, boolean>;
+}
+
+function selectContractorAutoEscalate(s: GameState): Record<EnvelopeCategory, boolean> {
+  const result = {} as Record<EnvelopeCategory, boolean>;
+  for (const category of CONTRACTOR_ESCALATE_CATEGORIES) result[category] = selectContractorPolicy(s, category);
+  return result;
 }
 
 function selectMonitoringPanelData(s: GameState, siteId: SiteId | null): MonitoringPanelData {
-  if (siteId === null) return { tier: 0, trialRemainingTicks: null, cashCents: selectCashCents(s) };
+  const contractorAutoEscalate = selectContractorAutoEscalate(s);
+  if (siteId === null) {
+    return { tier: 0, trialRemainingTicks: null, cashCents: selectCashCents(s), partsAutoRestock: false, contractorAutoEscalate };
+  }
   return {
     tier: selectTier(s, siteId),
     trialRemainingTicks: s.verdigris.perSite[siteId]?.trial?.remainingTicks ?? null,
     cashCents: selectCashCents(s),
+    partsAutoRestock: selectPartsAutoRestock(s, siteId),
+    contractorAutoEscalate,
   };
 }
 
@@ -65,6 +91,7 @@ export function MonitoringPanel({ activeSiteId }: { activeSiteId: SiteId | null 
 
   const ev2CostCents = BALANCE.verdigrisTierCents.ev2;
   const signalsCostCents = BALANCE.verdigrisTierCents.signals;
+  const orchestrationCostCents = BALANCE.verdigrisTierCents.orchestration;
 
   // "Disabled when cash < price ... or when tier already >=" (I7 dispatch)
   // — read as `data.tier === <prerequisite>` rather than two separate
@@ -76,6 +103,10 @@ export function MonitoringPanel({ activeSiteId }: { activeSiteId: SiteId | null 
   // condition that rules out both failure modes at once.
   const canBuyEv2 = activeSiteId !== null && data.tier === 0 && data.cashCents >= ev2CostCents;
   const canBuySignals = activeSiteId !== null && data.tier === 1 && data.cashCents >= signalsCostCents;
+  // Beta B6.4 (§3.10/§9.1): Orchestration is now real UI-reachable surface
+  // (auto-assign, tier-3 automation toggles below) — same strict-sequence
+  // rule as EV2/Signals (tier 2 -> tier 3 exactly, never skippable).
+  const canBuyOrchestration = activeSiteId !== null && data.tier === 2 && data.cashCents >= orchestrationCostCents;
 
   // Each handler re-checks its own `canBuyX` before dispatching, not just
   // relying on the <button disabled> attribute: the `disabled` HTML
@@ -101,6 +132,29 @@ export function MonitoringPanel({ activeSiteId }: { activeSiteId: SiteId | null 
     playUiClick();
     store.dispatch({ kind: 'verdigris.purchaseTier', siteId: activeSiteId, tier: 2 });
   };
+  const buyOrchestration = (): void => {
+    if (!canBuyOrchestration) return;
+    playUiClick();
+    store.dispatch({ kind: 'verdigris.purchaseTier', siteId: activeSiteId, tier: 3 });
+  };
+
+  // Tier-3 automation toggles (§3.10/§4.4/§4.7) — parts.setAutoRestock is
+  // per-SITE (this panel's own activeSiteId); contractor.setAutoEscalate is
+  // fleet-wide per category (workforce.ts's own design, matching economy's
+  // fleet-wide envelope shares). Both dispatch the exact real action —
+  // neither domain reducer checks verdigris tier itself (same "UI is the
+  // gate" pattern as canBuyEv2/canBuySignals above), so these handlers are
+  // only ever wired up inside the tier === 3 render branch below, never
+  // reachable at a lower tier regardless of a synthetic dispatch.
+  const togglePartsAutoRestock = (): void => {
+    if (activeSiteId === null) return;
+    playUiClick();
+    store.dispatch({ kind: 'parts.setAutoRestock', siteId: activeSiteId, enabled: !data.partsAutoRestock });
+  };
+  const toggleContractorAutoEscalate = (category: EnvelopeCategory) => (): void => {
+    playUiClick();
+    store.dispatch({ kind: 'contractor.setAutoEscalate', category, enabled: !data.contractorAutoEscalate[category] });
+  };
 
   return (
     <section class="vg-monitoring-panel" aria-label="Verdigris monitoring">
@@ -118,18 +172,59 @@ export function MonitoringPanel({ activeSiteId }: { activeSiteId: SiteId | null 
         <button type="button" data-testid="buy-signals" disabled={!canBuySignals} onClick={buySignals} onKeyDown={onActivateKey(buySignals)}>
           Buy Signals — {moneyFmt(signalsCostCents, { decimals: false })}
         </button>
-        {/* No Orchestration button — alpha-unreachable (arch §6): nothing
-            in alpha's scope has Orchestration's real feature surface
-            (auto-placement/auto-restart) to unlock, so a purchasable
-            button here would let a player spend real money for a tier
-            with zero alpha-visible effect. verdigris.ts's own domain
-            logic fully supports tier 3 (purchasable via a direct
-            store.dispatch({ kind: 'verdigris.purchaseTier', tier: 3 }),
-            e.g. from a test or the console — DebugPanel itself is
-            read-only, log viewer/state dump/replay download only, it
-            dispatches nothing) — this is a UI-only omission, not a
-            missing capability. */}
+        {/* Beta B6.4 (§3.10/§9.1): Orchestration's real feature surface
+            (auto-assign, contract auto-escalation, parts auto-restock) is
+            now UI-reachable, so this button is real — same disabled/
+            keyboard/re-check-on-dispatch pattern as Buy EV2/Buy Signals
+            above (verdigris.ts's own applyAction still silently no-ops any
+            purchase where tier !== current.tier + 1, so this is the one
+            condition that rules out both "already past tier 2" and "not
+            yet at tier 2" at once). */}
+        <button
+          type="button"
+          data-testid="buy-orchestration"
+          disabled={!canBuyOrchestration}
+          onClick={buyOrchestration}
+          onKeyDown={onActivateKey(buyOrchestration)}
+        >
+          Buy Orchestration — {moneyFmt(orchestrationCostCents, { decimals: false })}
+        </button>
       </div>
+      {data.tier === 3 && (
+        <div class="vg-automation-toggles" aria-label="Orchestration automation">
+          <h3>Automation</h3>
+          <button
+            type="button"
+            class="vg-toggle"
+            data-testid="toggle-parts-auto-restock"
+            aria-pressed={data.partsAutoRestock}
+            onClick={togglePartsAutoRestock}
+            onKeyDown={onActivateKey(togglePartsAutoRestock)}
+          >
+            Auto-restock parts — {data.partsAutoRestock ? 'On' : 'Off'}
+          </button>
+          <ul class="vg-contractor-escalate-list">
+            {CONTRACTOR_ESCALATE_CATEGORIES.map((category) => {
+              const enabled = data.contractorAutoEscalate[category];
+              const toggle = toggleContractorAutoEscalate(category);
+              return (
+                <li key={category}>
+                  <button
+                    type="button"
+                    class="vg-toggle"
+                    data-testid={`toggle-contractor-escalate-${category}`}
+                    aria-pressed={enabled}
+                    onClick={toggle}
+                    onKeyDown={onActivateKey(toggle)}
+                  >
+                    {envelopeCategoryLabel(category)} auto-escalate to contractor — {enabled ? 'On' : 'Off'}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
     </section>
   );
 }

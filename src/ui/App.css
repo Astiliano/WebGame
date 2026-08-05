@@ -533,3 +533,81 @@
   display: flex;
   gap: var(--vg-space-2);
 }
+
+/* ---------------------------------------------------------------------
+   Orchestration purchases / automation toggles / anchor signing
+   (task-B6.4-brief.md, design §3.10/§5.1). --------------------------- */
+
+/* Tier-3 automation toggles (MonitoringPanel) — a toggle is a plain
+   .vg-btn-shaped button carrying aria-pressed, same pattern the room-
+   acquisition/crew-option buttons above already established, rather than a
+   bespoke checkbox/switch control. */
+.vg-automation-toggles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vg-space-2);
+  margin-top: var(--vg-space-4);
+}
+
+.vg-automation-toggles h3 {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--vg-text-muted);
+}
+
+.vg-toggle {
+  background: var(--vg-surface-2);
+  border: 1px solid var(--vg-border);
+  border-radius: var(--vg-radius);
+  color: var(--vg-text);
+  font-family: var(--vg-font-body);
+  font-size: 0.875rem;
+  padding: var(--vg-space-2) var(--vg-space-3);
+  cursor: pointer;
+  text-align: left;
+}
+
+.vg-toggle[aria-pressed='true'] {
+  border-color: var(--vg-teal);
+  color: var(--vg-teal);
+}
+
+.vg-contractor-escalate-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--vg-space-2);
+}
+
+/* Anchor offer card (ContractBoard) — the financial (gold/orange) accent
+   marks it as distinct from a regular board offer row, same "one accent
+   per special-case surface" budgeting as vg-btn-primary's teal reservation
+   above (design §6.7's <=30% coverage rule). */
+.vg-anchor-offer-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--vg-space-2);
+  background: var(--vg-surface-1);
+  border: 1px solid var(--vg-financial-dim);
+  border-radius: var(--vg-radius);
+  padding: var(--vg-space-3) var(--vg-space-4);
+  margin-bottom: var(--vg-space-4);
+}
+
+.vg-anchor-offer-card h2 {
+  margin: 0;
+  color: var(--vg-financial);
+  font-size: 1rem;
+}
+
+.vg-anchor-variant-buttons {
+  display: flex;
+  gap: var(--vg-space-2);
+}
+
+.vg-suggestion-chip {
+  color: var(--vg-teal);
+  font-size: 0.8125rem;
+}
