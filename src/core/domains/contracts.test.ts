@@ -1415,7 +1415,12 @@ describe('nextScheduledEventTick', () => {
       id: contractId('fixed'),
       offer: makeOffer({ durationTicks: 500 }),
       acceptedAtTick: 100, // completes at 600
-      placements: [],
+      // Placed (task-item-5 note): this test isolates the offer-expiry /
+      // board-refresh / fixed-term-completion / rep-accrual candidates —
+      // an UNPLACED contract here would also trip the new accepted-but-
+      // unplaced auto-assign candidate (Beta final-review item 5, +1 =
+      // `now`+1) and swamp the intended `min` computation below.
+      placements: [placementId('placement-fixed')],
       outages: [],
       breaches: 0,
       cancelled: false,
@@ -1456,6 +1461,65 @@ describe('nextScheduledEventTick', () => {
       anchorVariant: null,
       anchorBonusStars: null,
       anchorSignedTier: null,
+    };
+    const state: ContractsState = { ...initialContractsState(), active: { [contract.id]: contract } };
+    expect(contractsRealModule.nextScheduledEventTick(state, 0)).toBeNull();
+  });
+
+  // Beta final-review item 5 (beta-final-review.md §E5): an accepted-but-
+  // unplaced non-anchor contract must surface its own "wake next tick"
+  // candidate — this function has no ctx/selectors, so it can't tell
+  // whether verdigris automation is even enabled anywhere (that check stays
+  // inside tick() itself); the unconditional "+1" candidate is what lets
+  // catchUp()'s event-jump loop stop near it at all, mirroring B3.3's
+  // escalation-candidate fix shape (workforce.ts:1815-1829) for the
+  // identical "backlogged, no other event scheduled" class of gap.
+  test('an accepted-but-unplaced non-anchor contract produces a "next tick" candidate (+1, task-BI0 convention)', () => {
+    const contract: ActiveContract = {
+      id: contractId('backlogged'),
+      offer: makeOffer(),
+      acceptedAtTick: 0,
+      placements: [],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const state: ContractsState = { ...initialContractsState(), active: { [contract.id]: contract } };
+    expect(contractsRealModule.nextScheduledEventTick(state, 5000)).toBe(5001);
+  });
+
+  test('a PLACED contract produces no auto-assign candidate (only genuinely backlogged contracts wake catch-up)', () => {
+    const contract: ActiveContract = {
+      id: contractId('placed'),
+      offer: makeOffer(),
+      acceptedAtTick: 0,
+      placements: [placementId('placement-x')],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: null,
+      anchorBonusStars: null,
+      anchorSignedTier: null,
+    };
+    const state: ContractsState = { ...initialContractsState(), active: { [contract.id]: contract } };
+    expect(contractsRealModule.nextScheduledEventTick(state, 0)).toBeNull();
+  });
+
+  test('an anchor contract produces no auto-assign candidate (categorically excluded from auto-assign, §5.1)', () => {
+    const contract: ActiveContract = {
+      id: contractId('anchor-unplaced'),
+      offer: makeOffer({ anchor: true }),
+      acceptedAtTick: 0,
+      placements: [],
+      outages: [],
+      breaches: 0,
+      cancelled: false,
+      anchorVariant: 'standard',
+      anchorBonusStars: 3,
+      anchorSignedTier: 'AC1',
     };
     const state: ContractsState = { ...initialContractsState(), active: { [contract.id]: contract } };
     expect(contractsRealModule.nextScheduledEventTick(state, 0)).toBeNull();
@@ -1951,6 +2015,49 @@ describe('tick — Beta B4.3 orchestration auto-assign (§3.10)', () => {
     expect(selectAssignmentSuggestion(gs, anchorContract.id)).toBeNull();
     expect(selectAssignmentSuggestion(gs, placedContract.id)).toBeNull();
     expect(selectAssignmentSuggestion(gs, contractId('does-not-exist'))).toBeNull();
+  });
+
+  // Beta final-review item 5 (beta-final-review.md §E5): real catchUp()
+  // regression coverage — the B4.3 unit tests above only ever call
+  // contractsRealModule.tick() directly, never catchUp()'s actual
+  // discrete-event-jump scheduler (the review's own observation: "zero
+  // catchUp() calls" in this describe block before this fix). These exercise
+  // the real offline path end to end.
+  describe('real catchUp() (Beta final-review item 5: auto-assign backlog wake candidate)', () => {
+    test('tier-3 site + accepted-unplaced contract, no other events in the span: the contract is placed during catch-up', () => {
+      const departureTick = 500_000;
+      const contract = unplacedContract('contract-catchup-backlog', makeOffer({ requiredTier: 'AC1', computeSlots: 1 }));
+      const state: GameState = tier3GameState({
+        contracts: { ...initialContractsState(), active: { [contract.id]: contract } },
+        meta: { ...stubOnlyState.meta, tick: departureTick },
+      });
+
+      const awaySeconds = 10_000; // well beyond fineResolutionSeconds (3600) into the event-jump loop
+      const { state: after } = catchUp(state, awaySeconds);
+
+      expect(after.meta.tick).toBe(departureTick + awaySeconds); // full span simulated — proves forward progress, no hang
+      expect(after.contracts.active[contract.id]?.placements).toHaveLength(1);
+      const placement = Object.values(after.contracts.placements)[0];
+      expect(placement?.rackId).toBe(RACK_AC1); // only legal AC1+ rack in the base fixture
+    });
+
+    test('tier < 3 site: the extra wake candidate is a harmless no-op — no assignment, and catch-up still makes full forward progress', () => {
+      const departureTick = 500_000;
+      const contract = unplacedContract('contract-catchup-backlog-notier', makeOffer({ requiredTier: 'AC1', computeSlots: 1 }));
+      const state: GameState = baseGameState({
+        // tier 0 (default stub state — no verdigris override, same as the
+        // existing "tier < 3 never auto-assigns" unit test above)
+        contracts: { ...initialContractsState(), active: { [contract.id]: contract } },
+        meta: { ...stubOnlyState.meta, tick: departureTick },
+      });
+
+      const awaySeconds = 10_000;
+      const { state: after } = catchUp(state, awaySeconds);
+
+      expect(after.meta.tick).toBe(departureTick + awaySeconds); // forward progress: the wake candidate re-fires every tick but never stalls the loop
+      expect(after.contracts.active[contract.id]?.placements).toEqual([]);
+      expect(Object.values(after.contracts.placements)).toHaveLength(0);
+    });
   });
 });
 

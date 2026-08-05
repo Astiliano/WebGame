@@ -1364,6 +1364,34 @@ export const contractsRealModule: DomainModule<ContractsState> = {
       }
     }
 
+    // Beta final-review item 5 (beta-final-review.md §E5): an accepted-but-
+    // unplaced non-anchor contract (isAutoAssignEligible — shared with
+    // tick()'s own auto-assign step and selectAssignmentSuggestion) is a
+    // real future scheduled-event candidate too — tick()'s step 7 will place
+    // it the moment automation is enabled at some site AND a legal rack
+    // exists. But unlike every candidate above, this function has no
+    // ctx/selectors (this file's own header note 1), so — exactly like
+    // tick()'s own step 7 comment explains for why the tier check lives in
+    // tick() and not in selectBestRackForContract/pickAutoAssignment — it
+    // cannot read verdigris tier here to compute a precise due-tick the way
+    // B3.3's escalation candidate does (workforce.ts:1815-1829). Without ANY
+    // candidate, catchUp()'s discrete-event-jump loop (catchup.ts) has no
+    // reason to stop anywhere near the tick a site reaches tier 3 (or a
+    // legal rack frees up) — a backlogged contract can sail straight through
+    // an entire offline span unplaced, silently stalling until an unrelated
+    // event forces a tick() call. That's the exact bug class B3.3's fix
+    // already solved for contractor auto-escalation; B4.3 never got the
+    // equivalent fix. The correct-but-unconditional fix: report a plain
+    // "wake next tick" candidate whenever ANY such contract exists, same
+    // "+1" convention as every candidate above (task-BI0) — tick()'s own
+    // automation-enabled gate re-checks tier every time it actually runs, so
+    // a wake at a sub-tier-3 site (or with no legal rack yet) is a harmless
+    // no-op tick, not a wrong placement. Cheap: at most one extra tick() per
+    // catch-up span while a backlog exists, since a successful placement (or
+    // the backlog draining to empty) removes this candidate on the next
+    // recompute.
+    if (Object.values(state.active).some(isAutoAssignEligible)) candidates.push(now + 1);
+
     const live = candidates.filter((c) => c > now);
     return live.length > 0 ? Math.min(...live) : null;
   },
