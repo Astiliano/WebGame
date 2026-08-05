@@ -81,8 +81,12 @@ export type PowerAction = { kind: 'breaker.reset'; rowId: RowId };
 const SURGE_DURATION_TICKS = BALANCE.surge.durationTicks; // 5
 const SURGE_MULTIPLIER = BALANCE.surge.multiplier; // 1.15
 const BROWNOUT_DURATION_TICKS = BALANCE.brownoutDurationTicks; // 60
-// Both BALANCE.patterns.inference/batch are 60-element cycles.
-const PATTERN_CYCLE_TICKS = 60;
+// Both BALANCE.patterns.inference/batch are 60-element cycles. Exported
+// (task-BI0) so selectors/power.ts's selectExactPowerCostCentsForRange can
+// assert its own shared-cycle-length assumption against the SAME constant
+// this domain integrates against, rather than re-deriving (and potentially
+// drifting from) its own copy.
+export const PATTERN_CYCLE_TICKS = 60;
 
 // ============================================================================
 // Time-of-day pricing (task-B2.1-brief.md, §3.4)
@@ -125,7 +129,10 @@ function centsPerMWTickAt(tick: number): number {
   return currentRateCentsPerMWh(tick) / 3600;
 }
 
-interface TodSegment {
+// Exported (task-BI0, B4.4 review finding) so selectors/power.ts's
+// selectExactPowerCostCentsForRange shares this exact type instead of
+// redeclaring a structurally-identical one (ReconcileTodSegment).
+export interface TodSegment {
   readonly startTick: number;
   readonly endTick: number; // exclusive
   readonly multiplier: number;
@@ -137,8 +144,10 @@ interface TodSegment {
 // (task-B2.1-brief.md's load-bearing exactness requirement: "NEVER average
 // the rate"). O(hours spanned) — never O(ticks) — so a 72h catch-up jump
 // produces ~72 segments, not 259,200 iterations (the catchup-perf gate,
-// BALANCE.catchup.perfBudgetMsFor72h, depends on this).
-function todSegments(fromTick: number, toTick: number): TodSegment[] {
+// BALANCE.catchup.perfBudgetMsFor72h, depends on this). Exported (task-BI0)
+// — selectors/power.ts's own facility-draw loop reuses this verbatim
+// instead of its own reconcileTodSegments copy.
+export function todSegments(fromTick: number, toTick: number): TodSegment[] {
   const segments: TodSegment[] = [];
   let cursor = fromTick;
   while (cursor < toTick) {
@@ -152,7 +161,8 @@ function todSegments(fromTick: number, toTick: number): TodSegment[] {
   return segments;
 }
 
-interface BillingSegment extends TodSegment {
+// Exported (task-BI0) alongside TodSegment, same rationale.
+export interface BillingSegment extends TodSegment {
   readonly curtailFraction: number;
 }
 
@@ -168,8 +178,12 @@ interface BillingSegment extends TodSegment {
 // coarse≡fine tests do) stays exact regardless. Still O(hours spanned): at
 // most one interval per site, so each hour band splits into at most 3
 // pieces, never per-tick.
-function drSplit(seg: TodSegment, state: PowerState, siteId: SiteId | null): BillingSegment[] {
-  const interval = siteId === null ? undefined : state.drCurtailment.find((iv) => iv.siteId === siteId);
+//
+// task-BI0: takes `drCurtailment` directly (was `state: PowerState`) — the
+// only field this ever read — so selectors/power.ts can call it with
+// `s.power.drCurtailment` without needing to shape a whole PowerState.
+function drSplit(seg: TodSegment, drCurtailment: readonly DrInterval[], siteId: SiteId | null): BillingSegment[] {
+  const interval = siteId === null ? undefined : drCurtailment.find((iv) => iv.siteId === siteId);
   if (!interval) return [{ ...seg, curtailFraction: 0 }];
 
   const activeStart = interval.startTick;
@@ -188,11 +202,74 @@ function drSplit(seg: TodSegment, state: PowerState, siteId: SiteId | null): Bil
 // Per-site billing segments: ToD hour-bands, each further split by that
 // site's DR window (drSplit). Facility draw doesn't call this — DR only
 // curtails PLACEMENT draw (task-B2.2-brief.md: "placement draw scales by
-// (1 − curtailFraction)"), never cooling equipment.
-function billingSegmentsForSite(fromTick: number, toTick: number, state: PowerState, siteId: SiteId | null): BillingSegment[] {
+// (1 − curtailFraction)"), never cooling equipment. Exported (task-BI0) —
+// selectors/power.ts's own per-placement loop reuses this verbatim instead
+// of its own reconcileBillingSegments copy.
+export function billingSegmentsForSite(
+  fromTick: number,
+  toTick: number,
+  drCurtailment: readonly DrInterval[],
+  siteId: SiteId | null,
+): BillingSegment[] {
   const result: BillingSegment[] = [];
-  for (const seg of todSegments(fromTick, toTick)) result.push(...drSplit(seg, state, siteId));
+  for (const seg of todSegments(fromTick, toTick)) result.push(...drSplit(seg, drCurtailment, siteId));
   return result;
+}
+
+// Exact MW-tick -> cents integration of ONE placement's periodic (60-tick
+// cycle), uncurtailed draw across pre-split billing segments — the "cycles
+// + remainder" trick task-T2.2-brief.md introduced, extracted here
+// (task-BI0, B4.4 review finding) so this domain's own advanceContinuous
+// below and selectors/power.ts's selectExactPowerCostCentsForRange share ONE
+// implementation instead of two independently-maintained copies that could
+// silently drift (the drift risk B4.4's review flagged: "nothing enforces
+// lockstep today"). `drawMWAt` supplies the caller's own way of reading one
+// tick's uncurtailed (pattern × jitter, no surge/DR) draw for this
+// placement — the one thing that legitimately differs between a domain
+// reducer (reads via ctx.selectors) and a selector (reads GameState
+// directly); everything else — the perf-critical needsOneCycle shortcut
+// (skips the representative-cycle sum entirely for a range shorter than one
+// cycle, load-bearing per selectors/power.ts's own perf note: this selector
+// is called on the hottest per-tick path in the whole reducer), the
+// fullCycles/remainder split, and rate application — is identical and now
+// lives here exactly once.
+export function exactPeriodicEnergyCentsOverSegments(
+  fromTick: number,
+  toTick: number,
+  segments: readonly BillingSegment[],
+  drawMWAt: (tick: number) => number,
+): number {
+  const needsOneCycle = toTick - fromTick >= PATTERN_CYCLE_TICKS;
+
+  let oneCycleMW = 0;
+  if (needsOneCycle) {
+    for (let i = 0; i < PATTERN_CYCLE_TICKS; i++) oneCycleMW += drawMWAt(fromTick + i);
+  }
+
+  let costCents = 0;
+  for (const segment of segments) {
+    const segmentTicks = segment.endTick - segment.startTick;
+    const fullCycles = needsOneCycle ? Math.floor(segmentTicks / PATTERN_CYCLE_TICKS) : 0;
+    const remainderTicks = needsOneCycle ? segmentTicks % PATTERN_CYCLE_TICKS : segmentTicks;
+    let remainderMW = 0;
+    for (let i = 0; i < remainderTicks; i++) remainderMW += drawMWAt(segment.startTick + i);
+    const segmentMW = (oneCycleMW * fullCycles + remainderMW) * (1 - segment.curtailFraction);
+    costCents += (segmentMW * BALANCE.powerRateCentsPerMWh * segment.multiplier) / 3600;
+  }
+  return costCents;
+}
+
+// Facility (cooling) draw's own per-segment cost — constant MW over the
+// whole range, no cycle math needed, just rate × segment length. Exported
+// (task-BI0) alongside exactPeriodicEnergyCentsOverSegments — the other half
+// of the shared billing surface selectors/power.ts consumes.
+export function facilityEnergyCentsOverSegments(segments: readonly TodSegment[], facilityMW: number): number {
+  let costCents = 0;
+  for (const segment of segments) {
+    const segmentTicks = segment.endTick - segment.startTick;
+    costCents += (facilityMW * BALANCE.powerRateCentsPerMWh * segment.multiplier * segmentTicks) / 3600;
+  }
+  return costCents;
 }
 
 // Minimal shape read off ctx.selectors.topology's Row objects — deliberately
@@ -209,8 +286,10 @@ interface RowLike {
 // Fixed per-placement jitter multiplier — hashRoll's timeIndex is the
 // literal 0, not the current tick (task-T2.2-brief.md): each placement gets
 // one stable jitter offset for its whole lifetime, not a fresh roll per
-// tick. Range [1 - amplitude, 1 + amplitude] around 1.0.
-function jitterMultiplier(seed: string, placementId: PlacementId): number {
+// tick. Range [1 - amplitude, 1 + amplitude] around 1.0. Exported (task-BI0)
+// — selectors/power.ts reuses this verbatim instead of its own
+// reconcileJitterMultiplier copy.
+export function jitterMultiplier(seed: string, placementId: PlacementId): number {
   const roll = hashRoll(seed, placementId, 'jitter', 0); // [0, 1)
   return 1 + (roll * 2 - 1) * BALANCE.contractJitter;
 }
@@ -863,48 +942,30 @@ export const powerRealModule: DomainModule<PowerState> = {
       if (!row) continue;
       if (state.rowDraw[row.id]?.breakerTripped) continue; // tripped for the whole jump — draws 0
 
-      // The placement's draw is 60-tick periodic (pattern × fixed jitter,
-      // never surging or DR-curtailed mid-cycle-sum — that's layered in per
-      // segment below via billingSegmentsForSite) — any 60 consecutive ticks
-      // sum to the same total regardless of phase, so this one-cycle
-      // profile is computed once per placement, not once per segment.
-      let oneCycleMW = 0;
-      for (let i = 0; i < PATTERN_CYCLE_TICKS; i++) {
-        oneCycleMW += baseDrawMW(ctx, placement.id, fromTick + i);
-      }
-
       // Per-site: ToD hour-bands further split by this site's (at most one)
       // DR window (task-B2.2-brief.md) — O(hours spanned), never O(ticks).
+      // task-BI0 (B4.4 review finding): the cycles+remainder integration
+      // itself now lives in exactPeriodicEnergyCentsOverSegments, shared
+      // verbatim with selectors/power.ts's selectExactPowerCostCentsForRange
+      // — see that function's own comment for the full rationale.
       const siteId = ctx.selectors.topology.selectSiteForRoom(ctx.prevState, row.roomId);
-      const segments = billingSegmentsForSite(fromTick, toTick, state, siteId);
-
-      for (const segment of segments) {
-        const segmentTicks = segment.endTick - segment.startTick;
-        const fullCycles = Math.floor(segmentTicks / PATTERN_CYCLE_TICKS);
-        const remainderTicks = segmentTicks % PATTERN_CYCLE_TICKS;
-        let remainderMW = 0;
-        for (let i = 0; i < remainderTicks; i++) {
-          remainderMW += baseDrawMW(ctx, placement.id, segment.startTick + i);
-        }
-        const segmentMW = (oneCycleMW * fullCycles + remainderMW) * (1 - segment.curtailFraction);
-        energyDeltaCents += (segmentMW * BALANCE.powerRateCentsPerMWh * segment.multiplier) / 3600;
-      }
+      const segments = billingSegmentsForSite(fromTick, toTick, state.drCurtailment, siteId);
+      const drawMWAt = (tick: number) => baseDrawMW(ctx, placement.id, tick);
+      energyDeltaCents += exactPeriodicEnergyCentsOverSegments(fromTick, toTick, segments, drawMWAt);
     }
 
     // Facility draw is constant for the whole jump (no cooling-unit online/
     // offline transition modeled mid-jump) — no cycle math needed, just the
     // per-segment rate × segment length. DR never curtails facility draw
     // (task-B2.2-brief.md: placement draw only), so this stays on the plain
-    // ToD-only segments, shared across every site/room.
+    // ToD-only segments, shared across every site/room. task-BI0: shared
+    // facilityEnergyCentsOverSegments helper, same rationale as above.
     const facilitySegments = todSegments(fromTick, toTick);
     for (const siteId of ctx.selectors.topology.selectAllSiteIds(ctx.prevState)) {
       for (const roomId of ctx.selectors.power.selectRoomIdsForSite(ctx.prevState, siteId)) {
         const facilityMW = ctx.selectors.assets.selectCoolingCapacityMW(ctx.prevState, roomId);
         if (facilityMW === 0) continue;
-        for (const segment of facilitySegments) {
-          const segmentTicks = segment.endTick - segment.startTick;
-          energyDeltaCents += (facilityMW * BALANCE.powerRateCentsPerMWh * segment.multiplier * segmentTicks) / 3600;
-        }
+        energyDeltaCents += facilityEnergyCentsOverSegments(facilitySegments, facilityMW);
       }
     }
 

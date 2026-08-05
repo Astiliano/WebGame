@@ -2,11 +2,17 @@
 // bodies (task-T2.1-brief.md) — Track 2 replaces them in place; signatures
 // never change (a signature change is a review-blocking diff).
 import { BALANCE } from '../balance';
-import type { PlacementId, RoomId, RowId, SiteId } from '../ids';
-import { currentRateCentsPerMWh } from '../domains/power';
+import type { RoomId, RowId, SiteId } from '../ids';
+import {
+  billingSegmentsForSite,
+  currentRateCentsPerMWh,
+  exactPeriodicEnergyCentsOverSegments,
+  facilityEnergyCentsOverSegments,
+  jitterMultiplier,
+  PATTERN_CYCLE_TICKS,
+  todSegments,
+} from '../domains/power';
 import type { DrInterval } from '../domains/power';
-import { hashRoll } from '../prng';
-import { TICKS_PER_DAY, TICKS_PER_HOUR } from '../sim-time';
 import { selectCoolingCapacityMW, selectRack } from './assets';
 import { selectActivePlacements, selectPlacementDrawMW } from './contracts';
 import { selectAllSiteIds, selectRowForSlot, selectSiteForRoom } from './topology';
@@ -158,87 +164,20 @@ export function selectRowById(s: Readonly<GameState>, rowId: RowId): Row | null 
 // arrays are 60-element cycles today, asserted here rather than silently
 // trusted since this domain-import boundary can't share economy.ts's own
 // module-scope constant (a selector file may not import a domain module it
-// doesn't own).
-const RECONCILE_PATTERN_CYCLE_TICKS = BALANCE.patterns.inference.length;
-if (BALANCE.patterns.batch.length !== RECONCILE_PATTERN_CYCLE_TICKS) {
+// doesn't own). task-BI0: now cross-checked against domains/power.ts's own
+// exported PATTERN_CYCLE_TICKS (the constant selectExactPowerCostCentsForRange
+// actually integrates against below, via exactPeriodicEnergyCentsOverSegments)
+// rather than a second, independently-derived local constant — this is the
+// one thing this file still computes itself (BALANCE's archetype arrays
+// aren't domains/power.ts's to know about), so the assert stays.
+if (BALANCE.patterns.inference.length !== PATTERN_CYCLE_TICKS || BALANCE.patterns.batch.length !== PATTERN_CYCLE_TICKS) {
   throw new Error(
-    `selectors/power.ts: BALANCE.patterns.batch.length (${String(BALANCE.patterns.batch.length)}) !== ` +
-      `BALANCE.patterns.inference.length (${String(RECONCILE_PATTERN_CYCLE_TICKS)}) — ` +
+    `selectors/power.ts: BALANCE.patterns.inference.length (${String(BALANCE.patterns.inference.length)}) / ` +
+      `BALANCE.patterns.batch.length (${String(BALANCE.patterns.batch.length)}) !== ` +
+      `domains/power.ts's PATTERN_CYCLE_TICKS (${String(PATTERN_CYCLE_TICKS)}) — ` +
       "selectExactPowerCostCentsForRange's shared-cycle-length assumption is broken; every archetype pattern " +
       'array must be the same length for this selector\'s per-cycle math to stay exact across a mixed-archetype fleet',
   );
-}
-
-function reconcileTodMultiplier(tick: number): number {
-  const hourOfDay = Math.floor((tick % TICKS_PER_DAY) / TICKS_PER_HOUR);
-  const { peakStartHour, peakEndHour, peakMultiplier, offPeakStartHour, offPeakEndHour, offPeakMultiplier } = BALANCE.tod;
-  if (hourOfDay >= peakStartHour && hourOfDay < peakEndHour) return peakMultiplier;
-  if (hourOfDay >= offPeakStartHour && hourOfDay < offPeakEndHour) return offPeakMultiplier;
-  return 1.0;
-}
-
-interface ReconcileTodSegment {
-  readonly startTick: number;
-  readonly endTick: number; // exclusive
-  readonly multiplier: number;
-}
-
-function reconcileTodSegments(fromTick: number, toTick: number): ReconcileTodSegment[] {
-  const segments: ReconcileTodSegment[] = [];
-  let cursor = fromTick;
-  while (cursor < toTick) {
-    const dayStart = cursor - (cursor % TICKS_PER_DAY);
-    const hourIndex = Math.floor((cursor - dayStart) / TICKS_PER_HOUR);
-    const nextHourBoundary = dayStart + (hourIndex + 1) * TICKS_PER_HOUR;
-    const endTick = Math.min(toTick, nextHourBoundary);
-    segments.push({ startTick: cursor, endTick, multiplier: reconcileTodMultiplier(cursor) });
-    cursor = endTick;
-  }
-  return segments;
-}
-
-interface ReconcileBillingSegment extends ReconcileTodSegment {
-  readonly curtailFraction: number;
-}
-
-function reconcileDrSplit(seg: ReconcileTodSegment, s: Readonly<GameState>, siteId: SiteId | null): ReconcileBillingSegment[] {
-  const interval = siteId === null ? undefined : s.power.drCurtailment.find((iv) => iv.siteId === siteId);
-  if (!interval) return [{ ...seg, curtailFraction: 0 }];
-
-  const activeStart = interval.startTick;
-  const activeEnd = interval.startTick + interval.durationTicks;
-  const overlapStart = Math.max(seg.startTick, activeStart);
-  const overlapEnd = Math.min(seg.endTick, activeEnd);
-  if (overlapEnd <= overlapStart) return [{ ...seg, curtailFraction: 0 }]; // no overlap with the DR window
-
-  const parts: ReconcileBillingSegment[] = [];
-  if (overlapStart > seg.startTick) parts.push({ startTick: seg.startTick, endTick: overlapStart, multiplier: seg.multiplier, curtailFraction: 0 });
-  parts.push({ startTick: overlapStart, endTick: overlapEnd, multiplier: seg.multiplier, curtailFraction: interval.curtailFraction });
-  if (overlapEnd < seg.endTick) parts.push({ startTick: overlapEnd, endTick: seg.endTick, multiplier: seg.multiplier, curtailFraction: 0 });
-  return parts;
-}
-
-function reconcileBillingSegments(fromTick: number, toTick: number, s: Readonly<GameState>, siteId: SiteId | null): ReconcileBillingSegment[] {
-  const result: ReconcileBillingSegment[] = [];
-  for (const seg of reconcileTodSegments(fromTick, toTick)) result.push(...reconcileDrSplit(seg, s, siteId));
-  return result;
-}
-
-// Mirrors domains/power.ts's own jitterMultiplier exactly: one stable
-// hashRoll per placement (timeIndex 0, not the current tick), range
-// [1 - amplitude, 1 + amplitude] around 1.0.
-function reconcileJitterMultiplier(seed: string, placementId: PlacementId): number {
-  const roll = hashRoll(seed, placementId, 'jitter', 0);
-  return 1 + (roll * 2 - 1) * BALANCE.contractJitter;
-}
-
-// Draw at one tick given an ALREADY-RESOLVED jitter multiplier (the caller
-// resolves it once per placement, not once per tick — jitter is a single
-// hashRoll keyed on (seed, placementId), constant across every tick the same
-// placement is evaluated at within one call, so re-deriving it per tick
-// would be a pure, avoidable per-tick hash-and-multiply cost).
-function drawMWWithJitter(s: Readonly<GameState>, placementId: PlacementId, tick: number, jitter: number): number {
-  return selectPlacementDrawMW(s, placementId, tick) * jitter;
 }
 
 // The exact IT + facility draw cost, band-aware and DR-aware, over
@@ -247,20 +186,22 @@ function drawMWWithJitter(s: Readonly<GameState>, placementId: PlacementId, tick
 // convention of staying unrounded until the caller needs integer cents) —
 // economy.ts rounds exactly once, at the point it debits cashCents.
 //
-// Perf note (real regression, caught by tests/integration/catchup-perf.test.ts
-// and tests/integration/tick-pipeline.test.ts going from passing to failing
-// once this selector was wired into economy.tick()'s PER-TICK, [tick, tick+1)
-// call): the naive version below always summed a full 60-tick representative
-// cycle per placement even for a 1-tick range, where it's provably never
-// used (fullCycles is 0 whenever segmentTicks < RECONCILE_PATTERN_CYCLE_TICKS,
-// and no segment can ever be longer than the whole [fromTick, toTick) range)
-// — a 60x per-tick, per-placement cost inflation on the single hottest path
-// in the whole reducer (every live tick, every placement). Skipped entirely
-// whenever the full range itself is shorter than one cycle.
+// task-BI0 (B4.4 review finding — "Added scope"): this used to be a
+// line-identical reimplementation of domains/power.ts's own
+// advanceContinuous billing math (tod segments, DR split, jitter, cycles+
+// remainder integration), with nothing enforcing the two stayed in
+// lockstep. Now consumes that domain's own exported pure helpers
+// (billingSegmentsForSite, jitterMultiplier, exactPeriodicEnergyCentsOverSegments,
+// facilityEnergyCentsOverSegments, todSegments) directly — one
+// implementation, shared by both callers. The perf-critical needsOneCycle
+// shortcut (see exactPeriodicEnergyCentsOverSegments's own comment: this
+// selector is called on the hottest per-tick path in the whole reducer,
+// tests/integration/catchup-perf.test.ts and tick-pipeline.test.ts's own
+// regression) now lives inside that shared helper instead of being
+// duplicated here.
 export function selectExactPowerCostCentsForRange(s: Readonly<GameState>, fromTick: number, toTick: number): number {
   if (toTick <= fromTick) return 0;
   let costCents = 0;
-  const needsOneCycle = toTick - fromTick >= RECONCILE_PATTERN_CYCLE_TICKS;
 
   for (const placement of selectActivePlacements(s)) {
     if (placement.suspended) continue;
@@ -270,32 +211,11 @@ export function selectExactPowerCostCentsForRange(s: Readonly<GameState>, fromTi
     if (!row) continue;
     if (s.power.rowDraw[row.id]?.breakerTripped) continue; // tripped for the whole range — draws 0 (steady-state read, same convention as power.ts's own advanceContinuous)
 
-    const jitter = reconcileJitterMultiplier(s.meta.seed, placement.id);
-
-    // 60-tick periodic (pattern x fixed jitter) — one representative cycle
-    // computed once per placement (only when the range can actually contain
-    // one — see perf note above), reused for every segment below.
-    let oneCycleMW = 0;
-    if (needsOneCycle) {
-      for (let i = 0; i < RECONCILE_PATTERN_CYCLE_TICKS; i++) {
-        oneCycleMW += drawMWWithJitter(s, placement.id, fromTick + i, jitter);
-      }
-    }
-
+    const jitter = jitterMultiplier(s.meta.seed, placement.id);
     const siteId = selectSiteForRoom(s, row.roomId);
-    const segments = reconcileBillingSegments(fromTick, toTick, s, siteId);
-
-    for (const segment of segments) {
-      const segmentTicks = segment.endTick - segment.startTick;
-      const fullCycles = needsOneCycle ? Math.floor(segmentTicks / RECONCILE_PATTERN_CYCLE_TICKS) : 0;
-      const remainderTicks = needsOneCycle ? segmentTicks % RECONCILE_PATTERN_CYCLE_TICKS : segmentTicks;
-      let remainderMW = 0;
-      for (let i = 0; i < remainderTicks; i++) {
-        remainderMW += drawMWWithJitter(s, placement.id, segment.startTick + i, jitter);
-      }
-      const segmentMW = (oneCycleMW * fullCycles + remainderMW) * (1 - segment.curtailFraction);
-      costCents += (segmentMW * BALANCE.powerRateCentsPerMWh * segment.multiplier) / 3600;
-    }
+    const segments = billingSegmentsForSite(fromTick, toTick, s.power.drCurtailment, siteId);
+    const drawMWAt = (tick: number) => selectPlacementDrawMW(s, placement.id, tick) * jitter;
+    costCents += exactPeriodicEnergyCentsOverSegments(fromTick, toTick, segments, drawMWAt);
   }
 
   // Facility (cooling) draw: constant for the whole range (no cooling-unit
@@ -303,15 +223,12 @@ export function selectExactPowerCostCentsForRange(s: Readonly<GameState>, fromTi
   // power.ts's own advanceContinuous makes), never DR-curtailed (DR only
   // curtails placement draw, task-B2.2-brief.md), so this stays on the plain
   // ToD-only segments, shared across every site/room.
-  const facilitySegments = reconcileTodSegments(fromTick, toTick);
+  const facilitySegments = todSegments(fromTick, toTick);
   for (const siteId of selectAllSiteIds(s)) {
     for (const roomId of selectRoomIdsForSite(s, siteId)) {
       const facilityMW = selectCoolingCapacityMW(s, roomId);
       if (facilityMW === 0) continue;
-      for (const segment of facilitySegments) {
-        const segmentTicks = segment.endTick - segment.startTick;
-        costCents += (facilityMW * BALANCE.powerRateCentsPerMWh * segment.multiplier * segmentTicks) / 3600;
-      }
+      costCents += facilityEnergyCentsOverSegments(facilitySegments, facilityMW);
     }
   }
 
