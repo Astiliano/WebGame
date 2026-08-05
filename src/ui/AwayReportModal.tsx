@@ -5,6 +5,21 @@
 // snapshot computed once at catch-up time (@core/catchup, real, merged);
 // repair-all/reset-all instead read LIVE state (useGameSelector) since
 // they act on whatever is failed/tripped RIGHT NOW, not at departure time.
+//
+// `awayState` (whole-branch review finding, item B.1/E.7 — the
+// AwayReportModal machine-id leak): the id-resolution copy below
+// (rackLabel/incidentCopy/alertSubjectLabel) needs a GameState to join
+// against, same as every other format.ts caller. Deliberately threaded as
+// an explicit PROP — the exact snapshot @core/catchup's buildAwayReport
+// resolved `report` against (main.tsx passes it alongside `report` at both
+// call sites: boot()'s `caughtUpState`, handleVisibilityChange's `next`) —
+// rather than read via useGameSelector against the LIVE store the way
+// repair-all/reset-all's targets are. A historical report's own facts must
+// resolve against the state they were true of, not whatever the live game
+// has since ticked forward to; reaching into the live store here would be
+// correct today (nothing currently reachable renames/removes a
+// rack/row/room the report can reference) but wrong in spirit and a latent
+// bug the moment that stops being true.
 import { useCallback } from 'preact/hooks';
 import { BALANCE } from '@core/balance';
 import type { AwayReport } from '@core/catchup';
@@ -13,6 +28,7 @@ import { selectBreakerTripped } from '@core/selectors/power';
 import { selectSiteOfRack } from '@core/selectors/topology';
 import { TICKS_PER_DAY, TICKS_PER_HOUR } from '@core/sim-time';
 import type { GameState } from '@core/types';
+import { alertSubjectLabel, incidentCopy, rackLabel } from './format';
 import { onActivateKey } from './keyboardActivation';
 import { useGameSelector, useGameStore } from './store/GameStore';
 
@@ -62,7 +78,7 @@ function readIncidentFields(incident: AwayReport['incidents'][number]): { kind: 
   return { kind: incident.kind, atTick: String(incident.atTick) };
 }
 
-export function AwayReportModal({ report, onClose }: { report: AwayReport; onClose: () => void }) {
+export function AwayReportModal({ report, awayState, onClose }: { report: AwayReport; awayState: GameState; onClose: () => void }) {
   const repairTargets = useGameSelector(useCallback((s: GameState) => selectFleetRepairTargets(s), []));
   const trippedRowIds = useGameSelector(useCallback((s: GameState) => selectFleetTrippedRowIds(s), []));
   const store = useGameStore();
@@ -113,10 +129,18 @@ export function AwayReportModal({ report, onClose }: { report: AwayReport; onClo
       <h3>Incidents</h3>
       <ul class="vg-away-report-incidents">
         {report.incidents.map((incident, index) => {
-          const { kind, atTick } = readIncidentFields(incident);
+          const { atTick } = readIncidentFields(incident);
+          // Whole-branch review finding (item B.1): was `<span>{kind}</span>`
+          // — a raw incident-kind string (`rack.failed`) rendered directly
+          // into visible copy, one of the most-seen screens in an idle
+          // game. Routed through the SAME (kind, refId) -> subject
+          // resolution AlertFeed's own debounced condition strings already
+          // use, then eventCopy/incidentCopy's shared "<subject> <phrase>"
+          // template — never a raw event-kind string or machine id.
+          const subjectLabel = alertSubjectLabel(awayState, incident.kind, incident.refId);
           return (
             <li key={index} data-testid={`away-incident-${String(index)}`}>
-              <span>{kind}</span>
+              <span>{incidentCopy(incident, subjectLabel)}</span>
               <span class="vg-mono">{atTick}</span>
             </li>
           );
@@ -126,8 +150,12 @@ export function AwayReportModal({ report, onClose }: { report: AwayReport; onClo
       <h3>Signals attribution</h3>
       <ul class="vg-away-report-saves">
         {report.savesAndMisses.map((entry) => (
+          // Whole-branch review finding (item B.1): was raw `entry.rackId`
+          // interpolated directly (`rack-ac1-1 — saved by Josh`) — routed
+          // through rackLabel, the same "Rack A1" copy every other panel in
+          // this app already renders for a rack identity.
           <li key={entry.rackId} data-testid={`away-save-${entry.rackId}`}>
-            {entry.rackId} — {entry.outcome} by {entry.responder}
+            {rackLabel(awayState, entry.rackId)} — {entry.outcome} by {entry.responder}
           </li>
         ))}
       </ul>

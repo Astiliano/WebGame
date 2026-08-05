@@ -13,12 +13,15 @@
 // to target; only visible copy is graded here.
 import { describe, expect, it } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/preact';
+import type { AwayReport } from '@core/catchup';
 import { generateAnchorOffer } from '@core/domains/contracts';
+import { RACK_AC1_1 } from '@core/domains/__fixtures__/assets.realistic';
 import { SITE_PDX_1 } from '@core/domains/__fixtures__/topology.realistic';
 import { FIXTURE_JOB_INSTALL_ID, FIXTURE_JOB_REPAIR_PENDING_ID, FIXTURE_SITE_ID } from '@core/domains/__fixtures__/workforce.realistic';
 import { gameStateMidgame } from '@core/fixtures/gameState.midgame';
-import { staffId } from '@core/ids';
+import { incidentId, staffId } from '@core/ids';
 import type { GameState } from '@core/types';
+import { AwayReportModal } from './AwayReportModal';
 import { createStore } from './store/GameStore';
 import { App } from './App';
 
@@ -329,5 +332,64 @@ describe('no-machine-IDs gate', () => {
 
     expect(screen.getByTestId('toggle-parts-auto-restock')).toBeTruthy(); // precondition: the toggles section actually rendered
     expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
+  });
+
+  // Whole-branch review finding (item B.1/E.7): AwayReportModal.tsx
+  // interpolated a raw `entry.rackId` and a raw incident-kind string
+  // directly into visible JSX text — exactly the leak class this gate
+  // exists to catch, but the gate itself never caught it, because
+  // AwayReportModal is mounted only by the separate Boot/AppRoot wrapper
+  // (App.tsx's AppRoot, main.tsx's boot()) — NOT by <App/> itself, which is
+  // all every case above ever renders. Direct component render (not the
+  // <App/> path) is the correct fix here, not a workaround: AppRoot's own
+  // away-report state is module-level-registration-driven (App.tsx's
+  // awayReportSetter), populated only by main.tsx's boot()/
+  // handleVisibilityChange — neither of which this gate's <App/>-only
+  // render sweep goes through, and routing a real boot() call through this
+  // suite would pull in localStorage/timer/audio wiring this gate has no
+  // business depending on. Rendering AwayReportModal directly, against a
+  // fixture AwayReport carrying real rack-incident data (RACK_AC1_1, a real
+  // rack in gameStateMidgame's own composed fixtures), is the narrowest
+  // correct way to put this leak under the gate's watch permanently.
+  it('the AwayReportModal (Boot-mounted, not reachable via <App/>) shows no machine ids for a report with rack incidents and saves/misses', () => {
+    createStore(gameStateMidgame);
+    const fixtureReport: AwayReport = {
+      awaySeconds: 7_200,
+      simulatedSeconds: 7_200,
+      netCashDeltaCents: -50_000,
+      contractsCompleted: 0,
+      contractsExpired: 0,
+      incidents: [
+        {
+          id: incidentId('incident-gate-rack-failed'),
+          kind: 'rack.failed',
+          siteId: SITE_PDX_1,
+          refId: RACK_AC1_1,
+          severity: 'breach',
+          atTick: gameStateMidgame.meta.tick,
+          status: 'active',
+          snoozedUntil: null,
+          resolvedAtTick: null,
+        },
+      ],
+      savesAndMisses: [{ rackId: RACK_AC1_1, outcome: 'missed', responder: 'Founder' }],
+      severity: 'breach',
+    };
+
+    const { container } = render(<AwayReportModal report={fixtureReport} awayState={gameStateMidgame} onClose={() => undefined} />);
+
+    // Preconditions: the incident/save rows actually rendered (not a vacuous
+    // pass from an empty list).
+    expect(screen.getByTestId('away-incident-0')).toBeTruthy();
+    expect(screen.getByTestId(`away-save-${RACK_AC1_1}`)).toBeTruthy();
+    expect(container.textContent).not.toMatch(MACHINE_ID_PATTERN);
+    // MACHINE_ID_PATTERN's id-shaped vocabulary (site-pdx/-row-\d/etc.)
+    // catches the raw rackId leak (RACK_AC1_1 == 'rack-ac1-1' matches its
+    // `rack-ac1` clause) but NOT a bare raw event-kind string with no
+    // id-shaped substring — 'rack.failed' alone matches none of that
+    // regex's clauses. Asserted directly so this case red-proofs BOTH of
+    // the original finding's two leaks (raw rackId AND raw incident-kind),
+    // not only the one the shared pattern happens to also catch.
+    expect(container.textContent).not.toContain('rack.failed');
   });
 });

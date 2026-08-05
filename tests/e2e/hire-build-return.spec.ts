@@ -28,7 +28,7 @@
 // backdated with nothing left to re-stamp it before the next real
 // navigation, to index.html, boots fresh and reads the backdated value.
 import { test, expect } from '@playwright/test';
-import { findUnderConstructionRoomId, freshBoot, readRoomStatus } from './helpers';
+import { dismissAwayReportIfPresent, findUnderConstructionRoomId, freshBoot, readDebugCashCents, readGameStateDump, readRoomStatus } from './helpers';
 
 const FIVE_HOURS_MS = 5 * 60 * 60 * 1000;
 
@@ -90,4 +90,86 @@ test('hire a technician, start a 2-crew room build, rewind lastSeen 5h, reload: 
   await expect(page.getByTestId('away-duration')).toHaveText('0d 5h');
 
   expect(await readRoomStatus(page, buildingRoomId)).toBe('active');
+
+  // Whole-branch review fix wave, item #6 (closes the verification blind
+  // spot that let finding A1 — row.leaseOpen's zero UI dispatch surface —
+  // slip past this exact spec: BI3's own e2e case only ever asserted the
+  // built room reaches status 'active', never that it has usable rack
+  // slots). The active room just built above has ZERO rows (topology.ts:
+  // room.build creates a room with no rows at all — row.leaseOpen is the
+  // only action that ever adds one), so the player-driven growth loop
+  // continues here: select the room, open a row in it, buy an AC1 rack,
+  // install it into the new row's slot, and assert the fleet actually grew
+  // — the full loop, through real clicks, in a real browser.
+  await dismissAwayReportIfPresent(page);
+  await page.getByTestId(`room-${buildingRoomId}`).click();
+  await page.getByRole('tab', { name: 'Table' }).click();
+
+  // Fix-now follow-on (post-growth-UI review adjudication): row.leaseOpen
+  // now charges real capex (BALANCE.rowFitOutCents, $4,000) on success —
+  // checked here, not assumed: cash at this point in the flow is ~$27,000
+  // (hire technician ~$2k, room build $16k, plus ~5h of accrued opex/
+  // revenue since boot), comfortably covering both this $4,000 charge and
+  // the AC1 rack purchase ($8,000) still to come below.
+  const cashBeforeOpenRow = await readDebugCashCents(page);
+  const openRowButton = page.getByTestId(`open-row-${buildingRoomId}`);
+  await expect(openRowButton).toBeEnabled();
+  await openRowButton.click();
+
+  const ROW_FIT_OUT_CENTS = 400_000; // BALANCE.rowFitOutCents ($4,000) — literal, e2e intentionally never imports @core/* (browser-driven only, per every other reader in this suite)
+  const cashAfterOpenRow = await readDebugCashCents(page);
+  expect(cashBeforeOpenRow - cashAfterOpenRow).toBe(ROW_FIT_OUT_CENTS);
+
+  // Deterministic id (topology.ts's nextRowId/slotIdsForRow scheme, same
+  // derivation RoomTable.test.tsx's own row-leasing tests rely on): the
+  // just-built room had 0 rows, so the row Open Row created is its 1st,
+  // with 5 slots (BALANCE.rowSlots).
+  const newRowId = `${buildingRoomId}-row-1`;
+  const newSlotId = `${newRowId}-slot-1`;
+  await expect(page.getByTestId(`table-row-${newRowId}`)).toBeVisible();
+  await expect(page.getByTestId(`table-slot-${newSlotId}`)).toBeVisible();
+
+  const beforeBuy = (await readGameStateDump(page)) as { assets?: { racks?: Record<string, unknown> } };
+  const rackCountBeforeBuy = Object.keys(beforeBuy.assets?.racks ?? {}).length;
+
+  await page.getByTestId('nav-asset-ledger').click();
+  const buyAc1Button = page.getByTestId('buy-rack-AC1');
+  await expect(buyAc1Button).toBeEnabled();
+  await buyAc1Button.click();
+
+  const afterBuy = (await readGameStateDump(page)) as { assets?: { racks?: Record<string, unknown> } };
+  const rackCountAfterBuy = Object.keys(afterBuy.assets?.racks ?? {}).length;
+  // The fleet grew: a fresh boot's only rack is the free starter AC1 —
+  // this is the SECOND rack ever, and it exists only because row.leaseOpen
+  // (finding A1) and rack.purchase (the earlier BI3 fix) are both reachable
+  // through the real UI, not just the domain/bot-sim layer.
+  expect(rackCountAfterBuy).toBe(rackCountBeforeBuy + 1);
+
+  // Back to the room's Table view (AssetLedger's Buy Hardware swapped the
+  // center stage away from it). activeRoomId survives (App-level state,
+  // untouched by the destination swap) but ScreenRouter's OWN view toggle
+  // does not: CenterStage only renders <ScreenRouter/> while destination
+  // === 'stage', so navigating to Asset Ledger and back unmounts/remounts
+  // it, resetting its local Scene/Table choice back to the 'scene' default
+  // — Table must be reselected explicitly, same as the very first
+  // selection above.
+  await page.getByTestId('center-destination-back').click();
+  await page.getByRole('tab', { name: 'Table' }).click();
+  await expect(page.getByTestId(`table-slot-${newSlotId}`)).toBeVisible();
+
+  const installButton = page.getByTestId(`install-${newSlotId}`);
+  await expect(installButton).toBeEnabled();
+  await installButton.click();
+
+  const afterInstallDispatch = (await readGameStateDump(page)) as {
+    workforce?: { queue?: { payload?: { kind?: string; slotId?: string } }[] };
+  };
+  const installJob = (afterInstallDispatch.workforce?.queue ?? []).find(
+    (order) => order.payload?.kind === 'install' && order.payload.slotId === newSlotId,
+  );
+  // The full growth loop closes here: a real install work order now
+  // targets the row.leaseOpen-created slot with the rack.purchase-bought
+  // rack — reachable end to end through real clicks, not just dispatchable
+  // at the reducer/bot-sim level.
+  expect(installJob).toBeTruthy();
 });

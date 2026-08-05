@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/preact';
+import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/preact';
 import { jobId, rackId, roomId } from '@core/ids';
 import type { WorkOrder } from '@core/domains/workforce';
 import {
@@ -153,5 +153,64 @@ describe('WorkOrderPanel', () => {
 
     expect(screen.getByTestId(`work-order-${constructionOrder.id}`).textContent).toContain('Construction');
     expect(screen.getByTestId(`work-order-spendauth-${constructionOrder.id}`).textContent).toBe('No authorization needed');
+  });
+});
+
+// Zero-UI trio: manual job.assignContractor — real + fully tested at the
+// domain level (workforce.ts:483) with only the contractor.setAutoEscalate
+// TOGGLE wired (MonitoringPanel); the manual per-job button never existed.
+describe('WorkOrderPanel — manual Assign Contractor (whole-branch review fix wave, zero-UI trio)', () => {
+  it('shows the control on an unclaimed, non-contractor, non-construction job', () => {
+    createStore(buildTestState({ workforce: workforceRealisticFixture }));
+    render(<WorkOrderPanel siteId={FIXTURE_SITE_ID} />);
+
+    expect(screen.getByTestId(`assign-contractor-${FIXTURE_JOB_INSTALL_ID}`)).toBeTruthy();
+  });
+
+  it('does not show the control on a claimed job', () => {
+    createStore(buildTestState({ workforce: workforceRealisticFixture }));
+    render(<WorkOrderPanel siteId={FIXTURE_SITE_ID} />);
+
+    expect(screen.queryByTestId(`assign-contractor-${FIXTURE_JOB_REPAIR_ANCHOR_ID}`)).toBeNull();
+  });
+
+  it('reads as no direct cost for a non-repair job (install), and dispatches job.assignContractor via click AND keyboard', () => {
+    const store = createStore(buildTestState({ workforce: workforceRealisticFixture }));
+    render(<WorkOrderPanel siteId={FIXTURE_SITE_ID} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    const button = screen.getByTestId(`assign-contractor-${FIXTURE_JOB_INSTALL_ID}`);
+    expect(button.textContent).toBe('Assign Contractor — no direct cost');
+    expect(button.hasAttribute('disabled')).toBe(false);
+
+    fireEvent.click(button);
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'job.assignContractor', jobId: FIXTURE_JOB_INSTALL_ID });
+
+    dispatchSpy.mockClear();
+    button.focus();
+    fireEvent.keyDown(button, { key: ' ' });
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'job.assignContractor', jobId: FIXTURE_JOB_INSTALL_ID });
+  });
+
+  it('shows the real 2x-multiplied price for a costed (repair) job, and dispatches job.assignContractor', () => {
+    const store = createStore(buildTestState({ workforce: workforceRealisticFixture }));
+    render(<WorkOrderPanel siteId={FIXTURE_SITE_ID} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    // FIXTURE_JOB_REPAIR_PENDING_ID: repair, costCents 80_000 -> 2x = 160_000.
+    const button = screen.getByTestId(`assign-contractor-${FIXTURE_JOB_REPAIR_PENDING_ID}`);
+    expect(button.textContent).toBe('Assign Contractor — $1,600 (2x cost)');
+
+    fireEvent.click(button);
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'job.assignContractor', jobId: FIXTURE_JOB_REPAIR_PENDING_ID });
+  });
+
+  it('disables the control when cash is short of a costed job\'s 2x price', () => {
+    createStore(buildTestState({ workforce: workforceRealisticFixture, economy: { ...(buildTestState().economy), cashCents: 0 } }));
+    render(<WorkOrderPanel siteId={FIXTURE_SITE_ID} />);
+
+    expect(screen.getByTestId(`assign-contractor-${FIXTURE_JOB_REPAIR_PENDING_ID}`).hasAttribute('disabled')).toBe(true);
+    // A $0 job stays enabled regardless of cash — there is nothing to afford.
+    expect(screen.getByTestId(`assign-contractor-${FIXTURE_JOB_INSTALL_ID}`).hasAttribute('disabled')).toBe(false);
   });
 });

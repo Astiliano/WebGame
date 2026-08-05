@@ -13,23 +13,35 @@
 // (99.99999061018525% observed live) — 1 decimal place is the real
 // precision this number means anything at, not a display bug tolerance.
 import { Fragment } from 'preact';
-import { useCallback } from 'preact/hooks';
+import { useCallback, useState } from 'preact/hooks';
 import { BALANCE } from '@core/balance';
 import type { CoolingUnit, Rack } from '@core/domains/assets';
 import type { Incident } from '@core/domains/incidents';
 import type { Room, Row, Slot } from '@core/domains/topology';
 import type { WorkOrder } from '@core/domains/workforce';
-import type { IncidentId, RoomId, SiteId } from '@core/ids';
+import type { IncidentId, RoomId, RowId, SiteId } from '@core/ids';
 import { selectRack } from '@core/selectors/assets';
 import { selectBuildForTarget, selectBuildProgress } from '@core/selectors/construction';
+import { selectCashCents } from '@core/selectors/economy';
 import { selectActiveIncidents } from '@core/selectors/incidents';
 import { selectBreakerTripped, selectRowITDraw } from '@core/selectors/power';
-import { selectRowsInRoom, selectSiteForRoom, selectSlotsForRow } from '@core/selectors/topology';
+import { selectOpenFloorPositions, selectRowsInRoom, selectSiteForRoom, selectSlotsForRow } from '@core/selectors/topology';
 import { selectWarningsEnabled } from '@core/selectors/verdigris';
 import { selectQueueForSite } from '@core/selectors/workforce';
 import type { GameState } from '@core/types';
 import { assetVisualState } from '@scene/renderer';
-import { buildProgressLabel, coolingUnitLabel, rackLabel, roomLabel, slotLabel, workOrderKindLabel } from './format';
+import {
+  buildProgressLabel,
+  coolingPurchaseLabel,
+  coolingUnitLabel,
+  openRowCopy,
+  rackLabel,
+  roomAbandonWarningCopy,
+  roomLabel,
+  rowBreakerUpgradeLabel,
+  slotLabel,
+  workOrderKindLabel,
+} from './format';
 import { onActivateKey } from './keyboardActivation';
 import { useGameSelector, useGameStore } from './store/GameStore';
 
@@ -68,6 +80,16 @@ interface RoomTableData {
   workOrders: WorkOrder[];
   signalsEnabled: boolean;
   activeIncidents: Incident[];
+  // Whole-branch review fix wave (findings A1-A3): row.leaseOpen/
+  // row.upgradeBreaker/cooling.purchase all need live cash for the same
+  // "the UI is the only affordability check" pattern every other purchase
+  // control in this app already follows (economy.ts never checks cash
+  // before authorizing a spend). openFloorPositions gates row.leaseOpen's
+  // own reducer guard (>= 2 required) — shown/computed here so the button
+  // can disable BEFORE a doomed dispatch, not just rely on the reducer's
+  // silent no-op.
+  cashCents: number;
+  openFloorPositions: number;
 }
 
 function byId<T extends { id: string }>(a: T, b: T): number {
@@ -110,8 +132,36 @@ function selectRoomTableData(s: GameState, roomId: RoomId): RoomTableData {
   const signalsEnabled = siteId === null ? false : selectWarningsEnabled(s, siteId);
   const activeIncidents = selectActiveIncidents(s, s.meta.tick);
   const buildProgress = selectRoomBuildProgress(s, room);
+  const cashCents = selectCashCents(s);
+  const openFloorPositions = selectOpenFloorPositions(s, roomId);
 
-  return { siteId, room, buildProgress, rows, coolingUnits, storageRacks, workOrders, signalsEnabled, activeIncidents };
+  return {
+    siteId,
+    room,
+    buildProgress,
+    rows,
+    coolingUnits,
+    storageRacks,
+    workOrders,
+    signalsEnabled,
+    activeIncidents,
+    cashCents,
+    openFloorPositions,
+  };
+}
+
+// row.upgradeBreaker's own strict-progression rule (topology.ts): 'g2' is
+// legal only from 'none', 'l1' only from 'g2' — mirrored here (not
+// imported; topology.ts's guard lives inside its reducer's switch, not a
+// standalone exported predicate) purely to decide which single next level
+// (if any) to surface. null once already at 'l1' (nothing left to upgrade
+// to) — the control disappears entirely rather than disabling, same
+// "surface the next legal upgrade only" convention as Reset Breaker only
+// appearing on a tripped row.
+function nextBreakerUpgrade(row: Row): { level: 'g2' | 'l1'; costCents: number } | null {
+  if (row.breakerUpgrade === 'none') return { level: 'g2', costCents: BALANCE.site1.rowBreakerUpgradeCents };
+  if (row.breakerUpgrade === 'g2') return { level: 'l1', costCents: BALANCE.site1.l1RowBreakerUpgradeCents };
+  return null;
 }
 
 function isHazardous(state: ReturnType<typeof assetVisualState>): boolean {
@@ -137,6 +187,11 @@ function findActiveIncidentId(incidents: readonly Incident[], kind: Incident['ki
 export function RoomTable({ roomId }: { roomId: RoomId }) {
   const data = useGameSelector(useCallback((s: GameState) => selectRoomTableData(s, roomId), [roomId]));
   const store = useGameStore();
+  // Destructive room.abandon confirm step (SettingsPanel's own select-then-
+  // confirm/cancel convention) — a single boolean, not per-row, since this
+  // component only ever renders ONE room at a time (unlike ContractBoard's
+  // per-contract buyout confirm, where multiple rows share one render).
+  const [confirmingAbandon, setConfirmingAbandon] = useState(false);
 
   const firstEmptySlot = data.rows.flatMap((r) => r.slots).find((entry) => entry.rack === null) ?? null;
 
@@ -177,7 +232,144 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
     store.dispatch({ kind: 'incident.acknowledge', incidentId });
   };
 
+  // Whole-branch review finding A1 (CRITICAL): row.leaseOpen was real +
+  // fully tested at the domain level with zero UI dispatch surface —
+  // "every save in the shipped Beta is permanently capped at 5 rack slots
+  // forever" (new-game.ts seeds exactly 1 row; row.leaseOpen is the ONLY
+  // action that ever creates another). Re-checks openFloorPositions >= 2
+  // AND (fix-now follow-on: row.leaseOpen now charges BALANCE.rowFitOutCents
+  // capex on success) cash affordability itself — same "the UI is the only
+  // gate" pattern as every purchase control in this app — then, since
+  // row.leaseOpen alone creates the row permanently un-energized
+  // (topology.ts's own comment: "fit-out work order is enqueued by
+  // workforce"), also enqueues the electricalFitOut job that actually
+  // energizes it, same as the bot-sim policies
+  // (tests/balance-sim/greedy-roi-policy.ts) already do for the identical
+  // reason: without it, the new row would sit "Not energized" forever with
+  // no other UI control able to reach that job kind. The new row's real id
+  // is found the same before/after-diff way RoomAcquisitionDialog's
+  // confirm() finds its new room's id (topology.ts's nextRowId derivation
+  // isn't exported) — not re-derived from its internal id scheme here.
+  const handleOpenRow = (targetRoomId: RoomId, siteId: SiteId) => (): void => {
+    if (data.openFloorPositions < 2) return;
+    if (data.cashCents < BALANCE.rowFitOutCents) return;
+    const before = new Set(selectRowsInRoom(store.getState(), targetRoomId).map((r) => r.id));
+    store.dispatch({ kind: 'row.leaseOpen', roomId: targetRoomId });
+    const after = selectRowsInRoom(store.getState(), targetRoomId);
+    const created = after.find((r) => !before.has(r.id));
+    if (created) {
+      store.dispatch({ kind: 'job.enqueue', siteId, payload: { kind: 'electricalFitOut', rowId: created.id }, priorityBand: 1 });
+    }
+  };
+
+  // Whole-branch review finding A2 (CRITICAL): row.upgradeBreaker had zero
+  // UI dispatch surface — G2/L1 racks can't run at density (trip the
+  // un-upgraded 13MW row breaker) with no player-triggerable recovery path.
+  // Re-checks affordability itself (economy never checks cash before
+  // authorizing a spend) — nextBreakerUpgrade already filters to the one
+  // legal level, so no separate "is this legal" re-check is needed here.
+  const handleUpgradeBreaker = (targetRowId: RowId, level: 'g2' | 'l1', costCents: number) => (): void => {
+    if (data.cashCents < costCents) return;
+    store.dispatch({ kind: 'row.upgradeBreaker', rowId: targetRowId, level });
+  };
+
+  // Whole-branch review finding A3 (IMPORTANT): cooling.purchase had zero
+  // UI dispatch surface — becomes load-bearing the moment A1 ships (a row
+  // opened via handleOpenRow above has no cooling path otherwise).
+  const handleAddCooling = (targetRoomId: RoomId, costCents: number) => (): void => {
+    if (data.cashCents < costCents) return;
+    store.dispatch({ kind: 'cooling.purchase', roomId: targetRoomId });
+  };
+
+  // room.abandon (zero-UI trio, destructive — two-step confirm, same
+  // select-then-confirm/cancel convention as SettingsPanel's reset).
+  const startAbandon = (): void => {
+    setConfirmingAbandon(true);
+  };
+  const cancelAbandon = (): void => {
+    setConfirmingAbandon(false);
+  };
+  const confirmAbandon = (targetRoomId: RoomId) => (): void => {
+    store.dispatch({ kind: 'room.abandon', roomId: targetRoomId });
+    setConfirmingAbandon(false);
+  };
+
   return (
+    <div class="vg-room-table-wrap">
+      {data.room !== null && data.siteId !== null && (
+        <div class="vg-room-header-actions" data-testid="room-header-actions">
+          {/* Whole-branch review finding A1 (CRITICAL): the "Open Row"
+              control. Only shown for an active room with headroom — the
+              exact same guard row.leaseOpen's own reducer applies
+              (openFloorPositions >= 2), surfaced BEFORE the dispatch rather
+              than only relying on the reducer's silent no-op. Fix-now
+              follow-on: also disabled short of BALANCE.rowFitOutCents cash
+              (row.leaseOpen now charges real capex on success). */}
+          {data.room.status === 'active' && (
+            <button
+              type="button"
+              class="vg-btn vg-btn-primary"
+              data-testid={`open-row-${data.room.id}`}
+              disabled={data.openFloorPositions < 2 || data.cashCents < BALANCE.rowFitOutCents}
+              onClick={handleOpenRow(data.room.id, data.siteId)}
+              onKeyDown={onActivateKey(handleOpenRow(data.room.id, data.siteId))}
+            >
+              {openRowCopy(BALANCE.rowFitOutCents)}
+            </button>
+          )}
+          {/* Whole-branch review finding A3 (IMPORTANT): cooling.purchase —
+              no domain-side cap on count (unlike rows, which
+              openFloorPositions gates), so only cash affordability gates
+              this. */}
+          {data.room.status === 'active' && (
+            <button
+              type="button"
+              class="vg-btn"
+              data-testid={`add-cooling-${data.room.id}`}
+              disabled={data.cashCents < BALANCE.site1.coolingUnitCents}
+              onClick={handleAddCooling(data.room.id, BALANCE.site1.coolingUnitCents)}
+              onKeyDown={onActivateKey(handleAddCooling(data.room.id, BALANCE.site1.coolingUnitCents))}
+            >
+              {coolingPurchaseLabel(BALANCE.site1.coolingUnitCents)}
+            </button>
+          )}
+          {/* Zero-UI trio: room.abandon — only shown when it would actually
+              succeed (topology.ts's abandonRoom guard: leased + active),
+              same "only surface a legal action" convention as Reset
+              Breaker/the breaker-upgrade button above. Destructive —
+              two-step confirm, no isStarterRoom carve-out in the domain for
+              this voluntary path (see roomAbandonWarningCopy's comment). */}
+          {data.room.acquisition === 'leased' &&
+            data.room.status === 'active' &&
+            (!confirmingAbandon ? (
+              <button type="button" class="vg-btn" data-testid={`abandon-room-${data.room.id}`} onClick={startAbandon} onKeyDown={onActivateKey(startAbandon)}>
+                Abandon Room
+              </button>
+            ) : (
+              <div role="alertdialog" aria-label="Confirm room abandonment" data-testid={`abandon-room-confirm-${data.room.id}`}>
+                <p>{roomAbandonWarningCopy(data.room)}</p>
+                <button
+                  type="button"
+                  class="vg-btn vg-btn-primary"
+                  data-testid={`abandon-room-confirm-yes-${data.room.id}`}
+                  onClick={confirmAbandon(data.room.id)}
+                  onKeyDown={onActivateKey(confirmAbandon(data.room.id))}
+                >
+                  Confirm Abandon
+                </button>
+                <button
+                  type="button"
+                  class="vg-btn"
+                  data-testid={`abandon-room-cancel-${data.room.id}`}
+                  onClick={cancelAbandon}
+                  onKeyDown={onActivateKey(cancelAbandon)}
+                >
+                  Cancel
+                </button>
+              </div>
+            ))}
+        </div>
+      )}
     <table class="vg-room-table" aria-label="Room entities">
       <thead>
         <tr>
@@ -230,6 +422,29 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
                     Reset Breaker
                   </button>
                 )}
+                {/* Whole-branch review finding A2: surfaces ONLY the next
+                    legal breaker level (topology.ts's strict-progression
+                    guard) — absent entirely once a row is already at L1,
+                    same "surface the next legal step only" convention as
+                    AssetLedger's Buy Hardware section only listing unlocked
+                    tiers. */}
+                {(() => {
+                  const next = nextBreakerUpgrade(row);
+                  if (!next) return null;
+                  const upgrade = handleUpgradeBreaker(row.id, next.level, next.costCents);
+                  return (
+                    <button
+                      type="button"
+                      class="vg-btn"
+                      data-testid={`upgrade-breaker-${row.id}`}
+                      disabled={data.cashCents < next.costCents}
+                      onClick={upgrade}
+                      onKeyDown={onActivateKey(upgrade)}
+                    >
+                      {rowBreakerUpgradeLabel(next.level, next.costCents)}
+                    </button>
+                  );
+                })()}
               </td>
             </tr>
             {slots.map(({ slot, rack, label }) =>
@@ -364,5 +579,6 @@ export function RoomTable({ roomId }: { roomId: RoomId }) {
         ))}
       </tbody>
     </table>
+    </div>
   );
 }

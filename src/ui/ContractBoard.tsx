@@ -18,16 +18,29 @@ import { rackId } from '@core/ids';
 import { selectorBag } from '@core/selectors';
 import { selectOnlineRacksAtSiteByTier, selectOnlineRacksInRoom } from '@core/selectors/assets';
 import { selectAnchorOffer, selectAnchorRenewalEligible, selectAssignmentSuggestion, selectBoardOffers } from '@core/selectors/contracts';
+import { selectCashCents } from '@core/selectors/economy';
 import { selectAllSiteIds } from '@core/selectors/topology';
 import { selectPowerVisible } from '@core/selectors/verdigris';
+import { TICKS_PER_DAY, TICKS_PER_HOUR } from '@core/sim-time';
 import type { GameState } from '@core/types';
 import { buildScene } from '@scene/renderer';
 import { hitTest, toCanvasCoords } from './dnd/canvas-hit-test';
 import { attachDrag } from './dnd/pointer-drag';
-import { contractLabel, durationFmt, offerLabel, rackLabel } from './format';
+import { contractBuyoutLabel, contractLabel, durationFmt, offerLabel, rackLabel } from './format';
 import { onActivateKey } from './keyboardActivation';
 import type { SceneAction } from './RoomTable';
 import { useGameSelector, useGameStore } from './store/GameStore';
+
+// Whole-branch review finding, zero-UI trio: contract.buyout
+// (contracts.ts:1154) — costed at BALANCE.buyout.costMultipleOfDailyRevenue
+// × the contract's own daily revenue (rate × 24h/day), mirrored here purely
+// to SHOW the price before dispatch; the reducer itself computes the real
+// charge independently (this is display-only, never trusted for the actual
+// spend).
+function buyoutCostCents(offer: Pick<Offer, 'ratePerHourCents'>): number {
+  const dailyRevenueCents = offer.ratePerHourCents * (TICKS_PER_DAY / TICKS_PER_HOUR);
+  return Math.round(dailyRevenueCents * BALANCE.buyout.costMultipleOfDailyRevenue);
+}
 
 interface ContractBoardData {
   offers: Offer[];
@@ -62,6 +75,10 @@ interface ContractBoardData {
   // any contract it isn't eligible for — already placed, cancelled, or an
   // anchor — same as that selector's own eligibility gate).
   assignmentSuggestions: Record<ContractId, RackId | null>;
+  // Zero-UI trio: contract.buyout affordability gating — same "the UI is
+  // the only affordability check" pattern as every other purchase control
+  // in this app (economy.ts never checks cash before authorizing a spend).
+  cashCents: number;
 }
 
 function byContractId(a: ActiveContract, b: ActiveContract): number {
@@ -108,6 +125,7 @@ function selectContractBoardData(s: GameState, roomId: RoomId): ContractBoardDat
     anchorDedicatedRackIds,
     renewalEligible,
     assignmentSuggestions,
+    cashCents: selectCashCents(s),
   };
 }
 
@@ -132,6 +150,11 @@ export function ContractBoard({ roomId }: { roomId: RoomId }) {
   const [hoveredOfferId, setHoveredOfferId] = useState<OfferId | null>(null);
   const [selectedRackByContract, setSelectedRackByContract] = useState<Partial<Record<ContractId, RackId>>>({});
   const dragSourceRefs = useRef(new Map<ContractId, HTMLElement>());
+  // contract.buyout's confirm step (destructive — same select-then-confirm/
+  // cancel convention as SettingsPanel's reset). Per-contract, not a single
+  // boolean: unlike RoomTable (one room rendered at a time), this component
+  // renders every active contract at once, so only ONE can be mid-confirm.
+  const [confirmingBuyoutId, setConfirmingBuyoutId] = useState<ContractId | null>(null);
 
   useEffect(() => {
     const cleanups: (() => void)[] = [];
@@ -175,6 +198,27 @@ export function ContractBoard({ roomId }: { roomId: RoomId }) {
 
   const renewAnchor = (contractId: ContractId) => (): void => {
     store.dispatch({ kind: 'anchor.renew', contractId });
+  };
+
+  // Zero-UI trio: contract.buyout — destructive (permanently closes the
+  // contract, costs real cash, and costs reputation — contracts.ts's own
+  // repPointsLost deduction), hence a two-step confirm rather than a
+  // single-click dispatch.
+  const startBuyout = (contractId: ContractId, costCents: number) => (): void => {
+    if (data.cashCents < costCents) return;
+    setConfirmingBuyoutId(contractId);
+  };
+  const cancelBuyout = (): void => {
+    setConfirmingBuyoutId(null);
+  };
+  // Re-checks affordability itself (economy never checks cash before
+  // authorizing a spend, same pattern as every other purchase control in
+  // this app) — a buyout can genuinely push cash negative otherwise, same
+  // risk RoomAcquisitionDialog's Buy/Build guard against.
+  const confirmBuyout = (contractId: ContractId, costCents: number) => (): void => {
+    if (data.cashCents < costCents) return;
+    store.dispatch({ kind: 'contract.buyout', contractId });
+    setConfirmingBuyoutId(null);
   };
 
   return (
@@ -300,6 +344,46 @@ export function ContractBoard({ roomId }: { roomId: RoomId }) {
                     Renew
                   </button>
                 )}
+                {!contract.cancelled &&
+                  (() => {
+                    const costCents = buyoutCostCents(contract.offer);
+                    const canAfford = data.cashCents >= costCents;
+                    return confirmingBuyoutId !== contract.id ? (
+                      <button
+                        type="button"
+                        class="vg-btn"
+                        data-testid={`buyout-${contract.id}`}
+                        disabled={!canAfford}
+                        onClick={startBuyout(contract.id, costCents)}
+                        onKeyDown={onActivateKey(startBuyout(contract.id, costCents))}
+                      >
+                        {contractBuyoutLabel(costCents)}
+                      </button>
+                    ) : (
+                      <div role="alertdialog" aria-label="Confirm contract buyout" data-testid={`buyout-confirm-${contract.id}`}>
+                        <p>Buy out this contract for {contractBuyoutLabel(costCents)}? This closes it immediately and cannot be undone.</p>
+                        <button
+                          type="button"
+                          class="vg-btn vg-btn-primary"
+                          data-testid={`buyout-confirm-yes-${contract.id}`}
+                          disabled={!canAfford}
+                          onClick={confirmBuyout(contract.id, costCents)}
+                          onKeyDown={onActivateKey(confirmBuyout(contract.id, costCents))}
+                        >
+                          Confirm Buy Out
+                        </button>
+                        <button
+                          type="button"
+                          class="vg-btn"
+                          data-testid={`buyout-cancel-${contract.id}`}
+                          onClick={cancelBuyout}
+                          onKeyDown={onActivateKey(cancelBuyout)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    );
+                  })()}
                 {data.onlineRackIds.length > 0 && selectedRack !== null && (
                   <>
                     <select

@@ -63,6 +63,28 @@
 // honesty-rule line this task's brief itself draws) — the residual gap is
 // a policy-reachable-behavior question entangled with a real domain bug,
 // not a tunable. Kept `test.fails` with this updated root-cause note.
+//
+// growth-UI-follow-on UPDATE (coordinator-adjudicated fix-now, ratified —
+// "the row cost is CORRECT and stays; design-mandated; pacing drift is
+// under the ratified as-measured decision"): row.leaseOpen was wired to a
+// real BALANCE.rowFitOutCents ($4,000) capex charge on success — design
+// §3.5.1/BI2's lever list ("rows (fit-out)") always intended this; the
+// constant existed and was tested for its literal value but was never
+// wired to a spend anywhere before now. This is a THIRD additive cost on
+// top of (1)/(2) above, same shape: every row this policy opens (roughly
+// once per 5 racks, BALANCE.rowSlots) now also pays $4k before the rack
+// purchases that follow can resume, pushing the plateau a few more days
+// out. Confirmed via a scratch-instrumented full-length trace (not
+// guessed): fleet size climbs 12->13->14->15 across days 30-33 (previously
+// plateaued ~day 31 per the task-anchor-fix UPDATE above), holds at 15
+// through day 39, then one more row-open + purchase cycle lands day 40,
+// after which it holds flat at 16 through at least day 50. RUN_DAYS bumped
+// 35->45 for margin (same "give the fixed, now-correctly-slower mechanism
+// enough runway to fire" adjustment tier-window-organic-g2-l1.test.ts's own
+// RUN_DAYS 35->45 bump made for the causally-downstream G1->G2 swap) — the
+// exact design-window detector below (day 14-18(+3), `test.fails`) is
+// otherwise unchanged; this is strictly an observation-window extension,
+// not a balance retune (no balance.ts or policy file touched).
 import { describe, expect, test } from 'vitest';
 import { BALANCE } from '@core/balance';
 import { runBotSim, traceForDay } from '../bot-player';
@@ -70,7 +92,7 @@ import { greedyRoiPolicy } from '../greedy-roi-policy';
 import { must } from '../testUtil';
 
 const SATURATION_DAY = 21; // design's day 14-18 window + the brief's own "+3" slack
-const RUN_DAYS = 35; // long enough past SATURATION_DAY to observe the real plateau (~day 30) without paying the full ~40-day runtime cost
+const RUN_DAYS = 45; // growth-UI-follow-on UPDATE: bumped from 35 — the row.leaseOpen capex charge pushed the real plateau to ~day 40 (was ~day 31); 45 gives the same margin-past-plateau tier-window-organic-g2-l1.test.ts's own RUN_DAYS=45 gives its (causally downstream) day-37 swap
 
 describe('saturation-day bound, day 14-18 (+3) (design §8.4/§3.5.1)', () => {
   // Run once, shared by every test below.
@@ -78,7 +100,7 @@ describe('saturation-day bound, day 14-18 (+3) (design §8.4/§3.5.1)', () => {
   const atSaturationDay = must(traceForDay(trace, SATURATION_DAY), `day ${String(SATURATION_DAY)} trace entry`);
   const atEnd = must(traceForDay(trace, RUN_DAYS), `day ${String(RUN_DAYS)} trace entry`);
 
-  test.fails('greedy-ROI fleet growth has plateaued (saturated) by day 21 — FAILS today: the real feed-driven wall (see file header) lands around day 30, ~9 days past the design window, taxed by the anchor-reservation + breaker-trip-recovery costs documented above', () => {
+  test.fails('greedy-ROI fleet growth has plateaued (saturated) by day 21 — FAILS today: the real feed-driven wall (see file header) lands around day 40, ~19 days past the design window, taxed by the anchor-reservation cost plus (growth-UI-follow-on) the now-real row.leaseOpen capex charge documented above', () => {
     expect(atEnd.fleetSize).toBe(atSaturationDay.fleetSize);
   });
 

@@ -220,6 +220,17 @@ export function App() {
   );
 }
 
+// Whole-branch review fix wave (item B.1, AwayReportModal machine-id leak):
+// the report's id-resolution copy (rackLabel/incidentCopy/alertSubjectLabel)
+// needs the exact GameState @core/catchup's buildAwayReport resolved
+// `report` against — bundled together so main.tsx's two call sites (boot's
+// `caughtUpState`, handleVisibilityChange's `next`) can never pass one
+// without the other.
+export interface AwayReportBundle {
+  report: AwayReport;
+  state: GameState;
+}
+
 // Module-level registration slot (whole-branch review fix-wave item): lets
 // main.tsx's handleVisibilityChange surface a tab-return away report into
 // the SAME mounted AppRoot instance, without prop-drilling from outside a
@@ -229,13 +240,13 @@ export function App() {
 // exactly one live registration at a time (there's only ever one AppRoot
 // mounted in production; each remount, e.g. across tests, overwrites the
 // prior registration before deregistering on its own unmount).
-let awayReportSetter: ((report: AwayReport) => void) | null = null;
+let awayReportSetter: ((bundle: AwayReportBundle) => void) | null = null;
 
 // Called by main.tsx's handleVisibilityChange when a >60s tab-return gap
 // produces a report — the modal must show exactly as it does on boot, not
 // only on a full reload. A no-op if no AppRoot is currently mounted.
-export function showAwayReport(report: AwayReport): void {
-  awayReportSetter?.(report);
+export function showAwayReport(bundle: AwayReportBundle): void {
+  awayReportSetter?.(bundle);
 }
 
 // Boot root (task-I3-brief.md): wraps <App/> with the AwayReportModal shown
@@ -245,8 +256,8 @@ export function showAwayReport(report: AwayReport): void {
 // report is a static snapshot of what happened while away. Also shown
 // again later in the same session via showAwayReport() above, when
 // handleVisibilityChange's own >60s catch-up runs on tab-return.
-export function AppRoot({ initialAwayReport }: { initialAwayReport: AwayReport | null }) {
-  const [awayReport, setAwayReport] = useState<AwayReport | null>(initialAwayReport);
+export function AppRoot({ initialAwayReport }: { initialAwayReport: AwayReportBundle | null }) {
+  const [awayReport, setAwayReport] = useState<AwayReportBundle | null>(initialAwayReport);
 
   // useLayoutEffect, not useEffect: registration must be synchronous with
   // mount (flushed before render() returns to boot()'s caller), since
@@ -267,7 +278,8 @@ export function AppRoot({ initialAwayReport }: { initialAwayReport: AwayReport |
       <App />
       {awayReport !== null && (
         <AwayReportModal
-          report={awayReport}
+          report={awayReport.report}
+          awayState={awayReport.state}
           onClose={() => {
             setAwayReport(null);
           }}

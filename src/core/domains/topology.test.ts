@@ -241,7 +241,6 @@ describe('applyAction row.leaseOpen (design §3.5.1)', () => {
       { kind: 'row.leaseOpen', roomId: ROOM_PDX_1_STARTER },
       makeCtx(0),
     );
-    expect(events).toEqual([]);
     const addedRow = Object.values(next.rows).find((row) => !(row.id in FIXTURE_STATE.rows));
     expect(addedRow).toBeDefined();
     expect(addedRow?.energized).toBe(false);
@@ -251,6 +250,18 @@ describe('applyAction row.leaseOpen (design §3.5.1)', () => {
     const addedSlots = Object.values(next.slots).filter((slot) => slot.rowId === addedRow?.id);
     expect(addedSlots).toHaveLength(BALANCE.rowSlots);
     expect(addedSlots.every((slot) => slot.rackId === null)).toBe(true);
+
+    // Fix-now follow-on (whole-branch review adjudication): row.leaseOpen
+    // was wired with zero cash cost even though design §3.5.1/BI2's lever
+    // list intend row opening ("rows (fit-out)") to be a real capex spend —
+    // BALANCE.rowFitOutCents existed and was tested for its literal value
+    // but was never wired to a spend anywhere until now. Same
+    // room.purchase/room.build/verdigris.purchaseTier precedent: the
+    // owning domain's applyAction emits economy.spendRequested itself on
+    // success, refId the newly created row (not the room) — mirrors
+    // row.upgradeBreaker/site.upgradeFeed's own refId convention (the
+    // entity actually being charged for).
+    expect(events).toEqual([{ kind: 'economy.spendRequested', category: 'capex', amountCents: BALANCE.rowFitOutCents, refId: addedRow?.id }]);
   });
 
   test('is rejected when the room has fewer than 2 open floor positions (row + paired cooling unit, §3.5.1)', () => {
@@ -292,12 +303,16 @@ describe('applyAction row.leaseOpen (design §3.5.1)', () => {
   });
 
   test('is rejected when the room does not exist', () => {
-    const { state: next } = topologyRealModule.applyAction(
+    const { state: next, events } = topologyRealModule.applyAction(
       FIXTURE_STATE,
       { kind: 'row.leaseOpen', roomId: roomId('room-does-not-exist') },
       makeCtx(0),
     );
     expect(next).toBe(FIXTURE_STATE);
+    // Fix-now follow-on: no row was created to charge for — a reject path
+    // must never emit the spend, or cash would be deducted for a row that
+    // doesn't exist.
+    expect(events).toEqual([]);
   });
 
   test('is rejected when the room is not active (abandoned/underConstruction)', () => {
@@ -306,12 +321,13 @@ describe('applyAction row.leaseOpen (design §3.5.1)', () => {
       { kind: 'room.abandon', roomId: ROOM_PDX_1_STARTER },
       makeCtx(0),
     );
-    const { state: next } = topologyRealModule.applyAction(
+    const { state: next, events } = topologyRealModule.applyAction(
       abandonedState,
       { kind: 'row.leaseOpen', roomId: ROOM_PDX_1_STARTER },
       makeCtx(0),
     );
     expect(next).toBe(abandonedState);
+    expect(events).toEqual([]);
   });
 });
 

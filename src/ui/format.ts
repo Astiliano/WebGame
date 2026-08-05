@@ -578,3 +578,75 @@ export function partsEtaCopy(qty: number, etaTicks: number): string {
 export function partsStockoutCopy(blockedRepairCount: number): string {
   return `${String(blockedRepairCount)} repair${blockedRepairCount === 1 ? '' : 's'} blocked — parts stockout`;
 }
+
+// --- Row leasing / breaker / feed upgrades / cooling (whole-branch review
+// fix wave, findings A1-A3: row.leaseOpen, row.upgradeBreaker,
+// site.upgradeFeed, cooling.purchase were real+tested at the domain level
+// with zero UI dispatch surface) ---------------------------------------
+
+// "Open Row — $4,000" — topology.ts's row.leaseOpen (fix-now follow-on,
+// whole-branch review adjudication): BALANCE.rowFitOutCents is now wired to
+// a real economy.spendRequested capex charge on success, matching design
+// §3.5.1/BI2's lever list intent ("rows (fit-out)" as a real capex line).
+// Still also needs crew time to energize (workforce.ts's electricalFitOut
+// job, dispatched alongside — see RoomTable's handleOpenRow) — that part
+// carries no separate $ line (every WorkOrderPayload kind besides
+// repair/crossSiteMove folds labor into staff time, per workforce.ts's own
+// baseCostCentsFor comment), so only the one real cash price is shown here.
+export function openRowCopy(costCents: number): string {
+  return `Open Row — ${moneyFmt(costCents, { decimals: false })}`;
+}
+
+// "Upgrade Breaker to G2 — $10,000" — topology.ts's row.upgradeBreaker only
+// ever accepts the single next legal level (strict progression, domain-
+// enforced); callers compute that one legal next level and pass it here,
+// never a menu of both.
+export function rowBreakerUpgradeLabel(level: 'g2' | 'l1', costCents: number): string {
+  return `Upgrade Breaker to ${level.toUpperCase()} — ${moneyFmt(costCents, { decimals: false })}`;
+}
+
+// "Upgrade Site Feed +10MW — $25,000" — site.upgradeFeed's escalating-price
+// 1st/2nd upgrade; callers pass BALANCE.site1.feedUpgrade1/2's own addMW/
+// costCents pair (selectFeedUpgradeState resolves which one is next).
+export function siteFeedUpgradeLabel(addMW: number, costCents: number): string {
+  return `Upgrade Site Feed +${String(addMW)}MW — ${moneyFmt(costCents, { decimals: false })}`;
+}
+
+// "Add Cooling — $12,000" — assets.ts's cooling.purchase, BALANCE.site1.
+// coolingUnitCents.
+export function coolingPurchaseLabel(costCents: number): string {
+  return `Add Cooling — ${moneyFmt(costCents, { decimals: false })}`;
+}
+
+// room.abandon's confirm-step warning (destructive, task-B6.0/whole-branch
+// review's zero-UI trio) — topology.ts's abandonRoom has no isStarterRoom
+// carve-out for the VOLUNTARY action (only the forced 21-day-negative-cash
+// path is starter-room-exempt, economy.ts), so a player genuinely CAN
+// abandon their starter room; this copy calls that out explicitly rather
+// than silently allowing it to read like any other room.
+export function roomAbandonWarningCopy(room: Pick<Room, 'isStarterRoom'>): string {
+  return room.isStarterRoom
+    ? 'This is your starter room. Abandoning it strands any equipment inside and cannot be undone. Are you sure?'
+    : 'Abandoning this room strands any equipment inside and cannot be undone. Are you sure?';
+}
+
+// --- Contract buyout / manual contractor assignment (whole-branch review
+// fix wave, zero-UI trio) ------------------------------------------------
+
+// "Buy Out — $1,296.00 (3x daily revenue)" — contracts.ts's contract.buyout,
+// costed at BALANCE.buyout.costMultipleOfDailyRevenue × the contract's own
+// daily revenue (rate × 24h). Cents-precise (not whole-dollar rounded) since
+// a contract's hourly rate can land on an odd cent value.
+export function contractBuyoutLabel(costCents: number): string {
+  return `Buy Out — ${moneyFmt(costCents)} (${String(BALANCE.buyout.costMultipleOfDailyRevenue)}x daily revenue)`;
+}
+
+// "Assign Contractor — $160.00 (2x cost)" — workforce.ts's job.
+// assignContractor; only 'repair' jobs carry a real cash cost
+// (baseCostCentsFor), so most jobs read as free-to-convert (crew still
+// costs staff-time, just no separate cash line) rather than a fabricated
+// $0.00.
+export function assignContractorLabel(costCents: number): string {
+  if (costCents === 0) return 'Assign Contractor — no direct cost';
+  return `Assign Contractor — ${moneyFmt(costCents)} (${String(BALANCE.contractor.costMultiplier)}x cost)`;
+}

@@ -12,12 +12,12 @@ import {
 import { contractsRealisticState } from '@core/domains/__fixtures__/contracts.realistic';
 import { powerRealisticFixture } from '@core/domains/__fixtures__/power.realistic';
 import { realisticTopologyFixture, ROOM_PDX_1_STARTER, ROW_PDX_1_1, ROW_PDX_1_2, SITE_PDX_1 } from '@core/domains/__fixtures__/topology.realistic';
-import { buildId, contractId, incidentId, jobId, offerId, rackId, roomId, slotId, staffId } from '@core/ids';
+import { buildId, contractId, incidentId, jobId, offerId, rackId, roomId, rowId, slotId, staffId } from '@core/ids';
 import type { Action, GameState } from '@core/types';
 import type { ActiveContract } from '@core/domains/contracts';
 import type { Build } from '@core/domains/construction';
 import type { Rack } from '@core/domains/assets';
-import type { Room } from '@core/domains/topology';
+import type { Room, Row } from '@core/domains/topology';
 import type { Incident } from '@core/domains/incidents';
 import { initialIncidentsState } from '@core/domains/incidents';
 import type { StaffMember, WorkOrder } from '@core/domains/workforce';
@@ -277,6 +277,233 @@ describe('RoomTable', () => {
     expect(screen.getByTestId(`table-rack-${RACK_AC1_1}`).textContent).toContain('100.0%');
     expect(screen.getByTestId(`table-rack-${RACK_AC1_1}`).textContent).not.toContain('99.99999061018525');
     expect(screen.getByTestId(`table-cooling-${COOLING_UNIT_2}`).textContent).toContain('84.3%');
+  });
+});
+
+// Whole-branch review fix wave (findings A1-A3, zero-UI trio): row.leaseOpen,
+// row.upgradeBreaker, cooling.purchase, and room.abandon were all real +
+// fully tested at the domain level with zero UI dispatch surface —
+// row.leaseOpen's absence permanently capped every save at 5 rack slots.
+describe('RoomTable — row leasing / breaker upgrade / cooling / abandon (whole-branch review fix wave)', () => {
+  // realisticTopologyFixture's starter room: floorPositions 10, 3 rows ->
+  // openFloorPositions = 10 - 2*3 = 4 (>= 2, so Open Row starts enabled).
+  // buildTestState()'s default economy stub seeds cashCents at
+  // BALANCE.startingCashCents ($45,000) — enough for cooling ($12k) and a
+  // G2 breaker upgrade ($10k) without any economy fixture override.
+  it('Open Row shows the real BALANCE.rowFitOutCents price, dispatches row.leaseOpen then job.enqueue electricalFitOut for the newly created row (and actually charges cash), via click AND keyboard', () => {
+    const store = createStore(stateWithRoom());
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+    const cashBefore = store.getState().economy.cashCents;
+
+    const button = screen.getByTestId(`open-row-${ROOM_PDX_1_STARTER}`);
+    expect(button.textContent).toBe('Open Row — $4,000');
+    expect(button.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(button);
+
+    // Deterministic id (topology.ts's nextRowId scheme): the starter room
+    // already has 3 rows, so the 4th is `${roomId}-row-4`.
+    const newRowId = rowId(`${ROOM_PDX_1_STARTER}-row-4`);
+    expect(dispatchSpy).toHaveBeenNthCalledWith(1, { kind: 'row.leaseOpen', roomId: ROOM_PDX_1_STARTER });
+    expect(dispatchSpy).toHaveBeenNthCalledWith(2, {
+      kind: 'job.enqueue',
+      siteId: SITE_PDX_1,
+      payload: { kind: 'electricalFitOut', rowId: newRowId },
+      priorityBand: 1,
+    });
+    expect(store.getState().topology.rows[newRowId]).toBeTruthy();
+    // Fix-now follow-on: row.leaseOpen now emits a real capex spend — the
+    // full dispatch->settle pipeline (not just the isolated domain
+    // reducer) actually deducts BALANCE.rowFitOutCents from cash.
+    expect(store.getState().economy.cashCents).toBe(cashBefore - BALANCE.rowFitOutCents);
+
+    dispatchSpy.mockClear();
+    // Second row already created by the click above — re-render fresh to
+    // isolate the keyboard assertion against its own before/after diff.
+    const store2 = createStore(stateWithRoom());
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy2 = vi.spyOn(store2, 'dispatch');
+    const button2 = screen.getAllByTestId(`open-row-${ROOM_PDX_1_STARTER}`).at(-1);
+    if (!button2) throw new Error('open-row button not found');
+    button2.focus();
+    fireEvent.keyDown(button2, { key: 'Enter' });
+    expect(dispatchSpy2).toHaveBeenNthCalledWith(1, { kind: 'row.leaseOpen', roomId: ROOM_PDX_1_STARTER });
+    expect(dispatchSpy2).toHaveBeenNthCalledWith(2, {
+      kind: 'job.enqueue',
+      siteId: SITE_PDX_1,
+      payload: { kind: 'electricalFitOut', rowId: newRowId },
+      priorityBand: 1,
+    });
+  });
+
+  it('disables Open Row when the room has fewer than 2 open floor positions', () => {
+    const tightRoomId = roomId('room-tight-floor');
+    const tightRoom: Room = {
+      id: tightRoomId,
+      siteId: SITE_PDX_1,
+      acquisition: 'leased',
+      leasePerDayCents: 15_000,
+      floorPositions: 3, // 1 row already open -> 3 - 2*1 = 1 open position, below the row.leaseOpen >= 2 floor
+      status: 'active',
+      openedAtTick: 0,
+      isStarterRoom: false,
+      facilityFeedCapacityMW: 6,
+    };
+    const tightRow: Row = { id: rowId('row-tight-1'), roomId: tightRoomId, floorPosition: 1, breakerLimitMW: 13, breakerUpgrade: 'none', energized: true };
+    createStore(
+      buildTestState({
+        topology: { ...realisticTopologyFixture, rooms: { ...realisticTopologyFixture.rooms, [tightRoomId]: tightRoom }, rows: { ...realisticTopologyFixture.rows, [tightRow.id]: tightRow } },
+      }),
+    );
+    render(<RoomTable roomId={tightRoomId} />);
+
+    expect(screen.getByTestId(`open-row-${tightRoomId}`).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('disables Open Row when cash is short of BALANCE.rowFitOutCents, and a click/keypress does not dispatch', () => {
+    const store = createStore(buildTestState({ topology: realisticTopologyFixture, economy: { ...(buildTestState().economy), cashCents: 0 } }));
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    const button = screen.getByTestId(`open-row-${ROOM_PDX_1_STARTER}`);
+    expect(button.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(button);
+    button.focus();
+    fireEvent.keyDown(button, { key: 'Enter' });
+    expect(dispatchSpy).not.toHaveBeenCalled();
+  });
+
+  it('shows the next legal breaker upgrade (G2 first) with its real price, dispatches row.upgradeBreaker via click AND keyboard', () => {
+    // NOT expectKeyboardDispatchesExactAction here: unlike repair/maintain/
+    // reset, dispatching row.upgradeBreaker actually mutates the target
+    // row's breakerUpgrade — a second activation of the SAME button (now
+    // re-rendered against the post-dispatch state) legitimately targets the
+    // NEXT legal level (l1), not a repeat of g2. Each activation mode gets
+    // its own fresh store/render so it observes the button in its true
+    // starting ('none' -> g2 next) state.
+    const clickStore = createStore(stateWithRoom());
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    const clickDispatchSpy = vi.spyOn(clickStore, 'dispatch');
+    const clickButton = screen.getByTestId(`upgrade-breaker-${ROW_PDX_1_1}`);
+    expect(clickButton.textContent).toBe('Upgrade Breaker to G2 — $10,000');
+    expect(clickButton.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(clickButton);
+    expect(clickDispatchSpy).toHaveBeenCalledWith({ kind: 'row.upgradeBreaker', rowId: ROW_PDX_1_1, level: 'g2' });
+
+    for (const key of ['Enter', ' ']) {
+      const kbStore = createStore(stateWithRoom());
+      render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+      const kbDispatchSpy = vi.spyOn(kbStore, 'dispatch');
+      const kbButtons = screen.getAllByTestId(`upgrade-breaker-${ROW_PDX_1_1}`);
+      const kbButton = kbButtons.at(-1);
+      if (!kbButton) throw new Error('upgrade-breaker button not found');
+      kbButton.focus();
+      fireEvent.keyDown(kbButton, { key });
+      expect(kbDispatchSpy).toHaveBeenCalledWith({ kind: 'row.upgradeBreaker', rowId: ROW_PDX_1_1, level: 'g2' });
+    }
+  });
+
+  it('shows the L1 upgrade (not G2 again) once a row is already at G2, and hides the control entirely once at L1', () => {
+    const g2RowId = rowId('row-already-g2');
+    const g2Row: Row = { id: g2RowId, roomId: ROOM_PDX_1_STARTER, floorPosition: 9, breakerLimitMW: 20, breakerUpgrade: 'g2', energized: true };
+    const l1RowId = rowId('row-already-l1');
+    const l1Row: Row = { id: l1RowId, roomId: ROOM_PDX_1_STARTER, floorPosition: 10, breakerLimitMW: 30, breakerUpgrade: 'l1', energized: true };
+    createStore(
+      buildTestState({
+        topology: {
+          ...realisticTopologyFixture,
+          rows: { ...realisticTopologyFixture.rows, [g2RowId]: g2Row, [l1RowId]: l1Row },
+        },
+      }),
+    );
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+
+    expect(screen.getByTestId(`upgrade-breaker-${g2RowId}`).textContent).toBe('Upgrade Breaker to L1 — $15,000');
+    expect(screen.queryByTestId(`upgrade-breaker-${l1RowId}`)).toBeNull();
+  });
+
+  it('disables the breaker upgrade button when cash is short, and a click/keypress does not dispatch', () => {
+    const store = createStore(buildTestState({ topology: realisticTopologyFixture, economy: { ...(buildTestState().economy), cashCents: 0 } }));
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    const button = screen.getByTestId(`upgrade-breaker-${ROW_PDX_1_1}`);
+    expect(button.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(button);
+    button.focus();
+    fireEvent.keyDown(button, { key: 'Enter' });
+    expect(dispatchSpy).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'row.upgradeBreaker' }));
+  });
+
+  it('Add Cooling shows the real price and dispatches cooling.purchase for the room via click AND keyboard', () => {
+    const store = createStore(stateWithRoom());
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    const button = screen.getByTestId(`add-cooling-${ROOM_PDX_1_STARTER}`);
+    expect(button.textContent).toBe('Add Cooling — $12,000');
+
+    expectKeyboardDispatchesExactAction(button, dispatchSpy, { kind: 'cooling.purchase', roomId: ROOM_PDX_1_STARTER });
+
+    dispatchSpy.mockClear();
+    fireEvent.click(button);
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'cooling.purchase', roomId: ROOM_PDX_1_STARTER });
+  });
+
+  it('disables Add Cooling when cash is short', () => {
+    createStore(buildTestState({ topology: realisticTopologyFixture, economy: { ...(buildTestState().economy), cashCents: 0 } }));
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    expect(screen.getByTestId(`add-cooling-${ROOM_PDX_1_STARTER}`).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('Abandon Room requires an explicit confirm step, warns explicitly about the starter room, and dispatches room.abandon only on Confirm', () => {
+    const store = createStore(stateWithRoom());
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    fireEvent.click(screen.getByTestId(`abandon-room-${ROOM_PDX_1_STARTER}`));
+
+    const dialog = screen.getByRole('alertdialog', { name: 'Confirm room abandonment' });
+    expect(dialog.textContent).toMatch(/starter room/i); // realisticTopologyFixture's starter room is isStarterRoom: true
+    expect(dispatchSpy).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId(`abandon-room-confirm-yes-${ROOM_PDX_1_STARTER}`));
+    expect(dispatchSpy).toHaveBeenCalledWith({ kind: 'room.abandon', roomId: ROOM_PDX_1_STARTER });
+    expect(store.getState().topology.rooms[ROOM_PDX_1_STARTER]?.status).toBe('abandoned');
+  });
+
+  it('Abandon Room Cancel closes the confirm step without dispatching', () => {
+    const store = createStore(stateWithRoom());
+    render(<RoomTable roomId={ROOM_PDX_1_STARTER} />);
+    const dispatchSpy = vi.spyOn(store, 'dispatch');
+
+    fireEvent.click(screen.getByTestId(`abandon-room-${ROOM_PDX_1_STARTER}`));
+    fireEvent.click(screen.getByTestId(`abandon-room-cancel-${ROOM_PDX_1_STARTER}`));
+
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(dispatchSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not show Abandon Room for a purchased (non-leased) room', () => {
+    const purchasedRoomId = roomId('room-purchased-no-abandon');
+    const purchasedRoom: Room = {
+      id: purchasedRoomId,
+      siteId: SITE_PDX_1,
+      acquisition: 'purchased',
+      leasePerDayCents: 0,
+      floorPositions: 10,
+      status: 'active',
+      openedAtTick: 0,
+      isStarterRoom: false,
+      facilityFeedCapacityMW: 6,
+    };
+    createStore(
+      buildTestState({ topology: { ...realisticTopologyFixture, rooms: { ...realisticTopologyFixture.rooms, [purchasedRoomId]: purchasedRoom } } }),
+    );
+    render(<RoomTable roomId={purchasedRoomId} />);
+
+    expect(screen.queryByTestId(`abandon-room-${purchasedRoomId}`)).toBeNull();
   });
 });
 
