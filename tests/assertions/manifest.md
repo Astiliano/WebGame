@@ -21,7 +21,7 @@ file, per task-I5-brief.md's "files exist, `describe.todo` with gate reason").
 | lease-and-abandon nets worse (habitual speculative lease/abandon vs. planning, §5.3) | ✅ | `lease-and-abandon-nets-worse.test.ts` |
 | packing-band: complementary-peak packing density under one row breaker's fixed MW capacity (re-scoped by orchestrator ruling from the original "3–10× revenue-per-MW" framing — see Finding 2) | ✅ real, positive, reproducible effect (~1.06×, measured on live G1 board offers) — Beta BI2 re-assessed with the new 3-archetype board (training added), still ~1.10×, see Finding 7 | `packing-band.test.ts` |
 | packing-band 3–10× (naive vs. pattern-aware placement revenue-per-MW, original §2 framing) | ⛔ still gated (Beta BI2 re-checked, RATIFYING Finding 2 again — see Finding 7): Beta's real training archetype (60-tick sawtooth, `BALANCE.patterns.training`) gives genuinely different phase-shape diversity, but the ratio is still ~1.10×, not 3-10× — same root cause as Finding 2 (same-tier offers have identical revenue-per-MW by formula construction, so the gain can only come from admitted nominal MW, never a higher-value mix). | *(folded into `packing-band.test.ts`'s file-header note — no separate stub; see Findings 2 and 7)* |
-| no-beat-gap >5–6 days, day 0–22 (§2) | ✅ un-gated (Beta BI2), scoped to day 0–22 per this task's brief (Fleet Command/second-site/L1 beats stay out of Beta 1.0 scope, global-constraints.md) — **one real violation, see Finding 6**: the day-5→day-13 gap is 8 days (`test.fails`), every other consecutive beat gap in the window is within the 5–6-day bound (real, unwrapped). | `no-beat-gap-5-6-days.test.ts` |
+| no-beat-gap >5–6 days, day 0–22 (§2) | ✅ un-gated (Beta BI2), scoped to day 0–22 per this task's brief (Fleet Command/second-site/L1 beats stay out of Beta 1.0 scope, global-constraints.md) — **two real violations, see Finding 6 and Finding 9**: the day-5→day-13 gap is 8 days and the day-15→day-22 gap is 7 days (both `test.fails`), every other consecutive beat gap in the window is within the 5–6-day bound (real, unwrapped). | `no-beat-gap-5-6-days.test.ts` |
 | tier-window-organic G1→G2 (§8.4 round-8) | ✅ un-gated (Beta BI2) — mechanism is now genuinely reachable (a real densification swap fires, unwrapped test) — **window target still fails, see Finding 5**: swap observed ~day 33 vs. the day 19–22 target, `test.fails`. G2/L1 are purchasable from game start in Beta (`new-game.ts` seeds `unlockedTiers: ALL_HARDWARE_TIERS`), so the alpha-era "no unlock path" blocker no longer applies at all — the remaining gap is purely the same capital-accumulation-pacing finding saturation-day-bound.test.ts documents (the swap is causally downstream of the feed wall). | `tier-window-organic-g2-l1.test.ts` |
 | total-to-Fleet-Command (day 31 greedy-ROI / day 33 fixed-queue target) | ⛔ still gated: Fleet Command's prerequisites (second site + first fiber link) need multi-site, explicitly out of Beta 1.0 scope (global-constraints.md: "multi-site/map/geography ... Fleet Command" stay 1.0-only) — not attempted this round, out of BI2's authorized scope. | `total-to-fleet-command.test.ts` |
 | anchor-beat window (3★ rep crossed day 12–15, anchor signed within a 3-day board lag) | ✅ un-gated (Beta BI2) — the mechanism is real: `anchor.sign` is genuinely dispatched by the policy once the board surfaces a real `anchor: true` offer (Beta B4.2's `updateAnchorOfferForSite`), no longer a scripted `apply()` bypass — **both exact-day targets still fail, see Finding 6**: 3★ crosses ~day 8 (early), signs ~day 22 (late relative to the day-8 crossing); both `test.fails`, mechanism-reachability itself asserted for real. | `anchor-beat-window.test.ts` |
@@ -342,3 +342,45 @@ immutable-`Rack.tier`/append-only-`Placement.rackId` structural gap (see
 manifest row above), there is currently NO path — using only the
 already-implemented action set — for a signed anchor's bonus step to ever
 advance past its signing tier.
+
+## Finding 9 (Beta final-review items 5/6 fix wave, 2026-08-05 — a new no-beat-gap violation, same pacing regime as Finding 6)
+
+While implementing the Beta final-review's items 5 and 6 (`docs/superpowers/
+reviews/beta-final-review.md` §E5, §C), item 6's `BALANCE.board.
+maxLiveNonAnchorOffersPerSite` cap initially crowded out hashed-offer
+variety (root cause: `guaranteedFillableOffer` was unconditional AND
+counted toward the same cap it was exempt from gating, and its own TTL —
+6 refresh cycles — is comparable to the cap itself, so it perpetually
+consumed most of the cap budget), breaking 3 balance-sim assertions with
+real bot policies (`day0-11-cash-floor.test.ts`, `saturation-day-bound.
+test.ts`, `packing-band.test.ts` ×2). Fixed per an orchestrator decision:
+`guaranteedFillableOffer` now generates only when no live offer (hashed or
+guaranteed) already satisfies the same trivially-fillable shape it exists
+to guarantee — the cap still counts it, so the reviewed steady-state math
+(≤ cap + 1) still holds, just without the guaranteed offer perpetually
+starving hashed variety.
+
+The 3 broken assertions recovered cleanly with no changes to their own
+bounds. A 4th, previously-unaffected assertion surfaced a genuinely NEW
+gap as a side effect of the recovery: `no-beat-gap-5-6-days.test.ts`'s
+`fixed-queue` trace now lands a real purchase at day 22 (it never did
+before — confirmed via a baseline diff against the pre-fix-wave commit,
+which shows the beat sequence topping out at day 15 within the 22-day
+test window, no day-22 beat to even measure a gap against). The day-15→
+day-22 gap is 7 days, one over the 5-6-day bound. Root cause: past day 15,
+`fixed-queue-policy.ts`'s own comment documents its purchases as organic/
+capacity-driven, explicitly outside design §2's scripted exact-day table —
+the recovered offer variety let this policy's cash trajectory finally
+afford a real purchase within the 22-day window for the first time, a
+positive economic-recovery side effect landing 1 day outside a bound
+calibrated against the pre-recovery baseline.
+
+**Disposition (owner-ratified, same regime as Finding 6)**: per
+`docs/superpowers/plans/2026-08-04-hyperscale-beta.md`'s Task BI3
+owner-ratified ship decision 1 ("Pacing windows ship as-measured,
+documented... the live `test.fails` detectors in `tests/balance-sim` keep
+every window measured; closing them is a design-table revision scheduled
+for 1.0's balance work"), this new gap joins the same disposition as
+Finding 6's day-5→day-13 gap: kept `test.fails` in `no-beat-gap-5-6-
+days.test.ts` (now two detectors, one per gap), bound UNCHANGED, policy
+UNCHANGED — measured and documented, not closed.
