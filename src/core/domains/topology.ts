@@ -332,7 +332,7 @@ export const topologyRealModule: DomainModule<TopologyState> = {
   // The trial/schedule concept doesn't exist for topology — rooms/rows
   // change only via actions and the events consumed above, never a
   // self-scheduled sim-clock jump.
-  nextScheduledEventTick: () => null,
+  nextScheduledEventTick: () => null, // task-BI0: (state, now) contract widened; unused params, always null
 
   advanceContinuous: (state) => state,
 };

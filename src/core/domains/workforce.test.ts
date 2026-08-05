@@ -1349,13 +1349,13 @@ describe('nextScheduledEventTick / advanceContinuous — ABSOLUTE dueAtTick (con
       dueAtTick: 500,
     });
     const state: WorkforceState = { staff: { [staffMember.id]: staffMember }, queue: [soon, later], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
-    expect(workforceRealModule.nextScheduledEventTick(state)).toBe(10);
+    expect(workforceRealModule.nextScheduledEventTick(state, 0)).toBe(10);
   });
 
   test('nextScheduledEventTick ignores jobs with no dueAtTick yet (unclaimed/blocked)', () => {
     const unclaimed = makeOrder({ id: jobId('job-1'), payload: { kind: 'maintenance', targetAssetId: rackId('r1') } });
     const state: WorkforceState = { staff: {}, queue: [unclaimed], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
-    expect(workforceRealModule.nextScheduledEventTick(state)).toBeNull();
+    expect(workforceRealModule.nextScheduledEventTick(state, 0)).toBeNull();
   });
 
   test('advanceContinuous progresses claimed jobs by exactly the elapsed ticks (no events) and refreshes dueAtTick', () => {
@@ -1755,7 +1755,7 @@ describe('nextScheduledEventTick surfaces an unclaimed job\'s escalation deadlin
       parts: {},
       partsOrdersInFlight: {},
     };
-    expect(workforceRealModule.nextScheduledEventTick(state)).toBe(100 + BALANCE.contractorAutoEscalateAfterTicks + 2);
+    expect(workforceRealModule.nextScheduledEventTick(state, 0)).toBe(100 + BALANCE.contractorAutoEscalateAfterTicks + 2);
   });
 
   test('the reported tick is exactly where autoEscalateContractorStep\'s own strict condition first fires', () => {
@@ -1774,7 +1774,7 @@ describe('nextScheduledEventTick surfaces an unclaimed job\'s escalation deadlin
       parts: {},
       partsOrdersInFlight: {},
     };
-    const dueTick = workforceRealModule.nextScheduledEventTick(state);
+    const dueTick = workforceRealModule.nextScheduledEventTick(state, 0);
     if (dueTick === null) throw new Error('expected a scheduled escalation deadline');
     const fireTick = dueTick - 1; // catchUp()'s own convention: ctx.tick = dueTick - 1 is the firing call
 
@@ -1790,7 +1790,10 @@ describe('nextScheduledEventTick surfaces an unclaimed job\'s escalation deadlin
   test('no escalation candidate once the toggle is disabled, claimed, or already contractor', () => {
     const disabled = makeOrder({ id: jobId('job-1'), payload: { kind: 'repair', targetAssetId: rackId('r1'), costCents: 80_000 }, spendRequestedAtTick: 0 });
     expect(
-      workforceRealModule.nextScheduledEventTick({ staff: {}, queue: [disabled], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} }),
+      workforceRealModule.nextScheduledEventTick(
+        { staff: {}, queue: [disabled], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} },
+        0,
+      ),
     ).toBeNull();
 
     const claimed = makeOrder({
@@ -1800,15 +1803,18 @@ describe('nextScheduledEventTick surfaces an unclaimed job\'s escalation deadlin
       spendRequestedAtTick: 0,
     });
     expect(
-      workforceRealModule.nextScheduledEventTick({
-        staff: {},
-        queue: [claimed],
-        history: {},
-        blueprints: [],
-        contractorAutoEscalate: { ...ALL_FALSE_AUTO_ESCALATE, repairs: true },
-      parts: {},
-      partsOrdersInFlight: {},
-      }),
+      workforceRealModule.nextScheduledEventTick(
+        {
+          staff: {},
+          queue: [claimed],
+          history: {},
+          blueprints: [],
+          contractorAutoEscalate: { ...ALL_FALSE_AUTO_ESCALATE, repairs: true },
+          parts: {},
+          partsOrdersInFlight: {},
+        },
+        0,
+      ),
     ).toBeNull();
 
     const alreadyContractor = makeOrder({
@@ -1818,15 +1824,18 @@ describe('nextScheduledEventTick surfaces an unclaimed job\'s escalation deadlin
       spendRequestedAtTick: 0,
     });
     expect(
-      workforceRealModule.nextScheduledEventTick({
-        staff: {},
-        queue: [alreadyContractor],
-        history: {},
-        blueprints: [],
-        contractorAutoEscalate: { ...ALL_FALSE_AUTO_ESCALATE, repairs: true },
-      parts: {},
-      partsOrdersInFlight: {},
-      }),
+      workforceRealModule.nextScheduledEventTick(
+        {
+          staff: {},
+          queue: [alreadyContractor],
+          history: {},
+          blueprints: [],
+          contractorAutoEscalate: { ...ALL_FALSE_AUTO_ESCALATE, repairs: true },
+          parts: {},
+          partsOrdersInFlight: {},
+        },
+        0,
+      ),
     ).toBeNull();
   });
 
@@ -1846,7 +1855,7 @@ describe('nextScheduledEventTick surfaces an unclaimed job\'s escalation deadlin
       parts: {},
       partsOrdersInFlight: {},
     };
-    expect(workforceRealModule.nextScheduledEventTick(state)).toBeNull();
+    expect(workforceRealModule.nextScheduledEventTick(state, 0)).toBeNull();
   });
 });
 
@@ -2351,11 +2360,11 @@ describe('freight arrivals (task-B3.4-brief.md, §4.4)', () => {
 
   test('nextScheduledEventTick surfaces a pending arrival as arrivesAtTick + 1 (standard dueAtTick-style convention, NOT the strict-inequality "+2" auto-escalation case)', () => {
     const state = makeState({ parts: { [SITE]: depot({ stock: 0, pending: [{ qty: 5, arrivesAtTick: 500 }] }) } });
-    expect(workforceRealModule.nextScheduledEventTick(state)).toBe(501);
+    expect(workforceRealModule.nextScheduledEventTick(state, 0)).toBe(501);
   });
 
   test('a fresh state with no pending arrivals reports null (unless something else is scheduled)', () => {
-    expect(workforceRealModule.nextScheduledEventTick(makeState())).toBeNull();
+    expect(workforceRealModule.nextScheduledEventTick(makeState(), 0)).toBeNull();
   });
 
   test('real catchUp() across an arrival: stock increases by qty exactly once arrivesAtTick is reached, pending clears, via the discrete-event jump loop', () => {

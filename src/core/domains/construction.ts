@@ -195,10 +195,14 @@ function applyEventImpl(state: ConstructionState, event: DomainEvent): { state: 
   return { state: { ...state, builds: { ...state.builds, [build.id]: updated } }, events: [] };
 }
 
-function nextScheduledEventTickImpl(state: ConstructionState): number | null {
+// task-BI0: `now` widening — dueAtTick is filtered to `> now` before folding
+// into `min`, so a stale (already-elapsed) build's dueAtTick can never mask
+// another still-pending build's (domain-module.ts's nextScheduledEventTick
+// doc).
+function nextScheduledEventTickImpl(state: ConstructionState, now: number): number | null {
   let min: number | null = null;
   for (const build of Object.values(state.builds)) {
-    if (build.status !== 'inProgress' || build.dueAtTick === null) continue;
+    if (build.status !== 'inProgress' || build.dueAtTick === null || build.dueAtTick <= now) continue;
     if (min === null || build.dueAtTick < min) min = build.dueAtTick;
   }
   return min;

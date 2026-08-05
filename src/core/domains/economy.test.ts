@@ -969,7 +969,7 @@ describe('nextScheduledEventTick', () => {
   // skipped (economy.ts's file-header note 5).
   test('with no negative-cash streak, returns the next month boundary derived from plHistory.length, plus 1', () => {
     const state = initialEconomyState(); // plHistory has 1 (open) entry
-    expect(economyRealModule.nextScheduledEventTick(state)).toBe(TICKS_PER_MONTH + 1);
+    expect(economyRealModule.nextScheduledEventTick(state, 0)).toBe(TICKS_PER_MONTH + 1);
   });
 
   test('after N closed months, returns (N+1) * TICKS_PER_MONTH, plus 1', () => {
@@ -990,11 +990,11 @@ describe('nextScheduledEventTick', () => {
       ...initialEconomyState(),
       plHistory: [zeroedMonth(0), zeroedMonth(1), zeroedMonth(2)],
     };
-    expect(economyRealModule.nextScheduledEventTick(state)).toBe(3 * TICKS_PER_MONTH + 1);
+    expect(economyRealModule.nextScheduledEventTick(state, 0)).toBe(3 * TICKS_PER_MONTH + 1);
   });
 
   test('a near-term negative-cash deadline wins over a distant month boundary, plus 1', () => {
     const state: EconomyState = { ...initialEconomyState(), negativeCashSinceTick: 1000 };
-    expect(economyRealModule.nextScheduledEventTick(state)).toBe(1000 + BALANCE.abandonment.negativeCashSeconds + 1);
+    expect(economyRealModule.nextScheduledEventTick(state, 0)).toBe(1000 + BALANCE.abandonment.negativeCashSeconds + 1);
   });
 });

@@ -896,17 +896,21 @@ export const assetsRealModule: DomainModule<AssetsState> = {
     }
   },
 
-  nextScheduledEventTick(state) {
+  // task-BI0: `now` widening — each candidate below is filtered to `> now`
+  // before folding into `min`, so a stale (already-elapsed) warnAtTick/
+  // dueTick/launch.atTick can never mask a still-live one of this domain's
+  // OTHER candidates (see domain-module.ts's nextScheduledEventTick doc).
+  nextScheduledEventTick(state, now) {
     let min: number | null = null;
     for (const rack of Object.values(state.racks)) {
       if (!rack.scheduledFailure) continue;
-      min = minOrNull(min, rack.scheduledFailure.warnAtTick);
-      min = minOrNull(min, rack.scheduledFailure.dueTick);
+      if (rack.scheduledFailure.warnAtTick > now) min = minOrNull(min, rack.scheduledFailure.warnAtTick);
+      if (rack.scheduledFailure.dueTick > now) min = minOrNull(min, rack.scheduledFailure.dueTick);
     }
     for (const unit of Object.values(state.coolingUnits)) {
       if (!unit.scheduledFailure) continue;
-      min = minOrNull(min, unit.scheduledFailure.warnAtTick);
-      min = minOrNull(min, unit.scheduledFailure.dueTick);
+      if (unit.scheduledFailure.warnAtTick > now) min = minOrNull(min, unit.scheduledFailure.warnAtTick);
+      if (unit.scheduledFailure.dueTick > now) min = minOrNull(min, unit.scheduledFailure.dueTick);
     }
     // Beta B1.1 (§3.6): unlike scheduledFailure's warnAtTick/dueTick above
     // (never adjusted — their own warnLeadTicks window is always well
@@ -925,7 +929,8 @@ export const assetsRealModule: DomainModule<AssetsState> = {
     // lands exactly on atTick.
     for (const launch of BALANCE.generations.launches) {
       if (state.generationLaunches.fired.includes(launch.tier)) continue;
-      min = minOrNull(min, launch.atTick + 1);
+      const candidate = launch.atTick + 1;
+      if (candidate > now) min = minOrNull(min, candidate);
     }
     return min;
   },

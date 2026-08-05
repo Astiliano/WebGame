@@ -587,27 +587,37 @@ export const economyRealModule: DomainModule<EconomyState> = {
   // Derivable candidates only (see file header note 3 / this file's
   // day-boundary discussion): the negative-cash abandonment deadline
   // (directly stored) and the next month boundary (derived from
-  // plHistory.length — see note 1). No day-boundary candidate: EconomyState
-  // has no stored "last processed tick" anchor to derive the next one from
-  // without a current-tick parameter (DomainModule.nextScheduledEventTick
-  // takes only `state`) — daily postings still land correctly because
-  // advanceContinuous folds every day boundary crossed within its own range
-  // into one exact aggregate (daysCrossedIn), and tick() posts them
-  // per-tick during live/fine-resolution play; only a *dedicated*
-  // wake-up-exactly-at-each-day-boundary stop is unavailable pending a
-  // stored anchor field — flagged in task-T4.3-report.md.
+  // plHistory.length — see note 1). No day-boundary candidate: even with
+  // `now` widening (task-BI0 — DomainModule.nextScheduledEventTick(state,
+  // now) could in principle derive "next day boundary after now" from `now`
+  // alone), EconomyState still has no stored "last processed tick" anchor,
+  // and adding a brand-new candidate here is out of this task's scope
+  // (widening exists to filter STALE existing candidates, not to add new
+  // ones) — daily postings still land correctly because advanceContinuous
+  // folds every day boundary crossed within its own range into one exact
+  // aggregate (daysCrossedIn), and tick() posts them per-tick during
+  // live/fine-resolution play; only a *dedicated* wake-up-exactly-at-each-
+  // day-boundary stop is unavailable pending a stored anchor field —
+  // flagged in task-T4.3-report.md.
   // Note 5 (file header, RESOLVED): both candidates are the tick BEFORE the
   // one tick() actually gets called at during an event-jump (catchup.ts
   // calls tick() with ctx.tick = toTick − 1) — returned + 1 so toTick − 1
   // lands exactly on the strict-equality condition tick() checks, matching
   // contracts.ts's/workforce.ts's own due-tick convention for the identical
   // reason.
-  nextScheduledEventTick(state) {
+  // task-BI0: `now` widening — both candidates below already carry their
+  // own "+1" (see this function's own header comment: the boundary is
+  // returned +1'd so catchup.ts's toTick-1 lands exactly on the strict-
+  // equality condition tick() checks), so they're directly comparable to
+  // `now` — filtered to `> now` before the min, so a stale one can never
+  // mask the other still-live candidate.
+  nextScheduledEventTick(state, now) {
     const candidates: number[] = [state.plHistory.length * TICKS_PER_MONTH + 1];
     if (state.negativeCashSinceTick !== null) {
       candidates.push(state.negativeCashSinceTick + BALANCE.abandonment.negativeCashSeconds + 1);
     }
-    return Math.min(...candidates);
+    const live = candidates.filter((c) => c > now);
+    return live.length > 0 ? Math.min(...live) : null;
   },
 
   // global-constraints.md save-migration mechanism: v1 -> v2 (Beta B0.2)

@@ -925,11 +925,22 @@ describe('powerRealModule.nextScheduledEventTick (task-T2.2-brief.md)', () => {
       ],
       siteBrownoutUntilTick: { [SITE]: 200, [siteId('site-2')]: 0 },
     };
-    expect(powerRealModule.nextScheduledEventTick(state)).toBe(55);
+    expect(powerRealModule.nextScheduledEventTick(state, 0)).toBe(55);
   });
 
   test('returns null with no surges and no active brownouts', () => {
-    expect(powerRealModule.nextScheduledEventTick(initialPowerState())).toBeNull();
+    expect(powerRealModule.nextScheduledEventTick(initialPowerState(), 0)).toBeNull();
+  });
+
+  test('a stale (already-passed) candidate is filtered to `now` and does not mask a still-live one', () => {
+    const state: PowerState = {
+      ...initialPowerState(),
+      surges: [
+        { placementId: placementId('p1'), startedAtTick: 100 }, // ends 105 — stale once now >= 105
+        { placementId: placementId('p2'), startedAtTick: 1000 }, // ends 1005 — still live
+      ],
+    };
+    expect(powerRealModule.nextScheduledEventTick(state, 500)).toBe(1005);
   });
 });
 
@@ -1010,7 +1021,7 @@ describe('powerRealModule — identity on the all-stub fixture', () => {
     const tickResult = powerRealModule.tick(stubOnlyState.power, ctx);
     expect(tickResult.state).toBe(stubOnlyState.power);
     expect(tickResult.events).toEqual([]);
-    expect(powerRealModule.nextScheduledEventTick(stubOnlyState.power)).toBeNull();
+    expect(powerRealModule.nextScheduledEventTick(stubOnlyState.power, 0)).toBeNull();
     expect(powerRealModule.advanceContinuous(stubOnlyState.power, 0, 100, ctx)).toBe(stubOnlyState.power);
   });
 });
@@ -1118,7 +1129,7 @@ describe('powerRealModule — demand response scheduling (task-B2.2-brief.md, §
     expect(after.rowDraw[ROW]?.instantaneousMW).toBeCloseTo(10 * jitter, 9);
   });
 
-  test('nextScheduledEventTick reports the interval END (+1, the dueTick+1 catch-up convention) — deliberately not its start (see power.ts\'s own comment: reporting both would let catch-up mask the pending end once start has passed, since this function has no "now" and Math.min always prefers the smaller/stale one)', () => {
+  test('nextScheduledEventTick reports BOTH the interval START and END (+1 each, dueTick+1 convention), each independently filtered to > now (task-BI0, reverts B2.2\'s end-only workaround)', () => {
     const interval: DrInterval = {
       id: 'dr-fixture-3',
       siteId: SITE,
@@ -1128,7 +1139,53 @@ describe('powerRealModule — demand response scheduling (task-B2.2-brief.md, §
       paymentCentsPerMWhAvoided: 12_000,
     };
     const state: PowerState = { ...initialPowerState(), drCurtailment: [interval] };
-    expect(powerRealModule.nextScheduledEventTick(state)).toBe(801); // startTick + durationTicks + 1
+
+    // Before the interval has started: the START candidate (the smaller of
+    // the two) wins — it's still live (> now).
+    expect(powerRealModule.nextScheduledEventTick(state, 0)).toBe(501); // startTick + 1
+
+    // The exact scenario B2.2's workaround existed to route around: `now`
+    // has advanced past the start candidate (the SAME still-present
+    // interval, unchanged) — start is filtered out, and the END candidate
+    // (previously masked forever by an unfiltered Math.min) is what's
+    // returned instead.
+    expect(powerRealModule.nextScheduledEventTick(state, 501)).toBe(801); // startTick + durationTicks + 1
+
+    // Once `now` has passed the end too, nothing remains from this interval.
+    expect(powerRealModule.nextScheduledEventTick(state, 801)).toBeNull();
+  });
+
+  test('a continuously-drawing placement\'s permanently-stale surge candidate does not mask a pending DR interval end (task-BI0 regression — the exact masking flaw B2.2\'s investigation documented: task-B2.2-report.md / tests/integration/pairwise/power-catchup.test.ts)', () => {
+    const interval: DrInterval = {
+      id: 'dr-surge-mask',
+      siteId: SITE,
+      startTick: 50,
+      durationTicks: 200, // ends at 250
+      curtailFraction: 0.5,
+      paymentCentsPerMWhAvoided: 12_000,
+    };
+    const state: PowerState = {
+      ...initialPowerState(),
+      // A placement continuously drawing since tick 0 — its SurgeWindow
+      // entry is deliberately NEVER dropped for as long as the placement
+      // keeps drawing (tick()'s own comment: dropping it would misread the
+      // next tick as a fresh restart), so its derived "ends" candidate
+      // (0 + SURGE_DURATION_TICKS = 5) is permanently stale the instant
+      // `now` passes it — exactly the shape of the real bug: this candidate
+      // never gets invalidated or refreshed on its own.
+      surges: [{ placementId: placementId('p-continuous'), startedAtTick: 0 }],
+      drCurtailment: [interval],
+    };
+
+    // now = 100: well past the surge's stale candidate (5) and the
+    // interval's own start (51), but still before its end (251). Before
+    // task-BI0, Math.min(...) over an UNFILTERED candidate set would have
+    // returned the stale surge candidate (5) forever, masking this domain's
+    // entire contribution — catchup.ts's own `t > from` guard would then
+    // discard it outright, hiding the still-pending DR end from the
+    // cross-domain scheduler. Filtering each candidate to `> now`
+    // internally fixes this at the source.
+    expect(powerRealModule.nextScheduledEventTick(state, 100)).toBe(251); // startTick + durationTicks + 1
   });
 
   test('advanceContinuous — coarse (one call across a whole DR interval) equals fine (tick-by-tick) energy billing to the cent', () => {

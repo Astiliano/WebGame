@@ -325,7 +325,7 @@ describe('thermalRealModule — identity on the all-stub fixture', () => {
     const tickResult = thermalRealModule.tick(stubOnlyState.thermal, ctx);
     expect(tickResult.state).toBe(stubOnlyState.thermal);
     expect(tickResult.events).toEqual([]);
-    expect(thermalRealModule.nextScheduledEventTick(stubOnlyState.thermal)).toBeNull();
+    expect(thermalRealModule.nextScheduledEventTick(stubOnlyState.thermal, 0)).toBeNull();
     expect(thermalRealModule.advanceContinuous(stubOnlyState.thermal, 0, 100, ctx)).toBe(stubOnlyState.thermal);
   });
 });

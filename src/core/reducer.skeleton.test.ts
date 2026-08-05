@@ -88,7 +88,7 @@ describe('modules registry', () => {
       expect(eventResult.state).toBe(state);
       expect(eventResult.events).toEqual([]);
 
-      expect(mod.nextScheduledEventTick(state)).toBeNull();
+      expect(mod.nextScheduledEventTick(state, 0)).toBeNull();
       expect(mod.advanceContinuous(state, 0, 100, ctx)).toBe(state);
     }
 
@@ -107,7 +107,7 @@ describe('modules registry', () => {
     const tickResult = mod.tick(stubOnlyState.verdigris, ctx);
     expect(tickResult.state).toBe(stubOnlyState.verdigris);
     expect(tickResult.events).toEqual([]);
-    expect(mod.nextScheduledEventTick(stubOnlyState.verdigris)).toBeNull();
+    expect(mod.nextScheduledEventTick(stubOnlyState.verdigris, 0)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.verdigris, 0, 100, ctx)).toBe(stubOnlyState.verdigris);
   });
 
@@ -123,7 +123,7 @@ describe('modules registry', () => {
     const tickResult = mod.tick(stubOnlyState.power, ctx);
     expect(tickResult.state).toBe(stubOnlyState.power);
     expect(tickResult.events).toEqual([]);
-    expect(mod.nextScheduledEventTick(stubOnlyState.power)).toBeNull();
+    expect(mod.nextScheduledEventTick(stubOnlyState.power, 0)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.power, 0, 100, ctx)).toBe(stubOnlyState.power);
   });
 
@@ -134,7 +134,7 @@ describe('modules registry', () => {
     const tickResult = mod.tick(stubOnlyState.thermal, ctx);
     expect(tickResult.state).toBe(stubOnlyState.thermal);
     expect(tickResult.events).toEqual([]);
-    expect(mod.nextScheduledEventTick(stubOnlyState.thermal)).toBeNull();
+    expect(mod.nextScheduledEventTick(stubOnlyState.thermal, 0)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.thermal, 0, 100, ctx)).toBe(stubOnlyState.thermal);
   });
 
@@ -151,7 +151,7 @@ describe('modules registry', () => {
     const tickResult = mod.tick(stubOnlyState.topology, ctx);
     expect(tickResult.state).toBe(stubOnlyState.topology);
     expect(tickResult.events).toEqual([]);
-    expect(mod.nextScheduledEventTick(stubOnlyState.topology)).toBeNull();
+    expect(mod.nextScheduledEventTick(stubOnlyState.topology, 0)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.topology, 0, 100, ctx)).toBe(stubOnlyState.topology);
   });
 
@@ -183,7 +183,7 @@ describe('modules registry', () => {
     const tickResult = mod.tick(stubOnlyState.workforce, ctx);
     expect(tickResult.state).toBe(stubOnlyState.workforce);
     expect(tickResult.events).toEqual([]);
-    expect(mod.nextScheduledEventTick(stubOnlyState.workforce)).toBeNull();
+    expect(mod.nextScheduledEventTick(stubOnlyState.workforce, 0)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.workforce, 0, 100, ctx)).toBe(stubOnlyState.workforce);
   });
 
@@ -202,7 +202,7 @@ describe('modules registry', () => {
     // Beta B1.1: a fresh AssetsState is never "nothing scheduled" anymore —
     // BALANCE.generations.launches' first entry is always a pending
     // candidate (+1, the fire-tick convention, assets.ts) until it fires.
-    expect(mod.nextScheduledEventTick(stubOnlyState.assets)).toBe(BALANCE.generations.launches[0].atTick + 1);
+    expect(mod.nextScheduledEventTick(stubOnlyState.assets, 0)).toBe(BALANCE.generations.launches[0].atTick + 1);
     expect(mod.advanceContinuous(stubOnlyState.assets, 0, 100, ctx)).toBe(stubOnlyState.assets);
   });
 
@@ -219,7 +219,7 @@ describe('modules registry', () => {
     const tickResult = mod.tick(stubOnlyState.progression, ctx);
     expect(tickResult.state).toBe(stubOnlyState.progression);
     expect(tickResult.events).toEqual([]);
-    expect(mod.nextScheduledEventTick(stubOnlyState.progression)).toBeNull();
+    expect(mod.nextScheduledEventTick(stubOnlyState.progression, 0)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.progression, 0, 100, ctx)).toBe(stubOnlyState.progression);
   });
 
@@ -260,7 +260,7 @@ describe('modules registry', () => {
     const tickResult = mod.tick(stubOnlyState.incidents, ctx);
     expect(tickResult.state).toBe(stubOnlyState.incidents);
     expect(tickResult.events).toEqual([]);
-    expect(mod.nextScheduledEventTick(stubOnlyState.incidents)).toBeNull();
+    expect(mod.nextScheduledEventTick(stubOnlyState.incidents, 0)).toBeNull();
     expect(mod.advanceContinuous(stubOnlyState.incidents, 0, 100, ctx)).toBe(stubOnlyState.incidents);
   });
 });

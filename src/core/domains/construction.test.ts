@@ -249,7 +249,7 @@ describe('construction.tick — completion + catch-up scheduler hooks', () => {
     const expectedDueAtTick = 100 + 1 + Math.ceil(requiredEffectiveTicks / 1);
 
     expect(state.builds[BUILD_ID]?.dueAtTick).toBe(expectedDueAtTick);
-    expect(constructionRealModule.nextScheduledEventTick(state)).toBe(expectedDueAtTick);
+    expect(constructionRealModule.nextScheduledEventTick(state, 100)).toBe(expectedDueAtTick);
   });
 
   test('fires construction.completed once laborTicksContributed reaches the crew-adjusted threshold', () => {

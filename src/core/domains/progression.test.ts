@@ -277,8 +277,8 @@ describe('DomainModule contract', () => {
   });
 
   test('nextScheduledEventTick is always null (pure tick-poll domain — nothing to schedule)', () => {
-    expect(progressionRealModule.nextScheduledEventTick(initialProgressionState())).toBeNull();
-    expect(progressionRealModule.nextScheduledEventTick(progressionRealisticFixture)).toBeNull();
+    expect(progressionRealModule.nextScheduledEventTick(initialProgressionState(), 0)).toBeNull();
+    expect(progressionRealModule.nextScheduledEventTick(progressionRealisticFixture, 0)).toBeNull();
   });
 
   test('advanceContinuous is identity', () => {

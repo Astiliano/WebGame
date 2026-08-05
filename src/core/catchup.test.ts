@@ -92,9 +92,9 @@ describe('catchUp() — fine-resolution loop (arch §2.6 step 1)', () => {
       ...modules,
       topology: {
         ...modules.topology,
-        nextScheduledEventTick: (s: GameState['topology']) => {
+        nextScheduledEventTick: (s: GameState['topology'], now: number) => {
           jumpLookups++;
-          return modules.topology.nextScheduledEventTick(s);
+          return modules.topology.nextScheduledEventTick(s, now);
         },
       },
     };

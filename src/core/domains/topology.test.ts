@@ -741,8 +741,8 @@ describe('topologyRealModule.tick / nextScheduledEventTick / advanceContinuous',
   });
 
   test('nextScheduledEventTick is always null', () => {
-    expect(topologyRealModule.nextScheduledEventTick(FIXTURE_STATE)).toBeNull();
-    expect(topologyRealModule.nextScheduledEventTick(initialTopologyState())).toBeNull();
+    expect(topologyRealModule.nextScheduledEventTick(FIXTURE_STATE, 0)).toBeNull();
+    expect(topologyRealModule.nextScheduledEventTick(initialTopologyState(), 0)).toBeNull();
   });
 
   test('advanceContinuous is identity', () => {

@@ -720,12 +720,12 @@ describe('nextScheduledEventTick', () => {
       generationLaunches: ALL_LAUNCHES_FIRED,
     };
 
-    expect(assetsRealModule.nextScheduledEventTick(assets)).toBe(4_700);
+    expect(assetsRealModule.nextScheduledEventTick(assets, 0)).toBe(4_700);
   });
 
   test('returns null when nothing is scheduled (including every generation launch already fired)', () => {
     const assets: AssetsState = { ...initialAssetsState(), generationLaunches: ALL_LAUNCHES_FIRED };
-    expect(assetsRealModule.nextScheduledEventTick(assets)).toBeNull();
+    expect(assetsRealModule.nextScheduledEventTick(assets, 0)).toBeNull();
   });
 });
 
@@ -827,14 +827,14 @@ describe('generation launches: self-healing catch-up-late-arrival firing (Beta B
 describe('nextScheduledEventTick (Beta B1.1: includes next unfired launch +1)', () => {
   test('a fresh AssetsState schedules the first unfired launch at atTick + 1', () => {
     const G2_LAUNCH = BALANCE.generations.launches[0];
-    expect(assetsRealModule.nextScheduledEventTick(initialAssetsState())).toBe(G2_LAUNCH.atTick + 1);
+    expect(assetsRealModule.nextScheduledEventTick(initialAssetsState(), 0)).toBe(G2_LAUNCH.atTick + 1);
   });
 
   test('once the first launch has fired, the candidate advances to the second launch + 1', () => {
     const G2_LAUNCH = BALANCE.generations.launches[0];
     const L1_LAUNCH = BALANCE.generations.launches[1];
     const assets: AssetsState = { ...initialAssetsState(), generationLaunches: { fired: [G2_LAUNCH.tier] } };
-    expect(assetsRealModule.nextScheduledEventTick(assets)).toBe(L1_LAUNCH.atTick + 1);
+    expect(assetsRealModule.nextScheduledEventTick(assets, 0)).toBe(L1_LAUNCH.atTick + 1);
   });
 
   test('once every launch has fired, no launch candidate remains (falls back to null with nothing else scheduled)', () => {
@@ -842,14 +842,14 @@ describe('nextScheduledEventTick (Beta B1.1: includes next unfired launch +1)', 
       ...initialAssetsState(),
       generationLaunches: { fired: BALANCE.generations.launches.map((l) => l.tier) },
     };
-    expect(assetsRealModule.nextScheduledEventTick(assets)).toBeNull();
+    expect(assetsRealModule.nextScheduledEventTick(assets, 0)).toBeNull();
   });
 
   test('an unfired launch candidate competes with an existing scheduledFailure — the smaller wins', () => {
     const G2_LAUNCH = BALANCE.generations.launches[0];
     const rack: Rack = { ...rackAc1_1, scheduledFailure: { dueTick: G2_LAUNCH.atTick - 5, warnAtTick: G2_LAUNCH.atTick - 305 } };
     const assets: AssetsState = { ...soloRackAssetsState(rack) };
-    expect(assetsRealModule.nextScheduledEventTick(assets)).toBe(G2_LAUNCH.atTick - 305);
+    expect(assetsRealModule.nextScheduledEventTick(assets, 0)).toBe(G2_LAUNCH.atTick - 305);
   });
 });
 

@@ -61,8 +61,12 @@ export interface WorkOrder {
   // until claimed. arch §2.6's catch-up contract needs nextScheduledEventTick
   // to return an absolute tick (it's Math.min'd against other domains'
   // absolute due-ticks), not a relative delta — dueAtTick is what makes that
-  // possible without needing "now" passed into nextScheduledEventTick's
-  // signature. Recomputed every tick()/advanceContinuous call a claimed job
+  // possible without this domain needing ctx/selectors to derive a
+  // crew-dependent completion tick live (task-BI0's later `now` widening
+  // only filters stale candidates against the current tick; it still
+  // doesn't let nextScheduledEventTick compute a fresh projection from
+  // scratch — the absolute value still has to be precomputed and stored).
+  // Recomputed every tick()/advanceContinuous call a claimed job
   // progresses (rate can change tick-to-tick on isCatchUp transitions), so
   // it's always accurate as of the state's own meta.tick.
   dueAtTick: number | null;
@@ -1797,10 +1801,14 @@ function applyEventImpl(state: WorkforceState, event: DomainEvent, ctx: TickCont
 // unit. WorkOrder.dueAtTick carries that absolute value, recomputed every
 // tick a job progresses (see tickImpl/advanceContinuousImpl) — this hook
 // just takes the minimum across claimed, unblocked jobs.
-function nextScheduledEventTickImpl(state: WorkforceState): number | null {
+// task-BI0: `now` widening — every candidate below is filtered to `> now`
+// before folding into `min`, so a stale (already-elapsed) one can never mask
+// this domain's OTHER, still-live candidates (domain-module.ts's
+// nextScheduledEventTick doc).
+function nextScheduledEventTickImpl(state: WorkforceState, now: number): number | null {
   let min: number | null = null;
   for (const order of state.queue) {
-    if (order.dueAtTick !== null && (min === null || order.dueAtTick < min)) {
+    if (order.dueAtTick !== null && order.dueAtTick > now && (min === null || order.dueAtTick < min)) {
       min = order.dueAtTick;
     }
 
@@ -1850,7 +1858,7 @@ function nextScheduledEventTickImpl(state: WorkforceState): number | null {
     // stranding the job. The catchUp() x workforce integration test,
     // task-catchup.test.ts, exercises exactly this boundary.)
     const escalationDueTick = order.spendRequestedAtTick + BALANCE.contractorAutoEscalateAfterTicks + 2;
-    if (min === null || escalationDueTick < min) min = escalationDueTick;
+    if (escalationDueTick > now && (min === null || escalationDueTick < min)) min = escalationDueTick;
   }
 
   // Beta B3.4 (§4.4): pending freight arrivals — a STATE-SCHEDULED event
@@ -1865,7 +1873,7 @@ function nextScheduledEventTickImpl(state: WorkforceState): number | null {
   for (const depot of Object.values(state.parts)) {
     for (const pending of depot.pending) {
       const candidate = pending.arrivesAtTick + 1;
-      if (min === null || candidate < min) min = candidate;
+      if (candidate > now && (min === null || candidate < min)) min = candidate;
     }
   }
 

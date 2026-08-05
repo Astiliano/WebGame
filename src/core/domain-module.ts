@@ -33,7 +33,16 @@ export interface DomainModule<S> {
   applyEvent(state: S, event: DomainEvent, ctx: TickContext): { state: S; events: DomainEvent[] };
 
   // Catch-up scheduler hooks (arch §3.2) — enables event-jumping instead of per-tick stepping.
-  nextScheduledEventTick(state: S): number | null;
+  // `now` (task-BI0, widened from `(state)`): the tick `state` is already
+  // known-current as of — every domain filters its OWN candidates to
+  // `> now` before taking its internal min, so a candidate that's already
+  // elapsed (and, per some domain's own bookkeeping, deliberately never
+  // invalidated — e.g. power.ts's SurgeWindow entries, kept alive for
+  // restart detection) can never mask that domain's OTHER, still-live
+  // candidates from catchup.ts's cross-domain Math.min. catchup.ts passes
+  // its own `from`; callers driving a domain directly (tests) pass whatever
+  // "now" is semantically current for that call.
+  nextScheduledEventTick(state: S, now: number): number | null;
   advanceContinuous(state: S, fromTick: number, toTick: number, ctx: TickContext): S; // exact aggregates, not averaged
 
   // Optional — only domains with save-schema history need these.

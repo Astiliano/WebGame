@@ -325,9 +325,9 @@ describe('retentionPolicy (§5.5, 500-entry rolling window)', () => {
 
 describe('nextScheduledEventTick / advanceContinuous', () => {
   test('nextScheduledEventTick is always null — no stored due-tick, selector-poll runs every tick unconditionally', () => {
-    expect(incidentsRealModule.nextScheduledEventTick(initialIncidentsState())).toBeNull();
+    expect(incidentsRealModule.nextScheduledEventTick(initialIncidentsState(), 0)).toBeNull();
     const withFeed: IncidentsState = { ...initialIncidentsState(), feed: [baseIncident()] };
-    expect(incidentsRealModule.nextScheduledEventTick(withFeed)).toBeNull();
+    expect(incidentsRealModule.nextScheduledEventTick(withFeed, 0)).toBeNull();
   });
 
   test('advanceContinuous applies the same selector-poll auto-clear as tick()', () => {

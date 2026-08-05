@@ -231,7 +231,7 @@ export const progressionRealModule: DomainModule<ProgressionState> = {
   applyEvent: (state) => ({ state, events: [] }),
 
   // Pure tick-poll domain — nothing to schedule a jump to.
-  nextScheduledEventTick: () => null,
+  nextScheduledEventTick: () => null, // task-BI0: (state, now) contract widened; unused params, always null
 
   // Identity (task-T6.3-brief.md) — see file header for the accepted
   // "one tick late post-catchup" consequence.

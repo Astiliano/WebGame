@@ -522,7 +522,7 @@ describe('tick — offer expiry and nextScheduledEventTick honoring it', () => {
   test('nextScheduledEventTick reports a due tick strictly after an unexpired offer\'s expiresAtTick, honored during catch-up', () => {
     const offer = makeOffer({ expiresAtTick: 5000 });
     const state: ContractsState = { ...initialContractsState(), board: { [offer.id]: offer } };
-    const due = contractsRealModule.nextScheduledEventTick(state);
+    const due = contractsRealModule.nextScheduledEventTick(state, 0);
     expect(due).toBe(5001); // dueTick + 1 — see the function's own comment on why
 
     // advanceContinuous up to (but not through) expiry leaves the offer;
@@ -1230,7 +1230,7 @@ describe('advanceContinuous (exact aggregates)', () => {
 
 describe('nextScheduledEventTick', () => {
   test('returns null when there is nothing scheduled', () => {
-    expect(contractsRealModule.nextScheduledEventTick(initialContractsState())).toBeNull();
+    expect(contractsRealModule.nextScheduledEventTick(initialContractsState(), 0)).toBeNull();
   });
 
   test('is the minimum of offer expiry, board refresh, fixed-term completion, and rep-accrual candidates (+1 each — see the function\'s own comment)', () => {
@@ -1255,7 +1255,7 @@ describe('nextScheduledEventTick', () => {
       nextRepAccrualTick: 400,
     };
     // candidates: 9000, 600, 3000, 400 -> min is 400 -> +1 = 401
-    expect(contractsRealModule.nextScheduledEventTick(state)).toBe(401);
+    expect(contractsRealModule.nextScheduledEventTick(state, 0)).toBe(401);
   });
 
   test('a cancelled fixed-term contract is never a candidate', () => {
@@ -1272,7 +1272,7 @@ describe('nextScheduledEventTick', () => {
       anchorSignedTier: null,
     };
     const state: ContractsState = { ...initialContractsState(), active: { [contract.id]: contract } };
-    expect(contractsRealModule.nextScheduledEventTick(state)).toBeNull();
+    expect(contractsRealModule.nextScheduledEventTick(state, 0)).toBeNull();
   });
 });
 
@@ -1477,7 +1477,7 @@ describe('anchor board offer generation (Beta B4.2, §5.1/§2 round-7, task-B4.2
         ...initialContractsState(),
         anchorOfferState: { [SITE_A]: { eligibleSinceTick: 5000, offeredAtTick: null } },
       };
-      expect(contractsRealModule.nextScheduledEventTick(state)).toBe(5000 + BALANCE.anchorBoard.offerLagTicks + 1);
+      expect(contractsRealModule.nextScheduledEventTick(state, 0)).toBe(5000 + BALANCE.anchorBoard.offerLagTicks + 1);
     });
 
     test('a site whose offer has already surfaced contributes no separate candidate here (the offer\'s own board expiresAtTick already covers it)', () => {
@@ -1488,7 +1488,7 @@ describe('anchor board offer generation (Beta B4.2, §5.1/§2 round-7, task-B4.2
         board: { [anchorOffer.id]: anchorOffer },
         anchorOfferState: { [SITE_A]: { eligibleSinceTick: offeredAt, offeredAtTick: offeredAt } },
       };
-      expect(contractsRealModule.nextScheduledEventTick(state)).toBe(anchorOffer.expiresAtTick + 1);
+      expect(contractsRealModule.nextScheduledEventTick(state, 0)).toBe(anchorOffer.expiresAtTick + 1);
     });
   });
 

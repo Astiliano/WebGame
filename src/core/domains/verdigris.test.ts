@@ -261,8 +261,8 @@ describe('verdigrisRealModule.applyEvent / nextScheduledEventTick / advanceConti
   });
 
   test('nextScheduledEventTick is always null — the trial cannot fire while offline', () => {
-    expect(verdigrisRealModule.nextScheduledEventTick(verdigrisRealisticFixture)).toBeNull();
-    expect(verdigrisRealModule.nextScheduledEventTick(initialVerdigrisState())).toBeNull();
+    expect(verdigrisRealModule.nextScheduledEventTick(verdigrisRealisticFixture, 0)).toBeNull();
+    expect(verdigrisRealModule.nextScheduledEventTick(initialVerdigrisState(), 0)).toBeNull();
   });
 
   test('advanceContinuous is identity — offline jumps never touch the trial', () => {

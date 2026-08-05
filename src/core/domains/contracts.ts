@@ -3,10 +3,12 @@
 //
 // --- Design notes recorded here because they shape several functions below ---
 //
-// 1. Stored absolute due-ticks: `nextScheduledEventTick(state: S): number |
-//    null` takes no "current tick" parameter (domain-module.ts) — the only
-//    way to answer "when's the next board refresh / rep-accrual pass" is to
-//    store the absolute due-tick directly in state, exactly the pattern
+// 1. Stored absolute due-ticks: `nextScheduledEventTick(state: S, now: number):
+//    number | null` (widened task-BI0 — `now` is only used to filter stale
+//    candidates, not to derive a due tick from scratch) still has no
+//    ctx/selectors access, so the only way to answer "when's the next board
+//    refresh / rep-accrual pass" is to store the absolute due-tick directly
+//    in state, exactly the pattern
 //    contract-deltas.md prescribes ("Domains needing 'now' store absolute
 //    due-ticks in state (assets does: scheduledFailure.dueTick; workforce
 //    must: WorkOrder gains dueAtTick...)"). `nextBoardRefreshTick` (per
@@ -1283,7 +1285,14 @@ export const contractsRealModule: DomainModule<ContractsState> = {
   // (that file's own comment references the same arch §2.6 catchup
   // contract) — same fix, applied at the read side here instead of every
   // write site.
-  nextScheduledEventTick(state) {
+  // task-BI0: `now` widening — every candidate pushed below is a RAW
+  // dueTick (the final +1 is applied once, at the very end, to the
+  // filtered min — see this function's own header comment for why a single
+  // uniform +1 is equivalent to a per-candidate one). A raw candidate
+  // <= now already fired during the tick() call that brought state to
+  // `now` (or is a same-tick duplicate) — filtered out here so it can never
+  // mask this domain's OTHER, still-live candidates.
+  nextScheduledEventTick(state, now) {
     const candidates: number[] = [];
     for (const offer of Object.values(state.board)) candidates.push(offer.expiresAtTick);
     for (const contract of Object.values(state.active)) {
@@ -1305,7 +1314,8 @@ export const contractsRealModule: DomainModule<ContractsState> = {
       }
     }
 
-    return candidates.length > 0 ? Math.min(...candidates) + 1 : null;
+    const live = candidates.filter((c) => c > now);
+    return live.length > 0 ? Math.min(...live) + 1 : null;
   },
 
   // Beta B4.2 (global-constraints.md's migration-mechanism table): CURRENT_

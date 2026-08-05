@@ -10,6 +10,6 @@ export const topologyStubModule: DomainModule<TopologyState> = {
   tick: (state) => ({ state, events: [] }),
   applyAction: (state) => ({ state, events: [] }),
   applyEvent: (state) => ({ state, events: [] }),
-  nextScheduledEventTick: () => null,
+  nextScheduledEventTick: () => null, // task-BI0: (state, now) contract widened; unused params, always null
   advanceContinuous: (state) => state,
 };

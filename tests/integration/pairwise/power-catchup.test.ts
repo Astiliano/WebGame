@@ -23,7 +23,7 @@ import { initialAssetsState } from '@core/domains/assets';
 import { initialPowerState, type DrInterval } from '@core/domains/power';
 import { gameStateMinimal, MINIMAL_ROW_ID, MINIMAL_SITE_ID } from '@core/fixtures/gameState.minimal';
 import { coolingUnitId, roomId, siteId } from '@core/ids';
-import { tick } from '@core/reducer';
+import { modules, tick } from '@core/reducer';
 import { stubOnlyState } from '@core/fixtures/gameState.stubOnly';
 import type { GameState } from '@core/types';
 
@@ -125,31 +125,18 @@ describe('power x catchup pairwise — tod-pricing exactness across a real event
 // an unrelated, out-of-scope issue. drPaymentsCents isolates exactly the
 // quantity this task owns.
 //
-// Also discovered while building this test (equally pre-existing, equally
-// out of scope): power's own nextScheduledEventTick(state) has no "now"
-// parameter, and a continuously-drawing placement's SurgeWindow entry
-// (T2.2) deliberately never leaves `state.surges` (dropping it would
-// misread the next tick as a fresh restart — that file's own comment). Its
-// derived candidate (`startedAtTick + SURGE_DURATION_TICKS`) is therefore
-// always <= power's own DR-end candidate once the game has run a while, so
-// Math.min(...) inside power's nextScheduledEventTick keeps returning that
-// now-stale surge value forever — catchup.ts's caller then discards POWER's
-// entire contribution for that round once `from` passes it, hiding the
-// DR-end candidate from catchup.ts's own cross-domain Math.min. This does
-// NOT make the DR payment incorrect or lost, only not independently
-// self-scheduled by power: retirement/payment still fires the moment ANY
-// OTHER domain's own due-tick lands a real tick() call after the interval's
-// end (contracts.ts's board refresh — BALANCE.board.refreshTicks = 1800 —
-// unconditionally reschedules itself for the entire life of the game, so
-// this is a hard <= 1800-tick bound, not an unbounded one), and the posted
-// amountCents is computed from the interval's own fixed [startTick,
-// startTick+durationTicks) window regardless of how late the retiring
-// tick() call lands — verified directly: both paths post the identical
-// drPaymentsCents even though the coarse path's discrete retirement lands
-// ~1400 ticks after the interval's true end while the fine path's lands
-// exactly at it. totalTicks here comfortably clears that bound (interval
-// ends at 4000+1800 = 5800; +1800 more covers one full guaranteed contracts
-// refresh cycle).
+// task-BI0 (fixes the masking flaw this test's comment used to document as
+// "pre-existing, out of scope"): power's own nextScheduledEventTick now
+// takes `(state, now)` and filters every candidate to `> now` before its
+// internal min, so a continuously-drawing placement's permanently-stale
+// SurgeWindow candidate (`startedAtTick + SURGE_DURATION_TICKS`, never
+// invalidated by design — see that file's own comment) can no longer mask
+// this domain's still-pending DR-end candidate. Retirement/payment was
+// never INCORRECT before this fix (contracts.ts's unconditional board
+// refresh backstopped it within <= 1800 ticks either way), but power now
+// independently self-schedules its own DR end (and start) again, and the
+// "power x catchup pairwise — DR start wakes catch-up" describe block below
+// asserts this directly.
 describe('power x catchup pairwise — a real catchUp() across a whole DR interval matches fine ticking (task-B2.2-brief.md)', () => {
   test('the drPaymentsCents credited by catchUp() equals the drPaymentsCents credited by the same number of live tick() calls', () => {
     const interval: DrInterval = {
@@ -217,5 +204,47 @@ describe('power x catchup pairwise — Orchestration staggered breaker auto-rest
 
     expect(after.power.rowDraw[MINIMAL_ROW_ID]?.breakerTripped).toBe(true);
     expect(after.power.rowDraw[MINIMAL_ROW_ID]?.instantaneousMW).toBe(0);
+  });
+});
+
+// task-BI0's own required regression: "DR start candidate wakes catch-up at
+// interval start again" — a real catchUp() test, not just a direct
+// nextScheduledEventTick(state, now) check (power.test.ts already covers
+// that in isolation). Before this task, power's nextScheduledEventTick
+// deliberately omitted the interval's OWN start candidate (B2.2's
+// end-only workaround, reverted above) — this proves catchup.ts's
+// event-jump loop now actually lands a discrete tick() call exactly at the
+// interval's startTick again, not just its end.
+describe('power x catchup pairwise — a real catchUp() wakes at a DR interval\'s START, not just its end (task-BI0)', () => {
+  test('a scheduled-but-not-yet-active DR interval causes catchUp() to call power.tick() at exactly its startTick', () => {
+    const interval: DrInterval = {
+      id: 'dr-wake-start',
+      siteId: MINIMAL_SITE_ID,
+      startTick: 4000, // past the 3600-tick fine-resolution window — forces the event-jump path
+      durationTicks: 5000, // ends at 9000 — well past this span's own end, so only START is exercised
+      curtailFraction: BALANCE.dr.curtailFraction,
+      paymentCentsPerMWhAvoided: BALANCE.dr.paymentCentsPerMWhAvoided,
+    };
+    const start: GameState = { ...gameStateMinimal, power: { ...gameStateMinimal.power, drCurtailment: [interval] } };
+
+    const observedTicks: number[] = [];
+    const registry = {
+      ...modules,
+      power: {
+        ...modules.power,
+        tick: (state: GameState['power'], ctx: Parameters<(typeof modules)['power']['tick']>[1]) => {
+          observedTicks.push(ctx.tick);
+          return modules.power.tick(state, ctx);
+        },
+      },
+    };
+
+    const awaySeconds = 4500; // past interval.startTick (4000) but well short of its end (9000)
+    catchUp(start, awaySeconds, registry);
+
+    // The dueTick+1 convention: nextScheduledEventTick(state, now) returns
+    // startTick + 1, so catchup.ts's event-jump loop calls tick() with
+    // ctx.tick = (startTick + 1) - 1 = startTick exactly.
+    expect(observedTicks).toContain(interval.startTick);
   });
 });

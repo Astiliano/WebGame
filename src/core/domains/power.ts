@@ -795,45 +795,42 @@ export const powerRealModule: DomainModule<PowerState> = {
   },
 
   // Earliest of: any surge window's 5-tick expiry, any active brownout's
-  // expiry, or any DR interval's END — the next tick something in this
-  // domain's state actually changes on its own (task-T2.2-brief.md; DR
+  // expiry, or any DR interval's START or END — the next tick something in
+  // this domain's state actually changes on its own (task-T2.2-brief.md; DR
   // added task-B2.2-brief.md). Uses the same dueTick+1 convention as
   // contracts.ts's own nextScheduledEventTick (see that file's comment for
   // the full rationale): catchup.ts's event-jump loop calls tick() with
   // ctx.tick = toTick − 1, so returning the boundary verbatim would land
   // tick() one tick short of it actually firing.
   //
-  // Deliberately does NOT also report an interval's startTick (deviates
-  // from the brief's literal "start AND end" — see task-B2.2-report.md for
-  // the full writeup): this domain's own nextScheduledEventTick(state) has
-  // no "now" parameter, so it can only ever return ONE global minimum
-  // across every candidate it can derive. If it derived BOTH
-  // startTick+1 and startTick+durationTicks+1 from the SAME still-present
-  // interval, then once catch-up's `from` has advanced past startTick+1,
-  // Math.min(...) STILL returns the (now-stale, <= from) startTick+1 —
-  // start is structurally always < end, so it always wins the internal
-  // min — and catchup.ts's caller (`t > from ? t : Infinity`) discards this
-  // domain's ENTIRE contribution for that round, silently masking the
-  // still-pending end candidate for the interval's whole active duration.
-  // Verified experimentally: a real catchUp() over a span containing a full
-  // DR interval never called tick() at its endTick at all, continuously
-  // draining straight through it — the payment never fired. Omitting start
-  // costs nothing observable: billingSegmentsForSite/drSplit below already
-  // split ANY [fromTick, toTick) span exactly around a DR window without
-  // needing a forced stop at its start (unlike the end, no discrete state
-  // transition happens there — the interval was already inserted into
-  // state at SCHEDULING time), and a UI still sees the interval the moment
-  // it's scheduled via selectDrIntervals, independent of this function.
-  nextScheduledEventTick(state) {
+  // task-BI0 (reverts B2.2's end-only workaround): with `now` widening,
+  // BOTH startTick+1 and startTick+durationTicks+1 are reported for the
+  // same still-present interval, each filtered to `> now` independently
+  // before the min. B2.2's original problem was that this function had no
+  // "now" — Math.min(...) over an UNFILTERED candidate set always picked
+  // the structurally-smaller startTick+1 even once catch-up's `from` had
+  // long passed it, permanently masking the still-pending end candidate for
+  // the interval's whole active duration (verified experimentally: a real
+  // catchUp() spanning a full DR interval never called tick() at its
+  // endTick at all, continuously draining straight through it — the
+  // payment never fired). Filtering each candidate to `> now` here fixes it
+  // at the source: once `now` passes startTick+1, that candidate is simply
+  // excluded, and the end candidate is the one Math.min sees. This also
+  // restores the start candidate's own purpose (design §3.2: catch-up
+  // should wake at an interval's start, not just its end) — surge/surge and
+  // a real catchUp() test now assert both directly.
+  nextScheduledEventTick(state, now) {
     const candidates: number[] = [];
     for (const window of state.surges) candidates.push(window.startedAtTick + SURGE_DURATION_TICKS);
     for (const until of Object.values(state.siteBrownoutUntilTick)) {
       if (until > 0) candidates.push(until);
     }
     for (const interval of state.drCurtailment) {
+      candidates.push(interval.startTick + 1);
       candidates.push(interval.startTick + interval.durationTicks + 1);
     }
-    return candidates.length === 0 ? null : Math.min(...candidates);
+    const live = candidates.filter((c) => c > now);
+    return live.length === 0 ? null : Math.min(...live);
   },
 
   // Exact per-60-tick-cycle energy aggregate per placement × elapsed full

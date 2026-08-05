@@ -127,7 +127,7 @@ export const thermalRealModule: DomainModule<ThermalState> = {
   // The temp/throttle/over-temp state only changes as a function of live
   // draw/capacity, which itself only changes via other domains' ticks —
   // nothing here is a self-scheduled future event.
-  nextScheduledEventTick: () => null,
+  nextScheduledEventTick: () => null, // task-BI0: (state, now) contract widened; unused params, always null
 
   // Closed-form exact for a constant deficit over the whole jump (task-
   // T2.3-brief.md): temp(toTick) = max(AMBIENT, temp(fromTick) + K ×

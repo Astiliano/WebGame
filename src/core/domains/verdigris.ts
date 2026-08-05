@@ -140,7 +140,7 @@ export const verdigrisRealModule: DomainModule<VerdigrisState> = {
 
   // The trial is a play-time countdown, not a scheduled sim-clock event —
   // it cannot fire while offline, so there is nothing to jump to.
-  nextScheduledEventTick: () => null,
+  nextScheduledEventTick: () => null, // task-BI0: (state, now) contract widened; unused params, always null
 
   // Catch-up never advances the trial (see tick() above), and there is no
   // other continuous verdigris quantity to aggregate offline.

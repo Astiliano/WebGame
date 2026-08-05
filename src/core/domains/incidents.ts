@@ -223,7 +223,7 @@ const incidentsModuleBase: DomainModule<IncidentsState> = {
   // selectActiveIncidents, not a discrete transition incidents itself needs
   // to wake up for; the selector-poll auto-clear (tick()) runs every live/
   // catch-up tick unconditionally, needing no scheduling either.
-  nextScheduledEventTick: () => null,
+  nextScheduledEventTick: () => null, // task-BI0: (state, now) contract widened; unused params, always null
 
   // Same selector-poll auto-clear as tick(), safe to run over a bulk-jumped
   // range: it's a pure function of ctx.prevState (the pre-jump snapshot),

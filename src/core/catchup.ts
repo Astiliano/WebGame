@@ -78,8 +78,13 @@ type Registry = typeof modules;
 // DOMAIN_ORDER-indexed loops below type-check, and lets tests substitute
 // spy/fake DomainModules (nextScheduledEventTick, advanceContinuous, tick)
 // without touching the real `modules` const.
-function domainNextScheduledEventTick<K extends DomainKey>(registry: Registry, key: K, state: GameState[K]): number | null {
-  return registry[key].nextScheduledEventTick(state);
+function domainNextScheduledEventTick<K extends DomainKey>(
+  registry: Registry,
+  key: K,
+  state: GameState[K],
+  now: number,
+): number | null {
+  return registry[key].nextScheduledEventTick(state, now);
 }
 
 function domainAdvanceContinuous<K extends DomainKey>(
@@ -175,7 +180,14 @@ export function catchUp(
     // stalls the loop forever (v2-alpha vitest-hang regression: power.ts's
     // surge-window candidates are never invalidated once elapsed, so it
     // re-offers the same past tick on every iteration once behind).
-    const dueTicks = DOMAIN_ORDER.map((d) => domainNextScheduledEventTick(registry, d, s[d]) ?? Infinity);
+    //
+    // task-BI0: every domain now filters its OWN candidates to `> now`
+    // internally (passed as `from` below) before its own min, so this
+    // outer filter is no longer the ONLY thing standing between a stale
+    // candidate and a stalled loop — but it stays as a defense-in-depth
+    // backstop against any domain (or test double, see catchup.test.ts's
+    // "stale nextScheduledEventTick guard" regression) that doesn't.
+    const dueTicks = DOMAIN_ORDER.map((d) => domainNextScheduledEventTick(registry, d, s[d], from) ?? Infinity);
     const nextEventTick = Math.min(...dueTicks.map((t) => (t > from ? t : Infinity)));
 
     if (nextEventTick === Infinity || nextEventTick > noEventSpanEnd) {
