@@ -83,7 +83,7 @@ The owner ratified "pacing ships as-measured; design-table revision → 1.0". Th
 - C3.1 → C2.1 (fiber builds ride C3.1's construction-poll extension — REQUIRED ordering, review finding C-3)
 - C2.1 → C4.1, C6.2
 - C1.2, C2.2, C4.1 → C5.1
-- C4.2 → C6.5; C3.2 → C6.4; C4.3 → CI2's anchor-renewal un-gate
+- C4.2, C4.3 → C6.5 (KPIs/router UI + the placement-migrate control); C3.2 → C6.4; C3.1 → C6.3 (geography UI consumes homeSiteId/relocate/networkTech); C4.3 → CI2's anchor-renewal un-gate
 - C5.1 → C6.6
 - all C-tracks → CI1 → CI2 → CI3
 
@@ -397,7 +397,7 @@ Per §7.2: per-site KPI cards (selectSiteKpis — revenue/day, utilization, bind
 ### Task C6.6: Events surfaces, milestones, SFX polish
 
 **Files:**
-- Modify: `src/ui/AlertFeed.tsx` + `NowPanel.tsx` (active-event notices: heat wave/glut/flood with human copy + time remaining; absent-not-zeroed), `src/ui/AwayReportModal.tsx` (event entries render report-carried copy), `src/core/domains/progression.ts` (+`migrations[2]`: the C0.2 milestone kinds detected — secondSiteOnline etc., consumer-owned progression events per alpha pattern), `src/audio/` (SFX cues for the new milestones via the existing Web Audio module + its arm/test seam), `src/ui/PartsPanel.tsx` (Cancel order control → parts.cancelOrder), `format.ts`, `noMachineIds.test.tsx`
+- Modify: `src/ui/AlertFeed.tsx` + `NowPanel.tsx` (active-event notices: heat wave/glut/flood with human copy + time remaining; absent-not-zeroed), `src/ui/AwayReportModal.tsx` (event entries render report-carried copy), `src/core/domains/progression.ts` (+`migrations[2]`: the C0.2 table's 4 NEW milestone kinds detected — secondSiteOnline, firstFiberLink, firstDistributedContract, fleetCommandUnlocked — AND the dormant `firstSiteConstruction` check flipped from hardcoded-false to real site.build detection, per the C0.2 milestone row; consumer-owned progression events per alpha pattern), `src/audio/` (SFX cues for the new milestones via the existing Web Audio module + its arm/test seam), `src/ui/PartsPanel.tsx` (Cancel order control → parts.cancelOrder), `format.ts`, `noMachineIds.test.tsx`
 - Test: per-file
 
 - [ ] **Steps:** TDD: each event notice (present during, absent after, copy exact); milestone detection boundaries (2nd site active fires once; fleet command first-open); SFX cue registry entries (unit-level: cue requested — the audio seam from alpha); parts cancel flow with refund reflected in cash; away-report event entries. Full gates. Commit `feat(ui): event notices, 1.0 milestones + sfx, parts cancel`.
