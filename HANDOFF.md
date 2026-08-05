@@ -5,9 +5,8 @@ State of the world for whoever (or whichever session) picks this up next.
 ## What's live
 
 - **Playable game (Beta)**: `npm run build && npx vite preview` → http://localhost:4173/WebGame/
-  — the shipped Beta. A preview server may still be running from the last session serving the
-  Beta bundle (`index-CDE6LVgn.js`, built at the Beta ship commit). Saves live in the browser's
-  localStorage (`hyperscale.save`, versioned with automatic migration).
+  — no server is left running (stopped at wrap-up); run the command above to play. Saves live
+  in the browser's localStorage (`hyperscale.save`, versioned with automatic migration).
   **Caveat**: `main` now also contains the first two 1.0 tasks (see below), so a fresh rebuild
   serves 1.0-in-progress (gates green; migrates Beta saves v2→v3 automatically).
 - **Public URL** (https://astiliano.github.io/WebGame/): serves the ORIGINAL v1 demo ONLY —
