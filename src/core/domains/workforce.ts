@@ -335,9 +335,25 @@ function concurrencyCapacityForSite(staffList: readonly StaffMember[], site: Sit
   return 1 + ctx.balance.pm.extraConcurrentJobs * countPmAtSite(staffList, site);
 }
 
+// Beta B3.6 (§3.3): the one scope-sensitive multiplier on a move order's
+// duration — a cross-site relocation carries real freight/logistics
+// overhead a same-room or same-site cross-room move doesn't, so its
+// baseline labor-hours are stretched by BALANCE.move.crossSiteDurationMultiplier
+// (3x). Every other payload kind, and every other move scope (inRoom/
+// crossRoom), returns 1 (a no-op multiplier) — those stay exactly the
+// "free and fast" duration they always were (task-B3.6-brief.md: "inRoom/
+// crossRoom stay free and fast (unchanged)").
+function moveDurationMultiplier(payload: WorkOrderPayload, ctx: TickContext): number {
+  return payload.kind === 'move' && payload.scope === 'crossSite' ? ctx.balance.move.crossSiteDurationMultiplier : 1;
+}
+
 // requiredTicks = laborHours[kind]×3600 ÷ (rateByLevel[skill] × toolMult ×
-// pmBonus) (task-B3.2-brief.md verbatim). toolMult comes from B1.2's real
-// selector (ctx.selectors.assets — this file's former hardcoded
+// pmBonus) (task-B3.2-brief.md verbatim), extended by moveDurationMultiplier
+// (task-B3.6-brief.md, §3.3) — multiplied into the SAME Math.round call
+// (rather than rounded separately and then scaled) so a skill-1/tool-1/pm-1
+// baseline cross-site move is EXACTLY 3x its inRoom/crossRoom counterpart,
+// with no rounding drift between the two paths. toolMult comes from B1.2's
+// real selector (ctx.selectors.assets — this file's former hardcoded
 // TOOL_MULTIPLIER=1 seam is replaced here); pmBonus is workforce's own data
 // (every PM currently on staff.siteId===siteId), computed from the local
 // `state` parameter rather than ctx.selectors.workforce/ctx.prevState — a
@@ -347,16 +363,18 @@ function concurrencyCapacityForSite(staffList: readonly StaffMember[], site: Sit
 // `state.staff` reads, never routed through the selector layer for
 // same-domain data).
 function computeRequiredTicks(
-  kind: WorkOrderPayload['kind'],
+  payload: WorkOrderPayload,
   skill: 1 | 2 | 3,
   siteId: SiteId,
   state: WorkforceState,
   ctx: TickContext,
 ): number {
+  const kind = payload.kind;
   const skillRate = ctx.balance.skills.rateByLevel[skill];
   const toolMult = ctx.selectors.assets.selectToolMultiplier(ctx.prevState, siteId, kind);
   const pmBonus = pmBonusForSite(Object.values(state.staff), siteId, ctx);
-  return Math.round((ctx.balance.laborHours[kind] * TICKS_PER_HOUR) / (skillRate * toolMult * pmBonus));
+  const durationMult = moveDurationMultiplier(payload, ctx);
+  return Math.round((ctx.balance.laborHours[kind] * TICKS_PER_HOUR * durationMult) / (skillRate * toolMult * pmBonus));
 }
 
 // requiredTicks for a job ONCE CONVERTED to contractor (task-B3.3-brief.md,
@@ -370,10 +388,15 @@ function computeRequiredTicks(
 // specific multipliers (skill, PM) are stripped. The actual progress-rate
 // handicap (0.6×, "slower") is applied separately, per tick, in the
 // progression loop below (BALANCE.contractor.speedMultiplier) — this
-// function only controls the baseline duration.
-function computeContractorRequiredTicks(kind: WorkOrderPayload['kind'], siteId: SiteId, ctx: TickContext): number {
-  const toolMult = ctx.selectors.assets.selectToolMultiplier(ctx.prevState, siteId, kind);
-  return Math.round((ctx.balance.laborHours[kind] * TICKS_PER_HOUR) / toolMult);
+// function only controls the baseline duration. moveDurationMultiplier
+// (Beta B3.6, §3.3) still applies here too — a contractor doing a
+// cross-site move still incurs the same 3x duration overhead; only the
+// staffing multipliers are stripped by contractor conversion, not the
+// scope-inherent duration cost.
+function computeContractorRequiredTicks(payload: WorkOrderPayload, siteId: SiteId, ctx: TickContext): number {
+  const toolMult = ctx.selectors.assets.selectToolMultiplier(ctx.prevState, siteId, payload.kind);
+  const durationMult = moveDurationMultiplier(payload, ctx);
+  return Math.round((ctx.balance.laborHours[payload.kind] * TICKS_PER_HOUR * durationMult) / toolMult);
 }
 
 // The only WorkOrderPayload kind that carries an explicit cash cost today is
@@ -418,7 +441,7 @@ function envelopeCategoryForOrder(order: WorkOrder): EnvelopeCategory | null {
 // `!order.contractor` before reaching here).
 function convertToContractor(order: WorkOrder, ctx: TickContext): { order: WorkOrder; events: DomainEvent[] } {
   const costCents = Math.round(baseCostCentsFor(order) * ctx.balance.contractor.costMultiplier);
-  const requiredTicks = computeContractorRequiredTicks(order.payload.kind, order.siteId, ctx);
+  const requiredTicks = computeContractorRequiredTicks(order.payload, order.siteId, ctx);
 
   const events: DomainEvent[] = [];
   let spendAuth = order.spendAuth;
@@ -596,9 +619,17 @@ function enqueueOrder(
   // requiredTicks starts at the skill-1 baseline (no assignee yet to know a
   // real skill rate from) and is finalized once a staff member claims the
   // job (claimJobs, below) — the same formula, that staff member's skill.
-  const requiredTicks = computeRequiredTicks(payload.kind, 1, siteId, state, ctx);
+  const requiredTicks = computeRequiredTicks(payload, 1, siteId, state, ctx);
   const id = makeId(ctx, 'job', `${String(ctx.tick)}:${String(state.queue.length)}:${payload.kind}:${String(siteId)}`, jobId);
-  const isCosted = payload.kind === 'repair';
+  // Beta B3.6 (§3.3): a 'crossSite' move is costed exactly like a repair —
+  // freight (BALANCE.move.crossSiteFreightCentsPerRack, flat per rack) posts
+  // to the 'freight' envelope, gated by the same spendAuth handshake
+  // (pending at enqueue, blocks progress, authorization/rejection resolved
+  // by applySpendResolution — that resolver already matches purely on
+  // refId===order.id, no category-specific branching needed there).
+  // inRoom/crossRoom stay uncosted ("free and fast", task-B3.6-brief.md).
+  const isCrossSiteMove = payload.kind === 'move' && payload.scope === 'crossSite';
+  const isCosted = payload.kind === 'repair' || isCrossSiteMove;
   const requestNow = isCosted && emitSpendRequestNow;
   const stampSpendRequestedAtTick = requestNow || payload.kind === 'maintenance';
 
@@ -620,10 +651,13 @@ function enqueueOrder(
     partsBlocked: false,
   };
 
-  const costCents = payload.kind === 'repair' ? payload.costCents : 0;
   const events: DomainEvent[] = [];
   if (requestNow) {
-    events.push({ kind: 'economy.spendRequested', category: 'repairs', amountCents: costCents, refId: String(id) });
+    if (payload.kind === 'repair') {
+      events.push({ kind: 'economy.spendRequested', category: 'repairs', amountCents: payload.costCents, refId: String(id) });
+    } else if (isCrossSiteMove) {
+      events.push({ kind: 'economy.spendRequested', category: 'freight', amountCents: ctx.balance.move.crossSiteFreightCentsPerRack, refId: String(id) });
+    }
   }
 
   return { state: { ...state, queue: [...state.queue, order] }, events };
@@ -701,7 +735,7 @@ function claimJobs(state: WorkforceState, ctx: TickContext): WorkforceState {
     }
     if (winner === null) continue;
 
-    const requiredTicks = computeRequiredTicks(order.payload.kind, winner.skill, order.siteId, state, ctx);
+    const requiredTicks = computeRequiredTicks(order.payload, winner.skill, order.siteId, state, ctx);
     queue[index] = { ...order, claimedBy: winner.id, requiredTicks };
     claimCounts.set(winner.id, (claimCounts.get(winner.id) ?? 0) + 1);
     changed = true;

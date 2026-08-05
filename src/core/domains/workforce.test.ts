@@ -2835,3 +2835,137 @@ describe('auto-maintenance (workforce.tick, depth-1, task-B3.5-brief.md, §3.10)
   });
 });
 
+describe('full-scope rack moves (task-B3.6-brief.md, §3.3) — scope differentiates duration + freight cost', () => {
+  const RACK = rackId('rack-move');
+  const FROM_SLOT = slotId('slot-from');
+  const TO_SLOT = slotId('slot-to');
+
+  function moveEnqueueAction(scope: 'inRoom' | 'crossRoom' | 'crossSite') {
+    return {
+      kind: 'job.enqueue' as const,
+      payload: { kind: 'move' as const, rackId: RACK, fromSlotId: FROM_SLOT, toSlotId: TO_SLOT, scope },
+      siteId: SITE,
+    };
+  }
+
+  describe('duration', () => {
+    test('inRoom: requiredTicks is the plain skill-1 baseline (unchanged)', () => {
+      const { state } = workforceRealModule.applyAction(initialWorkforceState(), moveEnqueueAction('inRoom'), makeCtx());
+      expect(state.queue[0]?.requiredTicks).toBe(BALANCE.laborHours.move * TICKS_PER_HOUR);
+    });
+
+    test('crossRoom: requiredTicks is the plain skill-1 baseline (unchanged)', () => {
+      const { state } = workforceRealModule.applyAction(initialWorkforceState(), moveEnqueueAction('crossRoom'), makeCtx());
+      expect(state.queue[0]?.requiredTicks).toBe(BALANCE.laborHours.move * TICKS_PER_HOUR);
+    });
+
+    test('crossSite: requiredTicks = base × BALANCE.move.crossSiteDurationMultiplier (3x)', () => {
+      const { state } = workforceRealModule.applyAction(initialWorkforceState(), moveEnqueueAction('crossSite'), makeCtx());
+      const base = BALANCE.laborHours.move * TICKS_PER_HOUR;
+      expect(state.queue[0]?.requiredTicks).toBe(base * BALANCE.move.crossSiteDurationMultiplier);
+    });
+
+    test('crossSite duration multiplier still applies once a staff member claims the job (claimJobs recompute)', () => {
+      const tech = makeStaff({ id: staffId('tech-1') });
+      const order = makeOrder({
+        id: jobId('job-move-crosssite'),
+        payload: { kind: 'move', rackId: RACK, fromSlotId: FROM_SLOT, toSlotId: TO_SLOT, scope: 'crossSite' },
+        spendAuth: 'authorized', // already resolved — free to claim/progress
+        spendRequestedAtTick: 0,
+      });
+      const state: WorkforceState = { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} };
+      const { state: next } = workforceRealModule.tick(state, makeCtx());
+      const claimed = next.queue.find((o) => o.claimedBy === tech.id);
+      const base = Math.round((BALANCE.laborHours.move * TICKS_PER_HOUR) / BALANCE.skills.rateByLevel[1]);
+      expect(claimed?.requiredTicks).toBe(base * BALANCE.move.crossSiteDurationMultiplier);
+    });
+  });
+
+  describe('freight spend', () => {
+    test('inRoom: no spend requested, spendAuth stays notRequired', () => {
+      const { state, events } = workforceRealModule.applyAction(initialWorkforceState(), moveEnqueueAction('inRoom'), makeCtx());
+      expect(state.queue[0]?.spendAuth).toBe('notRequired');
+      expect(events).toEqual([]);
+    });
+
+    test('crossRoom: no spend requested, spendAuth stays notRequired', () => {
+      const { state, events } = workforceRealModule.applyAction(initialWorkforceState(), moveEnqueueAction('crossRoom'), makeCtx());
+      expect(state.queue[0]?.spendAuth).toBe('notRequired');
+      expect(events).toEqual([]);
+    });
+
+    test('crossSite: emits economy.spendRequested (category freight, exact BALANCE amount) immediately at enqueue, stamps spendRequestedAtTick, and starts spendAuth pending', () => {
+      const { state, events } = workforceRealModule.applyAction(initialWorkforceState(), moveEnqueueAction('crossSite'), makeCtx({ tick: 12 }));
+      const created = state.queue[0];
+      expect(created?.spendAuth).toBe('pending');
+      expect(created?.spendRequestedAtTick).toBe(12);
+      expect(events).toEqual([
+        { kind: 'economy.spendRequested', category: 'freight', amountCents: BALANCE.move.crossSiteFreightCentsPerRack, refId: String(created?.id) },
+      ]);
+    });
+  });
+
+  describe('spendAuth handshake gates the crossSite order exactly like a repair', () => {
+    function pendingCrossSiteMoveState(): { state: WorkforceState; JOB_ID: ReturnType<typeof jobId> } {
+      const JOB_ID = jobId('job-move-1');
+      const tech = makeStaff({ id: staffId('tech') });
+      const order = makeOrder({
+        id: JOB_ID,
+        payload: { kind: 'move', rackId: RACK, fromSlotId: FROM_SLOT, toSlotId: TO_SLOT, scope: 'crossSite' },
+        claimedBy: tech.id,
+        requiredTicks: BALANCE.laborHours.move * TICKS_PER_HOUR * BALANCE.move.crossSiteDurationMultiplier,
+        spendAuth: 'pending',
+        spendRequestedAtTick: 0,
+      });
+      return { state: { staff: { [tech.id]: tech }, queue: [order], history: {}, blueprints: [], contractorAutoEscalate: ALL_FALSE_AUTO_ESCALATE, parts: {}, partsOrdersInFlight: {} }, JOB_ID };
+    }
+
+    test('rejection blocks the order — stays pending... blocked and makes no progress', () => {
+      const { state } = pendingCrossSiteMoveState();
+      const { state: next } = workforceRealModule.tick(state, makeCtx());
+      expect(next.queue[0]?.progressTicks).toBe(0);
+      expect(next.queue[0]?.spendAuth).toBe('pending');
+    });
+
+    test('economy.spendAuthorized unblocks progress', () => {
+      const { state, JOB_ID } = pendingCrossSiteMoveState();
+      const authorizedEvent = { kind: 'economy.spendAuthorized' as const, category: 'freight' as const, amountCents: BALANCE.move.crossSiteFreightCentsPerRack, refId: String(JOB_ID) };
+      const { state: authorized } = workforceRealModule.applyEvent(state, authorizedEvent, makeCtx());
+      expect(authorized.queue[0]?.spendAuth).toBe('authorized');
+
+      const { state: progressed } = workforceRealModule.tick(authorized, makeCtx());
+      expect(progressed.queue[0]?.progressTicks).toBe(1);
+    });
+
+    test('economy.spendRejected keeps the order blocked (never progresses)', () => {
+      const { state, JOB_ID } = pendingCrossSiteMoveState();
+      const rejectedEvent = { kind: 'economy.spendRejected' as const, category: 'freight' as const, amountCents: BALANCE.move.crossSiteFreightCentsPerRack, refId: String(JOB_ID) };
+      const { state: rejected } = workforceRealModule.applyEvent(state, rejectedEvent, makeCtx());
+      expect(rejected.queue[0]?.spendAuth).toBe('rejected');
+
+      const { state: stillBlocked } = workforceRealModule.tick(rejected, makeCtx());
+      expect(stillBlocked.queue[0]?.progressTicks).toBe(0);
+    });
+  });
+
+  describe('completion relocates the rack identically to alpha behavior, regardless of scope', () => {
+    test('crossSite move completion: same event fan-out as inRoom (topology.slotOccupancyChanged + assets.rackInstalled)', () => {
+      const { state } = claimedToComplete({ kind: 'move', rackId: RACK, fromSlotId: FROM_SLOT, toSlotId: TO_SLOT, scope: 'crossSite' });
+      const { events } = workforceRealModule.tick(state, makeCtx());
+      expect(events).toEqual([
+        { kind: 'topology.slotOccupancyChanged', rackId: RACK, fromSlotId: FROM_SLOT, toSlotId: TO_SLOT },
+        { kind: 'assets.rackInstalled', rackId: RACK, slotId: TO_SLOT },
+      ]);
+    });
+
+    test('crossRoom move completion: same event fan-out as inRoom too', () => {
+      const { state } = claimedToComplete({ kind: 'move', rackId: RACK, fromSlotId: FROM_SLOT, toSlotId: TO_SLOT, scope: 'crossRoom' });
+      const { events } = workforceRealModule.tick(state, makeCtx());
+      expect(events).toEqual([
+        { kind: 'topology.slotOccupancyChanged', rackId: RACK, fromSlotId: FROM_SLOT, toSlotId: TO_SLOT },
+        { kind: 'assets.rackInstalled', rackId: RACK, slotId: TO_SLOT },
+      ]);
+    });
+  });
+});
+
